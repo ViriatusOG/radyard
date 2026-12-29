@@ -1,7 +1,7 @@
 # `radyard.server`
 
 Live composition root for the Option B web shell. It provides the auth runtime, argon2 password service,
-clock/random services, engine and monitor runtimes, app façade adapter, and web HTTP runtime. The server
+clock/random services, engine, monitor, and restore runtimes, app façade adapter, and web HTTP runtime. The server
 listens on `http://127.0.0.1:8080`; TLS is expected to be terminated by a reverse proxy.
 
 Startup executes the independent `apps/preflight/preflight-bin` program root, whose main calls
@@ -19,7 +19,8 @@ existing library through `LIBRARY_PATH` and `LD_LIBRARY_PATH` (the research-loca
 `.research/toolchain-local/argon2/usr/lib/x86_64-linux-gnu`). No install script, sudo, Docker, Node, or npm
 is required.
 
-Auth state is volatile and persistence is explicitly `Unsupported`; migrations are not applied. Models,
-presets, gateway, updates, restore, benchmark, and harness domain operations remain explicitly
-unimplemented until their modules are composed. The server integration tests provide the engine and
-monitor fake bundles for deterministic, no-GPU composition checks.
+Auth and restore state are volatile; their persistence and durable migration status are explicit.
+`UnsupportedRestoreAdapters` makes the absence of a live durable restore adapter fail mutations instead
+of silently succeeding. Models, presets, gateway, updates, benchmark, and harness domain operations remain
+explicitly unimplemented until their modules are composed. The server integration tests provide engine,
+monitor, and restore fake bundles for deterministic, no-GPU composition checks.

@@ -1,0 +1,88 @@
+namespace radyard.restore.sqlite
+
+priv service RetryControl {
+    fn attempts() -> u64
+}
+
+@derive(Copy)
+priv struct RetryState {
+    attempts: u64 = 0u64,
+}
+
+/// Two Busy results then a non-empty image make retry count and Clock.Test backoff deterministic.
+priv layer RetrySqlite: sql.sqlite.Sqlite, RetryControl {
+    let state: std.sync.Shared<std.sync.Mutex<RetryState>> =
+        std.sync.Shared.new_mutex<RetryState>(RetryState {})
+
+    fn export_bytes() -> Vec<u8> fails { sql.Error } {
+        let attempt = std.sync.Shared.with_mutex<RetryState, u64>(state, |mut st: RetryState| -> u64 {
+            st.attempts += 1u64
+            st.attempts
+        })
+        if attempt < 3u64 { fail sql.Error.Busy }
+        let image: Vec<u8> = []
+        image.push_bytes(b"online-image")
+        image
+    }
+    fn attempts() -> u64 {
+        std.sync.Shared.with_mutex<RetryState, u64>(state, |mut st: RetryState| -> u64 { st.attempts })
+    }
+    fn pragma_i64(_name: str) -> i64 fails { sql.Error } { fail .Usage }
+    fn pragma_str(_name: str) -> str fails { sql.Error } { fail .Usage }
+    fn pragma_exec(_pragma: str) fails { sql.Error } { fail .Usage }
+    fn last_insert_rowid() -> i64 fails { sql.Error } { fail .Usage }
+    fn changes() -> i64 fails { sql.Error } { fail .Usage }
+    fn wal_checkpoint_mode(_mode: sql.sqlite.CheckpointMode) -> sql.sqlite.CheckpointStatus fails { sql.Error } {
+        fail .Usage
+    }
+}
+
+test "SQLite export retries Busy with bounded backoff" {
+    provide { std.sys.Clock.Test, std.sys.Fs.Empty, RetrySqlite, SqliteOnlineBackup } {
+        let image = radyard.restore.api.v1.DatabaseBackup.export_image()?
+        assert image.len() > 0u64
+        assert RetryControl.attempts() == 3u64
+        assert std.sys.Clock.Test.reading() == 3_000_000u64
+    }
+}
+
+test "SQLite online export rejects active transactions and reopens a WAL backup" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("radyard-restore-sqlite")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db_path = std.path.join(root, "source.db")
+        let backup_path = std.path.join(root, "backup.db")
+        provide {
+            std.sys.Clock.Fixed,
+            sql.sqlite.Open(db_path, readers: 2u64, busy_ms: 0u64),
+            SqliteOnlineBackup,
+        } {
+            sql.exec_script("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+            let _ = sql.exec("INSERT INTO items(name) VALUES ('committed')", [])?
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            sql.tx_write() { mut tx =>
+                let _ = tx.exec(sql"INSERT INTO items(name) VALUES ('in-flight')")?
+                let active_error: Option<radyard.restore.api.v1.BackupError> =
+                    (try radyard.restore.api.v1.DatabaseBackup.export_image()).err()
+                assert active_error == .Some(.ActiveTransaction)
+            }?
+            let image = radyard.restore.api.v1.DatabaseBackup.export_image()?
+            assert image.len() >= 4096u64
+            radyard.restore.api.v1.DatabaseBackup.write_image(backup_path, image)?
+            radyard.restore.api.v1.DatabaseBackup.verify_image(backup_path)?
+        }
+        provide { std.sys.Clock.Fixed, sql.sqlite.Open(backup_path, .{}) } {
+            assert sql.scalar<i64>("SELECT count(*) FROM items", [])? == 2i64
+        }
+    }
+}
+
+test "SQLite adapter rejects an image above 128 MiB before writing" {
+    provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, RetrySqlite, SqliteOnlineBackup } {
+        let image: Vec<u8> = Vec.filled<u8>(radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES + 1u64, 0u8)
+        let error: Option<radyard.restore.api.v1.BackupError> =
+            (try radyard.restore.api.v1.DatabaseBackup.write_image("/unused", image)).err()
+        assert error == .Some(.TooLarge)
+    }
+}

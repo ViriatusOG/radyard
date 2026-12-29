@@ -1,6 +1,11 @@
 Package {
     name: "radyard.restore"
     src: "."
-    deps: [Dep { name: "radyard.restore.api.v1", caps: [] }]
-    caps: []
+    deps: [
+        Dep { name: "radyard.restore.api.v1", caps: [] },
+        Dep { name: "radyard.restore.internal", caps: [] },
+    ]
+    test_deps: [Dep { name: "radyard.restore.fake", caps: [.Clock] }]
+    caps: [.Clock]
+    test_caps: [.Clock]
 }

@@ -1,12 +1,25 @@
 namespace radyard.radctl
 
-/// Minimal SSH/CLI restore composition root; restore remains explicitly unimplemented.
-pub layer CompositionRoot: radyard.restore.api.v1.RestoreService {
-    fn status() -> radyard.restore.api.v1.OperationStatus { .Unimplemented }
-}
-
+/// Parse arguments and select an explicit composition root. The web app is not
+/// involved, so this entry point is usable over SSH on its own.
 pub fn main() -> u8 {
-    provide { CompositionRoot } {
-        if radyard.restore.api.v1.RestoreService.status() is .Ready { 0 } else { 2 }
+    provide { std.sys.Host } {
+        try {
+            let parsed = cli.parse<Cli>(std.os.args())?
+            let simulated = parsed.simulated
+            let command = parsed.command
+            if simulated {
+                provide { radyard.restore.fake.Fake } {
+                    execute(command)?
+                }
+            } else {
+                provide { CompositionRoot } {
+                    execute(command)?
+                }
+            }
+        } catch {
+            std.sys.IoError { .. } => 1,
+            u => cli.report(u),
+        }
     }
 }

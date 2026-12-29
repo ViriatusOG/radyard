@@ -1,0 +1,61 @@
+namespace radyard.radctl
+
+/// No snapshot participant is live in the standalone CLI yet. Fail explicitly
+/// instead of allowing the runtime to invent a participant fragment.
+pub layer UnsupportedParticipantRegistry: radyard.restore.api.v1.SnapshotParticipantRegistry {
+    fn capture(_snapshot_id: u64) -> Vec<radyard.restore.api.v1.SnapshotFragment> fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.ParticipantFailed
+    }
+    fn restore(_snapshot_id: u64, _fragments: Vec<radyard.restore.api.v1.SnapshotFragment>) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.ParticipantFailed
+    }
+    fn validate(_snapshot_id: u64, _fragments: Vec<radyard.restore.api.v1.SnapshotFragment>) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.ParticipantFailed
+    }
+}
+
+/// The health gate cannot be satisfied without the real participant checks.
+pub layer UnsupportedHealthGateRegistry: radyard.restore.api.v1.HealthGateRegistry {
+    fn check(_snapshot_id: u64) -> Vec<radyard.restore.api.v1.HealthCheck> fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.HealthGateFailed
+    }
+}
+
+/// A live online database backup adapter is not composed by radctl yet.
+pub layer UnsupportedDatabaseBackup: radyard.restore.api.v1.DatabaseBackup {
+    fn export_image() -> Vec<u8> fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn write_image(_path: str, _image: Vec<u8>) fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn verify_image(_path: str) fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn restore_image(_path: str) fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+}
+
+/// Retention must not claim to delete files when no artifact store is composed.
+pub layer UnsupportedArtifactStore: radyard.restore.api.v1.ArtifactStore {
+    fn delete_snapshot(_snapshot_id: u64) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn delete_installed_build(_path: str) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn delete_plugin_file(_path: str) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+}
+
+/// Standalone composition root: the real restore state machine with explicit
+/// unavailable adapters. It does not depend on the web application.
+pub layer CompositionRoot = {
+    radyard.restore.runtime.Runtime,
+    UnsupportedParticipantRegistry,
+    UnsupportedHealthGateRegistry,
+    UnsupportedDatabaseBackup,
+    UnsupportedArtifactStore,
+}

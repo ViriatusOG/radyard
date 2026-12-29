@@ -156,7 +156,7 @@ priv fn page_title(page: WorkspacePage) -> str {
         .Models => "Models & presets",
         .Presets => "Models & presets",
         .Updates => "Updates & restore",
-        .Restore => "Updates & restore",
+        .Restore => "Restore points",
         .Connect => "Connect an app",
     }
 }
@@ -195,6 +195,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     push_nav_link(mut b, active, "/", "Overview")
     push_nav_link(mut b, active, "/models", "Models & presets")
     push_nav_link(mut b, active, "/updates", "Updates & restore")
+    push_nav_link(mut b, active, "/restore", "Restore points")
     push_nav_link(mut b, active, "/connect", "Connect an app")
     b.raw_trusted("</nav></header>")
     if context.authenticated {
@@ -300,11 +301,14 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<button type=\"submit\">Apply compatible set</button></form></div>")
         },
         .Restore => {
-            b.raw_trusted("<div class=\"panel\"><h3>Restore points</h3><p class=\"muted\">Snapshots and rollback remain unavailable until the restore module is composed.</p><form method=\"post\" action=\"/restore/create\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Create a restore point</h3><p class=\"muted\">The application façade reports simulated, volatile, and durable status explicitly. Empty optional references are not fabricated.</p><form method=\"post\" action=\"/restore/create\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<button type=\"submit\">Create snapshot</button></form><form method=\"post\" action=\"/restore/restore\">")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">App version<input name=\"app_version\" required></label><label class=\"field\">Engine commit<input name=\"engine_commit\" required></label><label class=\"field wide\">Engine build directory<input name=\"engine_build_dir\" required></label><label class=\"field\">ROCm version<input name=\"rocm_version\" required></label><label class=\"field\">Compiler version<input name=\"compiler_version\" required></label><label class=\"field\">Kernel version<input name=\"kernel_version\" required></label><label class=\"field wide\">Database path<input name=\"database_path\" required></label></div><div class=\"actions\"><button type=\"submit\">Create snapshot</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Restore or rollback</h3><p class=\"muted\">A missing durable adapter produces an explicit failure; no mutation is silently reported as durable.</p><form method=\"post\" action=\"/restore/restore\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<button type=\"submit\">Restore selected point</button></form></div>")
+            b.raw_trusted("<label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Restore selected point</button></div></form><form method=\"post\" action=\"/restore/rollback\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"actions\"><button type=\"submit\">Rollback</button></div></form></div>")
         },
         .Connect => {
             let base_url: str = view_value(model, "Base URL")
@@ -350,7 +354,7 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
     b.raw_trusted("</div><div>")
     push_workspace_forms(mut b, page, context, model)
     b.raw_trusted("</div></div></section>")
-    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/updates" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else { "/connect" }
+    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else { "/connect" }
     render_page(status, context, active, page_title(page), b.finish())
 }
 

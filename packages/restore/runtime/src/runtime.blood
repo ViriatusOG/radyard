@@ -1,6 +1,145 @@
 namespace radyard.restore.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.restore.api.v1.RestoreService {
-    fn status() -> radyard.restore.api.v1.OperationStatus { .Unimplemented }
+priv fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+/// Volatile runtime. Durable journal migration is explicitly unsupported until a store is composed.
+pub layer Runtime: radyard.restore.api.v1.RestoreService
+    needs {
+        std.sys.Clock,
+        radyard.restore.api.v1.SnapshotParticipantRegistry,
+        radyard.restore.api.v1.HealthGateRegistry,
+        radyard.restore.api.v1.DatabaseBackup,
+        radyard.restore.api.v1.ArtifactStore,
+    } {
+    let state: std.sync.Shared<std.sync.Mutex<radyard.restore.internal.RestoreState>> =
+        std.sync.Shared.new_mutex<radyard.restore.internal.RestoreState>(radyard.restore.internal.restore_state_new())
+
+    fn status() -> radyard.restore.api.v1.OperationStatus { .Ready }
+    fn persistence() -> radyard.restore.api.v1.PersistenceStatus { .Volatile }
+    fn durable_status() -> radyard.restore.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+
+    fn create_snapshot(
+        request: radyard.restore.api.v1.SnapshotRequest,
+    ) -> radyard.restore.api.v1.Snapshot fails { radyard.restore.api.v1.RestoreError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.capture_snapshot(mut st, request, at_ns)
+                },
+            )
+        result?
+    }
+
+    fn list_snapshots() -> Vec<radyard.restore.api.v1.Snapshot> {
+        std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Vec<radyard.restore.api.v1.Snapshot>>(
+            state,
+            |mut st: radyard.restore.internal.RestoreState| -> Vec<radyard.restore.api.v1.Snapshot> {
+                radyard.restore.internal.snapshot_list(st)
+            },
+        )
+    }
+
+    fn get_snapshot(
+        snapshot_id: u64,
+    ) -> radyard.restore.api.v1.Snapshot fails { radyard.restore.api.v1.RestoreError } {
+        let result: Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.snapshot_get(st, snapshot_id)
+                },
+            )
+        result?
+    }
+
+    fn mark_last_known_good(
+        snapshot_id: u64,
+    ) -> radyard.restore.api.v1.Snapshot fails { radyard.restore.api.v1.RestoreError } {
+        let result: Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.snapshot_mark_good(mut st, snapshot_id)
+                },
+            )
+        result?
+    }
+
+    fn restore(
+        snapshot_id: u64,
+    ) -> radyard.restore.api.v1.RestoreResult fails { radyard.restore.api.v1.RestoreError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError> {
+                    let operation = radyard.restore.internal.restore_begin(mut st, snapshot_id, .Restore, at_ns)?
+                    radyard.restore.internal.execute_restore(mut st, operation)
+                },
+            )
+        result?
+    }
+
+    fn rollback() -> radyard.restore.api.v1.RestoreResult fails { radyard.restore.api.v1.RestoreError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError> {
+                    let target = radyard.restore.internal.rollback_target(st)?
+                    let operation = radyard.restore.internal.restore_begin(mut st, target, .Rollback, at_ns)?
+                    radyard.restore.internal.execute_restore(mut st, operation)
+                },
+            )
+        result?
+    }
+
+    fn recover() -> Vec<radyard.restore.api.v1.RestoreOperation> {
+        std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Vec<radyard.restore.api.v1.RestoreOperation>>(
+            state,
+            |mut st: radyard.restore.internal.RestoreState| -> Vec<radyard.restore.api.v1.RestoreOperation> {
+                radyard.restore.internal.restore_recover(mut st)
+            },
+        )
+    }
+
+    fn list_operations() -> Vec<radyard.restore.api.v1.RestoreOperation> {
+        std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Vec<radyard.restore.api.v1.RestoreOperation>>(
+            state,
+            |mut st: radyard.restore.internal.RestoreState| -> Vec<radyard.restore.api.v1.RestoreOperation> {
+                radyard.restore.internal.restore_list(st)
+            },
+        )
+    }
+
+    fn apply_retention(
+        policy: radyard.restore.api.v1.RetentionPolicy,
+    ) -> radyard.restore.api.v1.RetentionResult fails { radyard.restore.api.v1.RestoreError } {
+        let result: Result<radyard.restore.api.v1.RetentionResult, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.RetentionResult, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.RetentionResult, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.apply_retention(mut st, policy)
+                },
+            )
+        result?
+    }
+
+    fn health_gate(
+        snapshot_id: u64,
+    ) -> radyard.restore.api.v1.HealthReport fails { radyard.restore.api.v1.RestoreError } {
+        let result: Result<radyard.restore.api.v1.HealthReport, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.HealthReport, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.HealthReport, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.health_gate(st, snapshot_id)
+                },
+            )
+        result?
+    }
 }

@@ -1,0 +1,125 @@
+namespace radyard.restore.fake
+
+priv fn request(commit: str, build: str, plugin_path: str) -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: "0.1.0",
+        engine_commit: commit.clone(),
+        engine_build_dir: build.clone(),
+        rocm_version: "test-rocm",
+        compiler_version: "test-compiler",
+        kernel_version: "test-kernel",
+        generated_config: "generated",
+        handwritten_config: "handwritten",
+        presets: [],
+        model_revisions: [],
+        plugins: [radyard.restore.api.v1.PluginReference {
+            name: "demo",
+            version: "1",
+            files: [radyard.restore.api.v1.FileReference {
+                path: plugin_path.clone(),
+                revision: "1",
+                checksum: "checksum",
+            }],
+        }],
+        harnesses: [],
+        database_path: "/tmp/restore-fake.db",
+    }
+}
+
+test "fake snapshots support listing last-known-good restore rollback and health checks" {
+    provide { std.sys.Clock.Fixed, radyard.restore.fake.Fake } {
+        let first = radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))?
+        assert first.status is .Ready
+        let good = radyard.restore.api.v1.RestoreService.mark_last_known_good(first.id)?
+        assert good.last_known_good
+        let second = radyard.restore.api.v1.RestoreService.create_snapshot(request("two", "/build/two", "/plugin/two"))?
+        let restored = radyard.restore.api.v1.RestoreService.restore(second.id)?
+        assert restored.status is .Completed
+        let rolled_back = radyard.restore.api.v1.RestoreService.rollback()?
+        assert rolled_back.status is .Completed
+        assert radyard.restore.api.v1.RestoreService.list_snapshots().len() == 2u64
+        let report = radyard.restore.api.v1.RestoreService.health_gate(first.id)?
+        assert report.passed
+    }
+}
+
+test "retention preserves last-known-good and referenced installed files" {
+    provide { std.sys.Clock.Fixed, radyard.restore.fake.Fake } {
+        let good = radyard.restore.api.v1.RestoreService.create_snapshot(request("good", "/build/good", "/plugin/shared"))?
+        let _ = radyard.restore.api.v1.RestoreService.mark_last_known_good(good.id)?
+        let _ = radyard.restore.api.v1.RestoreService.create_snapshot(request("old", "/build/old", "/plugin/old"))?
+        let _ = radyard.restore.api.v1.RestoreService.create_snapshot(request("new", "/build/new", "/plugin/shared"))?
+        let plan = radyard.restore.api.v1.RestoreService.apply_retention(radyard.restore.api.v1.RetentionPolicy { max_snapshots: 1u64 })?
+        assert !plan.removed_snapshot_ids.contains(good.id)
+        assert plan.protected_build_paths.contains("/build/good")
+        assert plan.protected_plugin_paths.contains("/plugin/shared")
+        assert !ArtifactControl.deleted_snapshots().contains(good.id)
+        assert !ArtifactControl.deleted_builds().contains("/build/good")
+        assert !ArtifactControl.deleted_plugins().contains("/plugin/shared")
+    }
+}
+
+test "a failed target health gate rolls back to the previous snapshot" {
+    provide {
+        std.sys.Clock.Fixed,
+        FakeService,
+        FakeParticipantRegistry,
+        SelectiveHealthGateRegistry,
+        FakeBackup,
+        FakeArtifacts,
+    } {
+        let first = radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))?
+        let second = radyard.restore.api.v1.RestoreService.create_snapshot(request("two", "/build/two", "/plugin/two"))?
+        let _ = radyard.restore.api.v1.RestoreService.restore(first.id)?
+        let outcome = radyard.restore.api.v1.RestoreService.restore(second.id)?
+        assert outcome.status is .RolledBack
+        let operations = radyard.restore.api.v1.RestoreService.list_operations()
+        assert operations.len() == 2u64
+        assert operations[1].status is .RolledBack
+    }
+}
+
+test "busy backup failure marks the snapshot failed and is not silently accepted" {
+    provide {
+        std.sys.Clock.Fixed,
+        FakeService,
+        FakeParticipantRegistry,
+        FakeHealthGateRegistry,
+        BusyBackup,
+        FakeArtifacts,
+    } {
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))).err()
+        assert error == .Some(.BackupBusy)
+        let snapshots = radyard.restore.api.v1.RestoreService.list_snapshots()
+        assert snapshots.len() == 1u64
+        assert snapshots[0].status is .Failed
+    }
+}
+
+test "cap and active-transaction backup errors remain distinct" {
+    provide {
+        std.sys.Clock.Fixed,
+        FakeService,
+        FakeParticipantRegistry,
+        FakeHealthGateRegistry,
+        TooLargeBackup,
+        FakeArtifacts,
+    } {
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))).err()
+        assert error == .Some(.BackupTooLarge)
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        FakeService,
+        FakeParticipantRegistry,
+        FakeHealthGateRegistry,
+        TransactionBackup,
+        FakeArtifacts,
+    } {
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))).err()
+        assert error == .Some(.BackupTransaction)
+    }
+}

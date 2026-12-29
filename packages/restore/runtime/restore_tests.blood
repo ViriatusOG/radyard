@@ -1,7 +1,16 @@
 namespace radyard.restore.runtime
 
-test "restore runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.restore.api.v1.RestoreService.status() is .Unimplemented
+test "restore runtime exposes volatile ready state" {
+    provide {
+        std.sys.Clock.Fixed,
+        Runtime,
+        radyard.restore.fake.FakeParticipantRegistry,
+        radyard.restore.fake.FakeHealthGateRegistry,
+        radyard.restore.fake.FakeBackup,
+        radyard.restore.fake.FakeArtifacts,
+    } {
+        assert radyard.restore.api.v1.RestoreService.status() is .Ready
+        assert radyard.restore.api.v1.RestoreService.persistence() is .Volatile
+        assert radyard.restore.api.v1.RestoreService.durable_status() is .Unimplemented
     }
 }

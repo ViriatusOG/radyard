@@ -32,6 +32,42 @@ priv fn fake_view(title: str) -> radyard.app.api.v1.ViewModel {
     }
 }
 
+priv fn fake_restore_point() -> radyard.app.api.v1.RestorePoint {
+    radyard.app.api.v1.RestorePoint {
+        id: 1u64,
+        status: .Ready,
+        last_known_good: true,
+        database_bytes: 18u64,
+        database_path: "/fake/database.db".clone(),
+        created_at_ns: 1i64,
+    }
+}
+
+priv fn fake_restore_result(snapshot_id: u64) -> radyard.app.api.v1.RestoreResult {
+    radyard.app.api.v1.RestoreResult {
+        operation_id: 1u64,
+        snapshot_id,
+        status: .Completed,
+        persistence: .Volatile,
+    }
+}
+
+priv fn fake_restore_view() -> radyard.app.api.v1.ViewModel {
+    radyard.app.api.v1.ViewModel {
+        status: .Simulated,
+        title: "Restore points",
+        description: "Simulated restore points; volatile and not durable.",
+        rows: [
+            radyard.app.api.v1.ViewRow { label: "Restore persistence", value: "Volatile".clone() },
+            radyard.app.api.v1.ViewRow { label: "Durable restore", value: "Unimplemented".clone() },
+            radyard.app.api.v1.ViewRow {
+                label: "Snapshot 1",
+                value: "status=Ready; last_known_good=true; database_bytes=18".clone(),
+            },
+        ],
+    }
+}
+
 /// Configurable app fake for route tests. `setup_required` selects the first-run
 /// flow; the viewer session is denied ManageUsers to exercise server authorization.
 pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
@@ -40,9 +76,23 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn restore() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn restore() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn restore_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn restore_durable_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn create_snapshot(request: radyard.app.api.v1.SnapshotRequest) -> radyard.app.api.v1.RestorePoint fails { radyard.app.api.v1.RestoreError } {
+        if request.app_version.is_empty() { fail radyard.app.api.v1.RestoreError.InvalidInput }
+        fake_restore_point()
+    }
+    fn list_restore_points() -> Vec<radyard.app.api.v1.RestorePoint> { [fake_restore_point()] }
+    fn restore_snapshot(snapshot_id: u64) -> radyard.app.api.v1.RestoreResult fails { radyard.app.api.v1.RestoreError } {
+        if snapshot_id == 0u64 { fail radyard.app.api.v1.RestoreError.NotFound }
+        fake_restore_result(snapshot_id)
+    }
+    fn rollback() -> radyard.app.api.v1.RestoreResult fails { radyard.app.api.v1.RestoreError } {
+        fake_restore_result(1u64)
+    }
     fn setup_status() -> radyard.app.api.v1.SetupState {
         if setup_required { .Required } else { .Complete }
     }
@@ -79,6 +129,8 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
             radyard.app.api.v1.Authorization { allowed: false, reason: .NoSession }
         } else if session_token == "viewer-session" && permission is .ManageUsers {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManageRestores {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else {
             radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
         }
@@ -87,7 +139,7 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn models_view() -> radyard.app.api.v1.ViewModel { fake_view("Models & presets") }
     fn presets_view() -> radyard.app.api.v1.ViewModel { fake_view("Preset editor") }
     fn updates_view() -> radyard.app.api.v1.ViewModel { fake_view("Updates & restore") }
-    fn restore_view() -> radyard.app.api.v1.ViewModel { fake_view("Restore points") }
+    fn restore_view() -> radyard.app.api.v1.ViewModel { fake_restore_view() }
     fn connect_view() -> radyard.app.api.v1.ViewModel {
         radyard.app.api.v1.ViewModel {
             status: .Unimplemented,

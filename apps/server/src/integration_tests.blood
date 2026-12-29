@@ -7,11 +7,37 @@ priv fn row_present(rows: Vec<radyard.app.api.v1.ViewRow>, label: str) -> bool {
     false
 }
 
+priv fn row_value(rows: Vec<radyard.app.api.v1.ViewRow>, label: str) -> str {
+    for row in rows {
+        if row.label == label { return row.value.clone() }
+    }
+    "".clone()
+}
+
+priv fn snapshot_request(commit: str) -> radyard.app.api.v1.SnapshotRequest {
+    radyard.app.api.v1.SnapshotRequest {
+        app_version: "probe".clone(),
+        engine_commit: commit.clone(),
+        engine_build_dir: "/probe/build".clone(),
+        rocm_version: "probe-rocm".clone(),
+        compiler_version: "probe-compiler".clone(),
+        kernel_version: "probe-kernel".clone(),
+        generated_config: "".clone(),
+        handwritten_config: "".clone(),
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/probe/database.db".clone(),
+    }
+}
+
 test "fake bundles compose an honestly simulated engine and monitor dashboard" {
     provide {
         radyard.auth.fake.Fake,
         radyard.engine.fake.Fake,
         radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
         CompositionRoot,
     } {
         radyard.engine.fake.FakeInventoryControl.set_count(2u64)
@@ -29,7 +55,38 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         assert radyard.app.api.v1.AppApi.models_view().status is .Unimplemented
         assert radyard.app.api.v1.AppApi.presets_view().status is .Unimplemented
         assert radyard.app.api.v1.AppApi.updates_view().status is .Unimplemented
-        assert radyard.app.api.v1.AppApi.restore_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.restore() is .Simulated
+        assert radyard.app.api.v1.AppApi.restore_persistence() is .Volatile
+        assert radyard.app.api.v1.AppApi.restore_durable_status() is .Unimplemented
+        assert radyard.app.api.v1.AppApi.restore_view().status is .Simulated
         assert radyard.app.api.v1.AppApi.connect_view().status is .Unimplemented
+    }
+}
+
+test "fake restore composition exposes honest points and mutations" {
+    provide {
+        radyard.auth.fake.Fake,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        CompositionRoot,
+    } {
+        let first = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("one"))?
+        assert first.id == 1u64 && first.status is .Ready
+        let _marked = radyard.restore.api.v1.RestoreService.mark_last_known_good(first.id)?
+        let second = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("two"))?
+        let view = radyard.app.api.v1.AppApi.restore_view()
+        assert view.status is .Simulated
+        assert view.description.contains("Simulated")
+        assert row_present(view.rows.clone(), "Restore persistence")
+        assert row_value(view.rows.clone(), "Restore persistence").contains("Volatile")
+        assert row_value(view.rows.clone(), "Snapshot ${first.id}").contains("last_known_good=true")
+        assert row_value(view.rows.clone(), "Snapshot ${first.id}").contains("database_bytes=18")
+
+        let restored = radyard.app.api.v1.AppApi.restore_snapshot(second.id)?
+        assert restored.status is .Completed && restored.persistence is .Volatile
+        let rolled_back = radyard.app.api.v1.AppApi.rollback()?
+        assert rolled_back.status is .Completed && rolled_back.snapshot_id == first.id
+        assert radyard.app.api.v1.AppApi.list_restore_points().len() == 2u64
     }
 }

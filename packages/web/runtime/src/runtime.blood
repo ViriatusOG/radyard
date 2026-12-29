@@ -200,6 +200,133 @@ priv fn handle_mutation(req: http.Request, permission: radyard.app.api.v1.Permis
     render_message(501, context, "Operation unimplemented", "${operation} is not implemented by the current domain modules.")
 }
 
+priv fn restore_error_status(error: radyard.app.api.v1.RestoreError) -> u16 {
+    match error {
+        .InvalidInput => 400u16,
+        .NotFound => 404u16,
+        .InvalidTransition => 409u16,
+        .BackupUnsupported | .PersistenceUnsupported => 503u16,
+        _ => 500u16,
+    }
+}
+
+priv fn restore_persistence_text(status: radyard.app.api.v1.PersistenceStatus) -> str {
+    match status {
+        .Unsupported => "Unsupported".clone(),
+        .Volatile => "Volatile".clone(),
+        .Durable => "Durable".clone(),
+    }
+}
+
+priv fn restore_request_from_pairs(pairs: [(str, str)]) -> radyard.app.api.v1.SnapshotRequest {
+    radyard.app.api.v1.SnapshotRequest {
+        app_version: form_value(pairs, "app_version"),
+        engine_commit: form_value(pairs, "engine_commit"),
+        engine_build_dir: form_value(pairs, "engine_build_dir"),
+        rocm_version: form_value(pairs, "rocm_version"),
+        compiler_version: form_value(pairs, "compiler_version"),
+        kernel_version: form_value(pairs, "kernel_version"),
+        generated_config: form_value(pairs, "generated_config"),
+        handwritten_config: form_value(pairs, "handwritten_config"),
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: form_value(pairs, "database_path"),
+    }
+}
+
+priv fn handle_restore_create(req: http.Request) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageRestores) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The snapshot request did not pass its CSRF check.")
+    }
+    let request = restore_request_from_pairs(pairs)
+    let outcome: Result<radyard.app.api.v1.RestorePoint, radyard.app.api.v1.RestoreError> =
+        try radyard.app.api.v1.AppApi.create_snapshot(request)
+    match outcome {
+        .Ok(point) => {
+            let persistence = radyard.app.api.v1.AppApi.restore_persistence()
+            let message = "snapshot_id=${point.id}; status=${std.text.show(point.status)}; last_known_good=${point.last_known_good}; database_bytes=${point.database_bytes}; persistence=${restore_persistence_text(persistence)}"
+            render_message(200, context, "Snapshot created", message)
+        },
+        .Err(error) => render_message(
+            restore_error_status(error),
+            context,
+            "Snapshot creation failed",
+            std.text.show(error),
+        ),
+    }
+}
+
+priv fn handle_restore_restore(req: http.Request) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageRestores) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The restore request did not pass its CSRF check.")
+    }
+    let snapshot_id_text = form_value(pairs, "snapshot_id")
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(snapshot_id_text)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(snapshot_id) = parsed else {
+        return render_message(400, context, "Invalid snapshot", "Enter a numeric snapshot ID.")
+    }
+    let outcome: Result<radyard.app.api.v1.RestoreResult, radyard.app.api.v1.RestoreError> =
+        try radyard.app.api.v1.AppApi.restore_snapshot(snapshot_id)
+    match outcome {
+        .Ok(result) => {
+            let message = "operation_id=${result.operation_id}; snapshot_id=${result.snapshot_id}; status=${std.text.show(result.status)}; persistence=${restore_persistence_text(result.persistence)}"
+            render_message(200, context, "Restore finished", message)
+        },
+        .Err(error) => render_message(
+            restore_error_status(error),
+            context,
+            "Restore failed",
+            std.text.show(error),
+        ),
+    }
+}
+
+priv fn handle_restore_rollback(req: http.Request) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageRestores) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if !session_csrf_ok(req, context, form_pairs(req)) {
+        return render_message(403, context, "CSRF check failed", "The rollback request did not pass its CSRF check.")
+    }
+    let outcome: Result<radyard.app.api.v1.RestoreResult, radyard.app.api.v1.RestoreError> =
+        try radyard.app.api.v1.AppApi.rollback()
+    match outcome {
+        .Ok(result) => {
+            let message = "operation_id=${result.operation_id}; snapshot_id=${result.snapshot_id}; status=${std.text.show(result.status)}; persistence=${restore_persistence_text(result.persistence)}"
+            render_message(200, context, "Rollback finished", message)
+        },
+        .Err(error) => render_message(
+            restore_error_status(error),
+            context,
+            "Rollback failed",
+            std.text.show(error),
+        ),
+    }
+}
+
 priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
     let response = redirect("/")
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
@@ -232,11 +359,13 @@ priv fn dispatch(req: http.Request) -> http.Response
         13u32 => handle_mutation(req, .ManageModels, "Model unload"),
         14u32 => handle_mutation(req, .ManagePresets, "Preset apply"),
         15u32 | 16u32 => handle_mutation(req, .ManageUpdates, "Update operation"),
-        17u32 | 18u32 => handle_mutation(req, .ManageRestores, "Restore operation"),
+        17u32 => handle_restore_create(req),
+        18u32 => handle_restore_restore(req),
         19u32 => handle_mutation(req, .ManageUsers, "API key creation"),
         20u32 => handle_theme(req, false),
         21u32 => handle_theme(req, true),
         22u32 => secure_response(http.Response.text(200, "ok\n")),
+        24u32 => handle_restore_rollback(req),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -275,6 +404,8 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         public_route("GET", "/theme/dark"),
         public_route("GET", "/health"),
         protected_route("GET", "/api", .ManageUsers),
+        // Appended to keep the existing route IDs stable.
+        protected_route("POST", "/restore/rollback", .ManageRestores),
     ]
 }
 

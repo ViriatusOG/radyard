@@ -1,0 +1,89 @@
+namespace radyard.radctl
+
+priv fn usage_code(args: Vec<str>) -> u8 {
+    try {
+        let _: Cli = cli.parse<Cli>(args)?
+        0
+    } catch {
+        cli.Usage { code, .. } => code,
+    }
+}
+
+priv fn snapshot_args() -> SnapshotArgs {
+    SnapshotArgs {
+        app_version: "1.0.0",
+        engine_commit: "abc123",
+        engine_build_dir: "/opt/radyard/engine",
+        rocm_version: "6.0",
+        compiler_version: "clang-18",
+        kernel_version: "6.8",
+        generated_config: "",
+        handwritten_config: "",
+        presets: [],
+        model_revisions: [],
+        database_path: "/var/lib/radyard/radyard.db",
+    }
+}
+
+test "restore command parses a numeric snapshot ID and simulated mode" {
+    let parsed = cli.parse<Cli>(["--simulated", "restore", "42"])?
+    assert parsed.simulated
+    assert parsed.command is .Restore { snapshot_id } && snapshot_id == 42u64
+}
+
+test "invalid snapshot ID is a usage error" {
+    assert usage_code(["restore", "not-a-number"]) == 2u8
+}
+
+test "missing restore ID is a usage error" {
+    assert usage_code(["restore"]) == 2u8
+}
+
+test "unsupported backup has a distinct exit code and diagnostic" {
+    let error = radyard.restore.api.v1.RestoreError.BackupUnsupported
+    assert error_exit_code(error) == 3u8
+    assert restore_error_message(error).contains("online-backup")
+}
+
+test "default root fails instead of silently simulating a snapshot" {
+    provide {
+        std.sys.Clock.Fixed,
+        CompositionRoot,
+        std.sys.Stdio.Capture,
+    } {
+        let code = execute(.Snapshot(snapshot_args()))?
+        assert code == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("participant adapter failed")
+        assert std.sys.Stdio.Capture.stdout_text()?.is_empty()
+    }
+}
+
+test "simulated fake can create and restore without claiming durability" {
+    provide {
+        std.sys.Clock.Fixed,
+        radyard.restore.fake.Fake,
+        std.sys.Stdio.Capture,
+    } {
+        let request = radyard.restore.api.v1.SnapshotRequest {
+            app_version: "1.0.0",
+            engine_commit: "abc123",
+            engine_build_dir: "/opt/radyard/engine",
+            rocm_version: "6.0",
+            compiler_version: "clang-18",
+            kernel_version: "6.8",
+            generated_config: "",
+            handwritten_config: "",
+            presets: [],
+            model_revisions: [],
+            plugins: [],
+            harnesses: [],
+            database_path: "/var/lib/radyard/radyard.db",
+        }
+        let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(request)?
+        let code = execute(.Restore { snapshot_id: snapshot.id })?
+        assert code == 0u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("simulated")
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("volatile")
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("status=completed")
+    }
+}

@@ -121,6 +121,69 @@ priv fn map_monitor_operation_status(
     }
 }
 
+priv fn map_restore_operation_status(
+    status: radyard.restore.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready,
+        .Unimplemented => .Unimplemented,
+        .Simulated => .Simulated,
+    }
+}
+
+priv fn map_restore_persistence(
+    status: radyard.restore.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported,
+        .Volatile => .Volatile,
+        .Durable => .Durable,
+    }
+}
+
+priv fn map_snapshot_status(
+    status: radyard.restore.api.v1.SnapshotStatus,
+) -> radyard.app.api.v1.SnapshotStatus {
+    match status {
+        .Capturing => .Capturing,
+        .Ready => .Ready,
+        .Failed => .Failed,
+    }
+}
+
+priv fn map_restore_status(
+    status: radyard.restore.api.v1.RestoreStatus,
+) -> radyard.app.api.v1.RestoreStatus {
+    match status {
+        .Pending => .Pending,
+        .Running => .Running,
+        .Completed => .Completed,
+        .RolledBack => .RolledBack,
+        .Failed => .Failed,
+        .Interrupted => .Interrupted,
+    }
+}
+
+priv fn map_restore_error(error: radyard.restore.api.v1.RestoreError) -> radyard.app.api.v1.RestoreError {
+    match error {
+        .InvalidInput => .InvalidInput,
+        .NotFound => .NotFound,
+        .InvalidTransition => .InvalidTransition,
+        .SnapshotFailed => .SnapshotFailed,
+        .BackupUnsupported => .BackupUnsupported,
+        .BackupTooLarge => .BackupTooLarge,
+        .BackupBusy => .BackupBusy,
+        .BackupTransaction => .BackupTransaction,
+        .BackupVerification => .BackupVerification,
+        .BackupFailed => .BackupFailed,
+        .HealthGateFailed => .HealthGateFailed,
+        .ParticipantFailed => .ParticipantFailed,
+        .PersistenceUnsupported => .PersistenceUnsupported,
+        .RetentionBlocked => .RetentionBlocked,
+        .ArtifactFailed => .ArtifactFailed,
+    }
+}
+
 priv fn combined_dashboard_status() -> radyard.app.api.v1.OperationStatus
     needs { radyard.engine.api.v1.EngineService, radyard.monitor.api.v1.MonitorService }
 {
@@ -150,6 +213,123 @@ priv fn optional_f64_text(value: Option<f64>) -> str {
     match value {
         .Some(number) => std.text.show(number),
         .None => "unavailable".clone(),
+    }
+}
+
+priv fn restore_file_reference(
+    file: radyard.app.api.v1.FileReference,
+) -> radyard.restore.api.v1.FileReference {
+    radyard.restore.api.v1.FileReference {
+        path: file.path.clone(),
+        revision: file.revision.clone(),
+        checksum: file.checksum.clone(),
+    }
+}
+
+priv fn restore_plugin_reference(
+    plugin: radyard.app.api.v1.PluginReference,
+) -> radyard.restore.api.v1.PluginReference {
+    let files: Vec<radyard.restore.api.v1.FileReference> = []
+    for file in plugin.files.clone() { files.push(restore_file_reference(file)) }
+    radyard.restore.api.v1.PluginReference {
+        name: plugin.name.clone(),
+        version: plugin.version.clone(),
+        files,
+    }
+}
+
+priv fn restore_harness_reference(
+    harness: radyard.app.api.v1.HarnessReference,
+) -> radyard.restore.api.v1.HarnessReference {
+    let plugins: Vec<radyard.restore.api.v1.PluginReference> = []
+    for plugin in harness.plugins.clone() { plugins.push(restore_plugin_reference(plugin)) }
+    let lockfiles: Vec<radyard.restore.api.v1.FileReference> = []
+    for file in harness.lockfiles.clone() { lockfiles.push(restore_file_reference(file)) }
+    radyard.restore.api.v1.HarnessReference {
+        name: harness.name.clone(),
+        version: harness.version.clone(),
+        runtime: harness.runtime.clone(),
+        plugins,
+        lockfiles,
+        config: harness.config.clone(),
+    }
+}
+
+priv fn restore_snapshot_request(
+    request: radyard.app.api.v1.SnapshotRequest,
+) -> radyard.restore.api.v1.SnapshotRequest {
+    let plugins: Vec<radyard.restore.api.v1.PluginReference> = []
+    for plugin in request.plugins.clone() { plugins.push(restore_plugin_reference(plugin)) }
+    let harnesses: Vec<radyard.restore.api.v1.HarnessReference> = []
+    for harness in request.harnesses.clone() { harnesses.push(restore_harness_reference(harness)) }
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: request.app_version.clone(),
+        engine_commit: request.engine_commit.clone(),
+        engine_build_dir: request.engine_build_dir.clone(),
+        rocm_version: request.rocm_version.clone(),
+        compiler_version: request.compiler_version.clone(),
+        kernel_version: request.kernel_version.clone(),
+        generated_config: request.generated_config.clone(),
+        handwritten_config: request.handwritten_config.clone(),
+        presets: request.presets.clone(),
+        model_revisions: request.model_revisions.clone(),
+        plugins,
+        harnesses,
+        database_path: request.database_path.clone(),
+    }
+}
+
+priv fn app_restore_point(snapshot: radyard.restore.api.v1.Snapshot) -> radyard.app.api.v1.RestorePoint {
+    radyard.app.api.v1.RestorePoint {
+        id: snapshot.id,
+        status: map_snapshot_status(snapshot.status),
+        last_known_good: snapshot.last_known_good,
+        database_bytes: snapshot.manifest.database_bytes,
+        database_path: snapshot.manifest.database_path.clone(),
+        created_at_ns: snapshot.created_at_ns,
+    }
+}
+
+priv fn app_restore_result(result: radyard.restore.api.v1.RestoreResult) -> radyard.app.api.v1.RestoreResult {
+    radyard.app.api.v1.RestoreResult {
+        operation_id: result.operation_id,
+        snapshot_id: result.snapshot_id,
+        status: map_restore_status(result.status),
+        persistence: map_restore_persistence(result.persistence),
+    }
+}
+
+priv fn restore_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.restore.api.v1.RestoreService }
+{
+    let status = map_restore_operation_status(radyard.restore.api.v1.RestoreService.status())
+    let durable = map_restore_operation_status(radyard.restore.api.v1.RestoreService.durable_status())
+    let persistence = map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
+    if status is .Simulated || durable is .Simulated {
+        .Simulated
+    } else if status is .Unimplemented || durable is .Unimplemented || persistence is .Unsupported {
+        .Unimplemented
+    } else {
+        .Ready
+    }
+}
+
+priv fn append_restore_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.restore.api.v1.RestoreService }
+{
+    rows.push(view_row("Restore status", std.text.show(radyard.restore.api.v1.RestoreService.status())))
+    rows.push(view_row("Restore persistence", std.text.show(radyard.restore.api.v1.RestoreService.persistence())))
+    rows.push(view_row("Durable restore", std.text.show(radyard.restore.api.v1.RestoreService.durable_status())))
+    let snapshots = radyard.restore.api.v1.RestoreService.list_snapshots()
+    if snapshots.is_empty() {
+        rows.push(view_row("Restore points", "No snapshots recorded; no restore point is claimed."))
+        return
+    }
+    for snapshot in snapshots {
+        rows.push(view_row(
+            "Snapshot ${snapshot.id}",
+            "status=${std.text.show(snapshot.status)}; last_known_good=${snapshot.last_known_good}; database_bytes=${snapshot.manifest.database_bytes}; database_path=${snapshot.manifest.database_path}",
+        ))
     }
 }
 
@@ -384,7 +564,48 @@ pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.
     }
 }
 
-/// Adapts the public auth services to the web-facing application façade.
+/// The live server has no durable restore adapter yet. These adapters make
+/// that limitation explicit instead of allowing the runtime to report success.
+pub layer UnsupportedRestoreAdapters: radyard.restore.api.v1.SnapshotParticipantRegistry,
+    radyard.restore.api.v1.HealthGateRegistry,
+    radyard.restore.api.v1.DatabaseBackup,
+    radyard.restore.api.v1.ArtifactStore {
+    fn capture(_snapshot_id: u64) -> Vec<radyard.restore.api.v1.SnapshotFragment> fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn restore(_snapshot_id: u64, _fragments: Vec<radyard.restore.api.v1.SnapshotFragment>) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn validate(_snapshot_id: u64, _fragments: Vec<radyard.restore.api.v1.SnapshotFragment>) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn check(_snapshot_id: u64) -> Vec<radyard.restore.api.v1.HealthCheck> fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn export_image() -> Vec<u8> fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn write_image(_path: str, _image: Vec<u8>) fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn verify_image(_path: str) fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn restore_image(_path: str) fails { radyard.restore.api.v1.BackupError } {
+        fail radyard.restore.api.v1.BackupError.Unsupported
+    }
+    fn delete_snapshot(_snapshot_id: u64) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn delete_installed_build(_path: str) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+    fn delete_plugin_file(_path: str) fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+}
+
+/// Adapts the public auth and restore services to the web-facing application façade.
 /// Domain status methods intentionally remain Unimplemented until their modules
 /// are composed; they are not silently reported as ready.
 pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
@@ -393,15 +614,51 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.auth.api.v1.PermissionService,
     radyard.engine.api.v1.EngineService,
     radyard.monitor.api.v1.MonitorService,
+    radyard.restore.api.v1.RestoreService,
 } {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { combined_dashboard_status() }
     fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn restore() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn restore() -> radyard.app.api.v1.OperationStatus {
+        map_restore_operation_status(radyard.restore.api.v1.RestoreService.status())
+    }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn restore_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
+    }
+    fn restore_durable_status() -> radyard.app.api.v1.OperationStatus {
+        map_restore_operation_status(radyard.restore.api.v1.RestoreService.durable_status())
+    }
+    fn create_snapshot(
+        request: radyard.app.api.v1.SnapshotRequest,
+    ) -> radyard.app.api.v1.RestorePoint fails { radyard.app.api.v1.RestoreError } {
+        let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(restore_snapshot_request(request)) catch {
+            err => fail map_restore_error(err),
+        }
+        app_restore_point(snapshot)
+    }
+    fn list_restore_points() -> Vec<radyard.app.api.v1.RestorePoint> {
+        let points: Vec<radyard.app.api.v1.RestorePoint> = []
+        for snapshot in radyard.restore.api.v1.RestoreService.list_snapshots() {
+            points.push(app_restore_point(snapshot))
+        }
+        points
+    }
+    fn restore_snapshot(snapshot_id: u64) -> radyard.app.api.v1.RestoreResult fails { radyard.app.api.v1.RestoreError } {
+        let result = radyard.restore.api.v1.RestoreService.restore(snapshot_id) catch {
+            err => fail map_restore_error(err),
+        }
+        app_restore_result(result)
+    }
+    fn rollback() -> radyard.app.api.v1.RestoreResult fails { radyard.app.api.v1.RestoreError } {
+        let result = radyard.restore.api.v1.RestoreService.rollback() catch {
+            err => fail map_restore_error(err),
+        }
+        app_restore_result(result)
+    }
 
     fn setup_status() -> radyard.app.api.v1.SetupState {
         map_setup_state(radyard.auth.api.v1.AuthService.setup_status())
@@ -495,11 +752,23 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
     }
     fn restore_view() -> radyard.app.api.v1.ViewModel {
+        let status = restore_view_status()
+        let persistence = map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
+        let durable = map_restore_operation_status(radyard.restore.api.v1.RestoreService.durable_status())
+        let description: str = if status is .Simulated {
+            "Simulated restore points; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. This is not live durable data.".clone()
+        } else if status is .Unimplemented {
+            "Restore points are unavailable or have no durable adapter; mutations fail explicitly.".clone()
+        } else {
+            "Composed restore points; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. Volatile state is not durable.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_restore_rows(mut rows)
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status,
             title: "Restore points",
-            description: "The restore module is not composed yet.",
-            rows: [],
+            description,
+            rows,
         }
     }
     fn connect_view() -> radyard.app.api.v1.ViewModel {
@@ -543,6 +812,8 @@ pub fn main() -> u8 {
         radyard.auth.runtime.Runtime,
         radyard.engine.runtime.Runtime,
         radyard.monitor.runtime.Runtime,
+        radyard.restore.runtime.Runtime,
+        UnsupportedRestoreAdapters,
         HttpRadianceTransport,
         SysfsPciInventory,
         CompositionRoot,

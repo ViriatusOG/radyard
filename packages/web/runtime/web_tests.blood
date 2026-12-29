@@ -17,9 +17,10 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 24u64
+        assert routes.len() == 25u64
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
+        assert routes[24].path == "/restore/rollback" && routes[24].permission == .Some(.ManageRestores)
     }
 }
 
@@ -86,5 +87,29 @@ test "theme preference is persistent and health is public" {
         assert body_text(dashboard).contains("data-theme=\"dark\"")
         let health = http.call(.Get, "/health")
         assert health.status == 200u16 && body_text(health) == "ok\n"
+    }
+}
+
+test "restore routes preserve CSRF permissions and simulated persistence" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let page = http.call(.Get, "/restore", admin_headers())
+        assert page.status == 200u16
+        let page_body = body_text(page)
+        assert page_body.contains("Simulated") && page_body.contains("Volatile")
+        assert page_body.contains("Snapshot 1") && page_body.contains("last_known_good=true")
+
+        let create_body = "csrf_token=csrf-probe&app_version=probe&engine_commit=one&engine_build_dir=/build&rocm_version=rocm&compiler_version=cc&kernel_version=kernel&database_path=/tmp/db"
+        let rejected = http.call(.Post, "/restore/create", admin_headers(), "csrf_token=wrong")
+        assert rejected.status == 403u16
+        let created = http.call(.Post, "/restore/create", admin_headers(), create_body)
+        assert created.status == 200u16
+        assert body_text(created).contains("Snapshot created")
+        assert body_text(created).contains("persistence=Volatile")
+        let restored = http.call(.Post, "/restore/restore", admin_headers(), "csrf_token=csrf-probe&snapshot_id=1")
+        assert restored.status == 200u16 && body_text(restored).contains("Restore finished")
+        let rolled_back = http.call(.Post, "/restore/rollback", admin_headers(), "csrf_token=csrf-probe")
+        assert rolled_back.status == 200u16 && body_text(rolled_back).contains("Rollback finished")
+        let denied = http.call(.Post, "/restore/rollback", viewer_headers(), "csrf_token=viewer-csrf")
+        assert denied.status == 403u16
     }
 }

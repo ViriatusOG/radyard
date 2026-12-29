@@ -1,0 +1,236 @@
+namespace radyard.radctl
+
+/// Metadata required by the restore contract for a new snapshot. Plugin and
+/// harness fragments remain empty until their live adapters are composed.
+@derive(cli.Command)
+pub struct SnapshotArgs {
+    @cli.Command(long: "app-version", value_name: "VERSION", help: "Application version")
+    pub app_version: str,
+    @cli.Command(long: "engine-commit", value_name: "COMMIT", help: "Engine source commit")
+    pub engine_commit: str,
+    @cli.Command(long: "engine-build-dir", value_name: "PATH", help: "Installed engine build directory")
+    pub engine_build_dir: str,
+    @cli.Command(long: "rocm-version", value_name: "VERSION", help: "ROCm version")
+    pub rocm_version: str,
+    @cli.Command(long: "compiler-version", value_name: "VERSION", help: "Compiler version")
+    pub compiler_version: str,
+    @cli.Command(long: "kernel-version", value_name: "VERSION", help: "Kernel version")
+    pub kernel_version: str,
+    @cli.Command(long: "generated-config", value_name: "TEXT", help: "Generated configuration text")
+    pub generated_config: str = "",
+    @cli.Command(long: "handwritten-config", value_name: "TEXT", help: "Handwritten configuration text")
+    pub handwritten_config: str = "",
+    @cli.Command(long: "preset", value_name: "NAME", help: "Preset to include (repeatable)")
+    pub presets: Vec<str>,
+    @cli.Command(long: "model-revision", value_name: "REVISION", help: "Model revision to include (repeatable)")
+    pub model_revisions: Vec<str>,
+    @cli.Command(positional: true, value_name: "DATABASE_PATH", help: "Database path recorded in the snapshot")
+    pub database_path: str,
+}
+
+/// Commands available when the web app cannot be started.
+@derive(cli.Command)
+pub enum CliCommand {
+    @cli.Command(help: "Restore a snapshot by numeric ID")
+    Restore {
+        @cli.Command(positional: true, value_name: "SNAPSHOT_ID", help: "Snapshot ID to restore")
+        snapshot_id: u64,
+    },
+    @cli.Command(help: "Create a snapshot from explicit host metadata")
+    Snapshot(SnapshotArgs),
+    @cli.Command(help: "List snapshots in the composed service")
+    Snapshots,
+    @cli.Command(help: "Show operation and persistence status")
+    Status,
+    @cli.Command(help: "Roll back to the previous snapshot")
+    Rollback,
+    @cli.Command(help: "Run the health gate for a snapshot")
+    Health {
+        @cli.Command(positional: true, value_name: "SNAPSHOT_ID", help: "Snapshot ID to check")
+        snapshot_id: u64,
+    },
+}
+
+/// Top-level command line. `--simulated` is deliberately explicit: it selects
+/// the in-memory fake rather than silently replacing unavailable live adapters.
+@derive(cli.Command)
+@cli.Command(name: "radctl", about: "Radyard restore administration CLI", version: "0.1.0")
+pub struct Cli {
+    @cli.Command(long: "simulated", help: "Use the explicit in-memory fake; no live host restore is claimed")
+    simulated: bool = false,
+    command: CliCommand,
+}
+
+/// Human-readable diagnostics for typed restore errors.
+pub fn restore_error_message(error: radyard.restore.api.v1.RestoreError) -> str {
+    match error {
+        .InvalidInput => "invalid snapshot request; check required metadata and paths",
+        .NotFound => "snapshot or restore operation was not found",
+        .InvalidTransition => "snapshot or operation is not in a valid state",
+        .SnapshotFailed => "snapshot capture failed",
+        .BackupUnsupported => "database online-backup adapter is unsupported; compose a live adapter",
+        .BackupTooLarge => "database backup exceeds the adapter limit",
+        .BackupBusy => "database backup is busy; retry with bounded backoff",
+        .BackupTransaction => "database has an active transaction; commit or roll it back before export",
+        .BackupVerification => "database backup verification failed",
+        .BackupFailed => "database backup or restore I/O failed",
+        .HealthGateFailed => "health gate failed; restore was not committed",
+        .ParticipantFailed => "snapshot participant adapter failed or is unavailable",
+        .PersistenceUnsupported => "durable persistence is unsupported by the composed adapters",
+        .RetentionBlocked => "retention is blocked by a protected snapshot or artifact",
+        .ArtifactFailed => "artifact store operation failed",
+    }
+}
+
+/// Exit 3 denotes an explicitly unsupported adapter; other operation failures
+/// use exit 1. Command-line usage errors are reported by `cli.report` as exit 2.
+pub fn error_exit_code(error: radyard.restore.api.v1.RestoreError) -> u8 {
+    match error {
+        .BackupUnsupported | .PersistenceUnsupported => 3,
+        _ => 1,
+    }
+}
+
+pub fn operation_status_text(status: radyard.restore.api.v1.OperationStatus) -> str {
+    match status {
+        .Ready => "ready",
+        .Unimplemented => "unimplemented",
+        .Simulated => "simulated",
+    }
+}
+
+pub fn persistence_status_text(status: radyard.restore.api.v1.PersistenceStatus) -> str {
+    match status {
+        .Unsupported => "unsupported",
+        .Volatile => "volatile",
+        .Durable => "durable",
+    }
+}
+
+pub fn restore_status_text(status: radyard.restore.api.v1.RestoreStatus) -> str {
+    match status {
+        .Pending => "pending",
+        .Running => "running",
+        .Completed => "completed",
+        .RolledBack => "rolled-back",
+        .Failed => "failed",
+        .Interrupted => "interrupted",
+    }
+}
+
+priv fn announce_mode() needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } {
+    if radyard.restore.api.v1.RestoreService.status() is .Simulated {
+        std.sys.Stdio.eprintln("radctl: simulated in-memory adapter; no live host restore is claimed")
+    }
+    if radyard.restore.api.v1.RestoreService.persistence() is .Volatile {
+        std.sys.Stdio.eprintln("radctl: persistence is volatile; state does not survive this process")
+    }
+    if radyard.restore.api.v1.RestoreService.durable_status() is .Unimplemented {
+        std.sys.Stdio.eprintln("radctl: durable journal migration is unsupported")
+    }
+}
+
+priv fn report_error(context: str, error: radyard.restore.api.v1.RestoreError) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("radctl: ${context}: ${restore_error_message(error)} [${std.text.show(error)}]")
+    error_exit_code(error)
+}
+
+priv fn run_status() -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    let operation = radyard.restore.api.v1.RestoreService.status()
+    let persistence = radyard.restore.api.v1.RestoreService.persistence()
+    let durable = radyard.restore.api.v1.RestoreService.durable_status()
+    std.sys.Stdio.write_out("operation=${operation_status_text(operation)}\n")?
+    std.sys.Stdio.write_out("persistence=${persistence_status_text(persistence)}\n")?
+    std.sys.Stdio.write_out("durable=${operation_status_text(durable)}\n")?
+    0
+}
+
+priv fn run_snapshots() -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    let snapshots = radyard.restore.api.v1.RestoreService.list_snapshots()
+    if snapshots.is_empty() {
+        std.sys.Stdio.write_out("no snapshots\n")?
+        return 0
+    }
+    for snapshot in snapshots {
+        let good = if snapshot.last_known_good { "yes" } else { "no" }
+        std.sys.Stdio.write_out("snapshot id=${snapshot.id} status=${std.text.show(snapshot.status)} last_known_good=${good} database=${snapshot.manifest.database_path}\n")?
+    }
+    0
+}
+
+priv fn run_snapshot(args: SnapshotArgs) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    let request = radyard.restore.api.v1.SnapshotRequest {
+        app_version: args.app_version.clone(),
+        engine_commit: args.engine_commit.clone(),
+        engine_build_dir: args.engine_build_dir.clone(),
+        rocm_version: args.rocm_version.clone(),
+        compiler_version: args.compiler_version.clone(),
+        kernel_version: args.kernel_version.clone(),
+        generated_config: args.generated_config.clone(),
+        handwritten_config: args.handwritten_config.clone(),
+        presets: args.presets.clone(),
+        model_revisions: args.model_revisions.clone(),
+        plugins: [],
+        harnesses: [],
+        database_path: args.database_path.clone(),
+    }
+    let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(request) catch {
+        error => return report_error("snapshot creation failed", error),
+    }
+    if snapshot.status is .Ready {
+        let persistence = radyard.restore.api.v1.RestoreService.persistence()
+        std.sys.Stdio.write_out("snapshot id=${snapshot.id} status=ready persistence=${persistence_status_text(persistence)}\n")?
+        0
+    } else {
+        std.sys.Stdio.write_out("snapshot id=${snapshot.id} status=${std.text.show(snapshot.status)}\n")?
+        1
+    }
+}
+
+priv fn run_restore(snapshot_id: u64) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    let result = radyard.restore.api.v1.RestoreService.restore(snapshot_id) catch {
+        error => return report_error("restore failed", error),
+    }
+    std.sys.Stdio.write_out("operation id=${result.operation_id} snapshot id=${result.snapshot_id} status=${restore_status_text(result.status)} persistence=${persistence_status_text(result.persistence)}\n")?
+    if result.status is .Completed { 0 } else { 1 }
+}
+
+priv fn run_rollback() -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    let result = radyard.restore.api.v1.RestoreService.rollback() catch {
+        error => return report_error("rollback failed", error),
+    }
+    std.sys.Stdio.write_out("operation id=${result.operation_id} snapshot id=${result.snapshot_id} status=${restore_status_text(result.status)} persistence=${persistence_status_text(result.persistence)}\n")?
+    if result.status is .Completed { 0 } else { 1 }
+}
+
+priv fn run_health(snapshot_id: u64) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    let report = radyard.restore.api.v1.RestoreService.health_gate(snapshot_id) catch {
+        error => return report_error("health gate failed", error),
+    }
+    let passed = report.passed
+    for check in report.checks {
+        let status = if check.passed { "pass" } else { "fail" }
+        std.sys.Stdio.write_out("health participant=${check.participant} status=${status} detail=${check.detail}\n")?
+    }
+    if passed {
+        std.sys.Stdio.write_out("health gate passed\n")?
+        0
+    } else {
+        std.sys.Stdio.write_out("health gate failed\n")?
+        1
+    }
+}
+
+/// Execute one parsed command against whichever RestoreService the composition
+/// root provided. Simulated and volatile modes are announced on stderr.
+pub fn execute(command: CliCommand) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+    announce_mode()
+    match command {
+        .Restore { snapshot_id } => run_restore(snapshot_id)?,
+        .Snapshot(args) => run_snapshot(args)?,
+        .Snapshots => run_snapshots()?,
+        .Status => run_status()?,
+        .Rollback => run_rollback()?,
+        .Health { snapshot_id } => run_health(snapshot_id)?,
+    }
+}

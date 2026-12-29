@@ -1,10 +1,236 @@
 namespace radyard.restore.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Lifecycle of an operation, separate from the api/v1 contract version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 snapshots, rollback, retention, and health gates contract probe; full operations are added with their implementations.
+/// Persistence is reported explicitly; volatile state is never presented as durable.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+/// Errors crossing the restore boundary. Host and participant failures stay typed.
+@derive(Copy, Eq, Show)
+pub enum RestoreError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    SnapshotFailed
+    BackupUnsupported
+    BackupTooLarge
+    BackupBusy
+    BackupTransaction
+    BackupVerification
+    BackupFailed
+    HealthGateFailed
+    ParticipantFailed
+    PersistenceUnsupported
+    RetentionBlocked
+    ArtifactFailed
+}
+
+/// Backup adapter errors are kept distinct so callers can observe cap and contention handling.
+@derive(Copy, Eq, Show)
+pub enum BackupError {
+    Unsupported
+    InvalidRetryPolicy
+    TooLarge
+    Busy
+    ActiveTransaction
+    VerificationFailed
+    Io
+    Internal
+}
+
+/// Blood 0.0.26 `sql.sqlite.Sqlite.export_bytes` hard limit (128 MiB).
+pub const SQLITE_EXPORT_CAP_BYTES: u64 = 134_217_728u64
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotStatus { Capturing, Ready, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum RestoreKind { Restore, Rollback }
+
+@derive(Copy, Eq, Show)
+pub enum RestoreStatus { Pending, Running, Completed, RolledBack, Failed, Interrupted }
+
+/// A referenced file is never copied into a snapshot unless a participant explicitly captures it.
+@derive(Eq, Show)
+pub struct FileReference {
+    pub path: str,
+    pub revision: str,
+    pub checksum: str,
+}
+
+@derive(Eq, Show)
+pub struct PluginReference {
+    pub name: str,
+    pub version: str,
+    pub files: Vec<FileReference>,
+}
+
+@derive(Eq, Show)
+pub struct HarnessReference {
+    pub name: str,
+    pub version: str,
+    pub runtime: str,
+    pub plugins: Vec<PluginReference>,
+    pub lockfiles: Vec<FileReference>,
+    pub config: str,
+}
+
+/// Caller-supplied facts about the installed set. Participants add their own fragments.
+@derive(Eq, Show)
+pub struct SnapshotRequest {
+    pub app_version: str,
+    pub engine_commit: str,
+    pub engine_build_dir: str,
+    pub rocm_version: str,
+    pub compiler_version: str,
+    pub kernel_version: str,
+    pub generated_config: str,
+    pub handwritten_config: str,
+    pub presets: Vec<str>,
+    pub model_revisions: Vec<str>,
+    pub plugins: Vec<PluginReference>,
+    pub harnesses: Vec<HarnessReference>,
+    pub database_path: str,
+}
+
+/// Version 1 snapshot manifest. Model weights are revisions, not copied weight files.
+@derive(Eq, Show)
+pub struct SnapshotManifest {
+    pub schema_version: u64,
+    pub app_version: str,
+    pub engine_commit: str,
+    pub engine_build_dir: str,
+    pub rocm_version: str,
+    pub compiler_version: str,
+    pub kernel_version: str,
+    pub generated_config: str,
+    pub handwritten_config: str,
+    pub presets: Vec<str>,
+    pub model_revisions: Vec<str>,
+    pub plugins: Vec<PluginReference>,
+    pub harnesses: Vec<HarnessReference>,
+    pub fragments: Vec<SnapshotFragment>,
+    pub database_path: str,
+    pub database_bytes: u64,
+}
+
+@derive(Eq, Show)
+pub struct SnapshotFragment {
+    pub participant: str,
+    pub payload: str,
+}
+
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub id: u64,
+    pub manifest: SnapshotManifest,
+    pub status: SnapshotStatus,
+    pub created_at_ns: i64,
+    pub last_known_good: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct RestoreOperation {
+    pub id: u64,
+    pub snapshot_id: u64,
+    pub previous_snapshot_id: Option<u64>,
+    pub kind: RestoreKind,
+    pub status: RestoreStatus,
+    pub created_at_ns: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct RestoreResult {
+    pub operation_id: u64,
+    pub snapshot_id: u64,
+    pub status: RestoreStatus,
+    pub persistence: PersistenceStatus,
+}
+
+@derive(Copy, Eq, Show)
+pub struct RetentionPolicy {
+    pub max_snapshots: u64,
+}
+
+@derive(Eq, Show)
+pub struct RetentionResult {
+    pub removed_snapshot_ids: Vec<u64>,
+    pub removed_build_paths: Vec<str>,
+    pub removed_plugin_paths: Vec<str>,
+    pub protected_snapshot_ids: Vec<u64>,
+    pub protected_build_paths: Vec<str>,
+    pub protected_plugin_paths: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct HealthCheck {
+    pub participant: str,
+    pub passed: bool,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct HealthReport {
+    pub snapshot_id: u64,
+    pub passed: bool,
+    pub checks: Vec<HealthCheck>,
+}
+
+/// Individual participant contract. The composition root aggregates participants in a registry.
+pub service SnapshotParticipant {
+    fn capture(snapshot_id: u64) -> SnapshotFragment fails { RestoreError }
+    fn restore(snapshot_id: u64, fragment: SnapshotFragment) fails { RestoreError }
+    fn validate(snapshot_id: u64, fragment: SnapshotFragment) fails { RestoreError }
+}
+
+/// Composite participant boundary used by restore; providers depend on this API, never runtime.
+pub service SnapshotParticipantRegistry {
+    fn capture(snapshot_id: u64) -> Vec<SnapshotFragment> fails { RestoreError }
+    fn restore(snapshot_id: u64, fragments: Vec<SnapshotFragment>) fails { RestoreError }
+    fn validate(snapshot_id: u64, fragments: Vec<SnapshotFragment>) fails { RestoreError }
+}
+
+pub service HealthGateParticipant {
+    fn check(snapshot_id: u64) -> HealthCheck fails { RestoreError }
+}
+
+/// Composite health-gate boundary. Every check must pass before a restore is committed.
+pub service HealthGateRegistry {
+    fn check(snapshot_id: u64) -> Vec<HealthCheck> fails { RestoreError }
+}
+
+/// Online-backup adapter contract. Implementations must not raw-copy a WAL database.
+pub service DatabaseBackup {
+    fn export_image() -> Vec<u8> fails { BackupError }
+    fn write_image(path: str, image: Vec<u8>) fails { BackupError }
+    fn verify_image(path: str) fails { BackupError }
+    fn restore_image(path: str) fails { BackupError }
+}
+
+/// Host artifact boundary used by retention. The fake records deletions without touching disk.
+pub service ArtifactStore {
+    fn delete_snapshot(snapshot_id: u64) fails { RestoreError }
+    fn delete_installed_build(path: str) fails { RestoreError }
+    fn delete_plugin_file(path: str) fails { RestoreError }
+}
+
+/// Version 1 restore contract. `durable_status` and `migrate` make missing durable adapters explicit.
 pub service RestoreService {
     fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn durable_status() -> OperationStatus
+    fn migrate() fails { RestoreError }
+    fn create_snapshot(request: SnapshotRequest) -> Snapshot fails { RestoreError }
+    fn list_snapshots() -> Vec<Snapshot>
+    fn get_snapshot(snapshot_id: u64) -> Snapshot fails { RestoreError }
+    fn mark_last_known_good(snapshot_id: u64) -> Snapshot fails { RestoreError }
+    fn restore(snapshot_id: u64) -> RestoreResult fails { RestoreError }
+    fn rollback() -> RestoreResult fails { RestoreError }
+    fn recover() -> Vec<RestoreOperation>
+    fn list_operations() -> Vec<RestoreOperation>
+    fn apply_retention(policy: RetentionPolicy) -> RetentionResult fails { RestoreError }
+    fn health_gate(snapshot_id: u64) -> HealthReport fails { RestoreError }
 }

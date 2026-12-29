@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Phase 3 — engine/monitor/preflight checkpoint committed; awaiting user approval. Phase 2 checkpoint `775f7b01ccc8d1c11fd488d7ea003d3ec6db5759` and Option B design are approved by the user.
+Phase 4 — restore/radctl checkpoint committed; awaiting user approval. Phase 3 checkpoint `6b2cadfe10b42c2df5e9fa816595856465d5e59b` and Option B design are approved by the user.
 
 ## Repository rules
 
@@ -47,11 +47,16 @@ Phase 3 — engine/monitor/preflight checkpoint committed; awaiting user approva
 - Integrated engine/monitor adapters into the app façade and server, with live HTTP/sysfs adapters and honest simulated/unavailable statuses.
 - Wired preflight into server startup with GPU-degraded and host-failure behavior; ignored the generated preflight binary.
 - Passed independent Phase 3 verification: architecture check, `blood check`, and 61/61 tests; server build and live smoke returned health 200 and dashboard 303 to setup.
+- Implemented the versioned restore API, snapshot/rollback state machine, retention protection, health gates, deterministic fakes, and native SQLite online-backup adapter.
+- Implemented standalone `radctl` snapshot/restore/rollback/health commands with explicit unsupported-adapter diagnostics and simulated-mode labeling.
+- Integrated restore DTOs, app façade methods, server composition, CSRF-protected web mutations, and restore-point views.
+- Passed full Phase 4 verification: architecture check, `blood check`, and 78/78 tests; server and radctl builds and live server smoke passed.
+- Attempted a durable journal follow-up, reverted its unfinished files, and retained the explicit volatile/unsupported persistence boundaries.
 
 ## Next
 
-- Await user approval of the Phase 3 checkpoint.
-- After approval, start Phase 4 `restore` and `radctl`; do not promote to `main` without `make verify` and approval.
+- Await user approval of the Phase 4 checkpoint.
+- Implement a durable restore journal and native active-database restore before claiming power-loss-safe recovery; do not promote to `main` without `make verify` and approval.
 
 ## User confirmation
 
@@ -75,4 +80,4 @@ Phase 3 — engine/monitor/preflight checkpoint committed; awaiting user approva
 - AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
 - Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
 - GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
-- Core, auth, engine, and monitor runtimes are volatile/in-memory; auth persistence is explicitly unsupported and migrations are placeholders not applied by an adapter. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Models, presets, gateway, updates, restore, benchmark, and harness domains remain unimplemented. Real Hugging Face integration, GPU, browser E2E, portable packaging, and production feature tests remain future work.
+- Core, auth, engine, monitor, and restore runtimes are volatile/in-memory; auth persistence and the durable restore journal are explicitly unsupported, and migrations are placeholders not applied by an adapter. Native SQLite `restore_image` remains explicitly unsupported. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Models, presets, gateway, updates, benchmark, and harness domains remain unimplemented. Real Hugging Face integration, GPU, browser E2E, portable packaging, full concurrent-writer/power-loss restore testing, and production feature tests remain future work.

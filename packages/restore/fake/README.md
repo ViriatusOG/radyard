@@ -1,3 +1,8 @@
 # `radyard.restore.fake`
 
-In-memory/simulated Phase 1 layer for contract tests. `Simulated` is deliberately not `Ready`.
+Deterministic in-memory implementations for contract and no-GPU/no-internet tests. `Fake` is a
+complete fake host; `FakeService` can be combined with individual fault layers. `BusyBackup`,
+`TooLargeBackup`, `TransactionBackup`, and `UnsupportedBackup` make adapter failures explicit.
+`FakeArtifacts` records deletions through `ArtifactControl`; health-gate fakes include successful,
+failing, and selective-target behavior. All fake state is volatile and `durable_status` remains
+`.Unimplemented`.

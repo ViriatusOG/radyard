@@ -27,6 +27,37 @@ pub enum AuthError {
     RateLimited
 }
 
+/// Restore persistence is part of the web-facing contract so a volatile or
+/// simulated snapshot is never presented as a durable restore point.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotStatus { Capturing, Ready, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum RestoreStatus { Pending, Running, Completed, RolledBack, Failed, Interrupted }
+
+/// Errors crossing the application façade's restore boundary.
+@derive(Copy, Eq, Show)
+pub enum RestoreError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    SnapshotFailed
+    BackupUnsupported
+    BackupTooLarge
+    BackupBusy
+    BackupTransaction
+    BackupVerification
+    BackupFailed
+    HealthGateFailed
+    ParticipantFailed
+    PersistenceUnsupported
+    RetentionBlocked
+    ArtifactFailed
+}
+
 @derive(Copy, Eq, Show)
 pub enum SetupState { Required, Complete }
 
@@ -108,6 +139,69 @@ pub struct Authorization {
     pub reason: AuthorizationReason
 }
 
+// Web-facing restore DTOs. The server translates these to and from the restore
+// API; web code never depends on a domain package directly.
+@derive(Eq, Show)
+pub struct FileReference {
+    pub path: str
+    pub revision: str
+    pub checksum: str
+}
+
+@derive(Eq, Show)
+pub struct PluginReference {
+    pub name: str
+    pub version: str
+    pub files: Vec<FileReference>
+}
+
+@derive(Eq, Show)
+pub struct HarnessReference {
+    pub name: str
+    pub version: str
+    pub runtime: str
+    pub plugins: Vec<PluginReference>
+    pub lockfiles: Vec<FileReference>
+    pub config: str
+}
+
+/// Caller-supplied installed-set facts for a snapshot request.
+@derive(Eq, Show)
+pub struct SnapshotRequest {
+    pub app_version: str
+    pub engine_commit: str
+    pub engine_build_dir: str
+    pub rocm_version: str
+    pub compiler_version: str
+    pub kernel_version: str
+    pub generated_config: str
+    pub handwritten_config: str
+    pub presets: Vec<str>
+    pub model_revisions: Vec<str>
+    pub plugins: Vec<PluginReference>
+    pub harnesses: Vec<HarnessReference>
+    pub database_path: str
+}
+
+/// The presentation-safe subset of a snapshot manifest.
+@derive(Eq, Show)
+pub struct RestorePoint {
+    pub id: u64
+    pub status: SnapshotStatus
+    pub last_known_good: bool
+    pub database_bytes: u64
+    pub database_path: str
+    pub created_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct RestoreResult {
+    pub operation_id: u64
+    pub snapshot_id: u64
+    pub status: RestoreStatus
+    pub persistence: PersistenceStatus
+}
+
 /// A small presentation-neutral row supplied by an application use case.
 pub struct ViewRow {
     pub label: str
@@ -133,6 +227,14 @@ pub service AppApi {
     fn restore() -> OperationStatus
     fn benchmark() -> OperationStatus
     fn harness() -> OperationStatus
+
+    // Restore use cases expose persistence separately from operation readiness.
+    fn restore_persistence() -> PersistenceStatus
+    fn restore_durable_status() -> OperationStatus
+    fn create_snapshot(request: SnapshotRequest) -> RestorePoint fails { RestoreError }
+    fn list_restore_points() -> Vec<RestorePoint>
+    fn restore_snapshot(snapshot_id: u64) -> RestoreResult fails { RestoreError }
+    fn rollback() -> RestoreResult fails { RestoreError }
 
     // Authentication use cases use the exact public auth signatures through
     // aliases above. The composition root supplies the corresponding services.

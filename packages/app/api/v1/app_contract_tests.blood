@@ -24,6 +24,44 @@ priv fn probe_view(title: str) -> ViewModel {
     }
 }
 
+priv fn probe_snapshot_request() -> SnapshotRequest {
+    SnapshotRequest {
+        app_version: "probe".clone(),
+        engine_commit: "probe-commit".clone(),
+        engine_build_dir: "/probe/build".clone(),
+        rocm_version: "probe-rocm".clone(),
+        compiler_version: "probe-compiler".clone(),
+        kernel_version: "probe-kernel".clone(),
+        generated_config: "".clone(),
+        handwritten_config: "".clone(),
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/probe/database.db".clone(),
+    }
+}
+
+priv fn probe_restore_point() -> RestorePoint {
+    RestorePoint {
+        id: 1u64,
+        status: .Ready,
+        last_known_good: true,
+        database_bytes: 18u64,
+        database_path: "/probe/database.db".clone(),
+        created_at_ns: 1i64,
+    }
+}
+
+priv fn probe_restore_result() -> RestoreResult {
+    RestoreResult {
+        operation_id: 1u64,
+        snapshot_id: 1u64,
+        status: .Completed,
+        persistence: .Volatile,
+    }
+}
+
 layer ContractProbe: AppApi {
     fn dashboard() -> OperationStatus { .Simulated }
     fn models() -> OperationStatus { .Simulated }
@@ -33,6 +71,18 @@ layer ContractProbe: AppApi {
     fn restore() -> OperationStatus { .Simulated }
     fn benchmark() -> OperationStatus { .Simulated }
     fn harness() -> OperationStatus { .Simulated }
+    fn restore_persistence() -> PersistenceStatus { .Volatile }
+    fn restore_durable_status() -> OperationStatus { .Unimplemented }
+    fn create_snapshot(request: SnapshotRequest) -> RestorePoint fails { RestoreError } {
+        if request.app_version.is_empty() { fail RestoreError.InvalidInput }
+        probe_restore_point()
+    }
+    fn list_restore_points() -> Vec<RestorePoint> { [probe_restore_point()] }
+    fn restore_snapshot(snapshot_id: u64) -> RestoreResult fails { RestoreError } {
+        if snapshot_id == 0u64 { fail RestoreError.NotFound }
+        probe_restore_result()
+    }
+    fn rollback() -> RestoreResult fails { RestoreError } { probe_restore_result() }
     fn setup_status() -> SetupState { .Required }
     fn begin_setup() -> SetupResult fails { AuthError } {
         SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
@@ -82,5 +132,18 @@ test "app api v1 exposes auth and explicit view contracts" {
         assert AppApi.resolve_session("session-probe")?.username == "admin-probe"
         assert AppApi.dashboard_view().status is .Unimplemented
         assert AppApi.connect_view().title == "connect"
+    }
+}
+
+test "app api v1 restore contract keeps simulated persistence explicit" {
+    provide { ContractProbe } {
+        assert AppApi.restore_persistence() is .Volatile
+        assert AppApi.restore_durable_status() is .Unimplemented
+        let point = AppApi.create_snapshot(probe_snapshot_request())?
+        assert point.id == 1u64 && point.last_known_good
+        assert point.database_bytes == 18u64
+        assert AppApi.list_restore_points().len() == 1u64
+        assert AppApi.restore_snapshot(point.id)?.status is .Completed
+        assert AppApi.rollback()?.persistence is .Volatile
     }
 }

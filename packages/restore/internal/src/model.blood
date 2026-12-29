@@ -1,0 +1,360 @@
+namespace radyard.restore.internal
+
+/// Volatile journal state. A durable adapter must persist each transition before publishing it.
+pub struct RestoreState {
+    priv snapshots: Vec<radyard.restore.api.v1.Snapshot> = [],
+    priv operations: Vec<radyard.restore.api.v1.RestoreOperation> = [],
+    priv active_snapshot_id: Option<u64> = .None,
+    priv last_known_good_id: Option<u64> = .None,
+    priv next_snapshot_id: u64 = 1u64,
+    priv next_operation_id: u64 = 1u64,
+}
+
+pub fn restore_state_new() -> RestoreState { RestoreState {} }
+
+priv fn snapshot_index(state: RestoreState, snapshot_id: u64) -> Option<u64> {
+    for i in 0u64..state.snapshots.len() {
+        if state.snapshots[i].id == snapshot_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn operation_index(state: RestoreState, operation_id: u64) -> Option<u64> {
+    for i in 0u64..state.operations.len() {
+        if state.operations[i].id == operation_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn allocate_snapshot_id(mut state: RestoreState) -> u64 {
+    let id = state.next_snapshot_id
+    state.next_snapshot_id += 1u64
+    id
+}
+
+priv fn allocate_operation_id(mut state: RestoreState) -> u64 {
+    let id = state.next_operation_id
+    state.next_operation_id += 1u64
+    id
+}
+
+priv fn valid_request(request: radyard.restore.api.v1.SnapshotRequest) -> bool {
+    request.app_version.len() > 0u64
+        && request.engine_commit.len() > 0u64
+        && request.engine_build_dir.len() > 0u64
+        && request.rocm_version.len() > 0u64
+        && request.compiler_version.len() > 0u64
+        && request.kernel_version.len() > 0u64
+        && request.database_path.len() > 0u64
+}
+
+priv fn manifest_from_request(
+    request: radyard.restore.api.v1.SnapshotRequest,
+) -> Result<radyard.restore.api.v1.SnapshotManifest, radyard.restore.api.v1.RestoreError> {
+    if !valid_request(request) { return .Err(.InvalidInput) }
+    .Ok(radyard.restore.api.v1.SnapshotManifest {
+        schema_version: 1u64,
+        app_version: request.app_version.clone(),
+        engine_commit: request.engine_commit.clone(),
+        engine_build_dir: request.engine_build_dir.clone(),
+        rocm_version: request.rocm_version.clone(),
+        compiler_version: request.compiler_version.clone(),
+        kernel_version: request.kernel_version.clone(),
+        generated_config: request.generated_config.clone(),
+        handwritten_config: request.handwritten_config.clone(),
+        presets: request.presets.clone(),
+        model_revisions: request.model_revisions.clone(),
+        plugins: request.plugins.clone(),
+        harnesses: request.harnesses.clone(),
+        fragments: [],
+        database_path: request.database_path.clone(),
+        database_bytes: 0u64,
+    })
+}
+
+pub fn snapshot_begin(
+    mut state: RestoreState,
+    request: radyard.restore.api.v1.SnapshotRequest,
+    at_ns: i64,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError>
+ {
+    let manifest = manifest_from_request(request)?
+    let id = allocate_snapshot_id(mut state)
+    let snapshot = radyard.restore.api.v1.Snapshot {
+        id,
+        manifest,
+        status: .Capturing,
+        created_at_ns: at_ns,
+        last_known_good: false,
+    }
+    state.snapshots.push(snapshot.clone())
+    .Ok(snapshot)
+}
+
+pub fn snapshot_complete(
+    mut state: RestoreState,
+    snapshot_id: u64,
+    database_bytes: u64,
+    fragments: Vec<radyard.restore.api.v1.SnapshotFragment>,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+    if !(state.snapshots[index].status is .Capturing) { return .Err(.InvalidTransition) }
+    state.snapshots[index].manifest.database_bytes = database_bytes
+    state.snapshots[index].manifest.fragments = fragments.clone()
+    state.snapshots[index].status = .Ready
+    .Ok(state.snapshots[index].clone())
+}
+
+pub fn snapshot_fail(
+    mut state: RestoreState,
+    snapshot_id: u64,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+    if !(state.snapshots[index].status is .Capturing) { return .Err(.InvalidTransition) }
+    state.snapshots[index].status = .Failed
+    .Ok(state.snapshots[index].clone())
+}
+
+pub fn snapshot_list(state: RestoreState) -> Vec<radyard.restore.api.v1.Snapshot> {
+    let out: Vec<radyard.restore.api.v1.Snapshot> = []
+    for snapshot in state.snapshots { out.push(snapshot.clone()) }
+    out
+}
+
+pub fn snapshot_get(
+    state: RestoreState,
+    snapshot_id: u64,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+    .Ok(state.snapshots[index].clone())
+}
+
+pub fn snapshot_mark_good(
+    mut state: RestoreState,
+    snapshot_id: u64,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+    if !(state.snapshots[index].status is .Ready) { return .Err(.InvalidTransition) }
+    for i in 0u64..state.snapshots.len() { state.snapshots[i].last_known_good = false }
+    state.snapshots[index].last_known_good = true
+    state.last_known_good_id = .Some(snapshot_id)
+    .Ok(state.snapshots[index].clone())
+}
+
+priv fn operation_running(state: RestoreState) -> bool {
+    for operation in state.operations {
+        if operation.status is .Running { return true }
+    }
+    false
+}
+
+pub fn restore_begin(
+    mut state: RestoreState,
+    snapshot_id: u64,
+    kind: radyard.restore.api.v1.RestoreKind,
+    at_ns: i64,
+) -> Result<radyard.restore.api.v1.RestoreOperation, radyard.restore.api.v1.RestoreError> {
+    let .Some(snapshot_index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+    if !(state.snapshots[snapshot_index].status is .Ready) { return .Err(.InvalidTransition) }
+    if operation_running(state) { return .Err(.InvalidTransition) }
+    let previous = if state.active_snapshot_id is .Some(_) {
+        state.active_snapshot_id
+    } else {
+        state.last_known_good_id
+    }
+    let id = allocate_operation_id(mut state)
+    let operation = radyard.restore.api.v1.RestoreOperation {
+        id,
+        snapshot_id,
+        previous_snapshot_id: previous,
+        kind,
+        status: .Running,
+        created_at_ns: at_ns,
+    }
+    state.operations.push(operation)
+    .Ok(operation)
+}
+
+pub fn restore_complete(
+    mut state: RestoreState,
+    operation_id: u64,
+) -> Result<radyard.restore.api.v1.RestoreOperation, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = operation_index(state, operation_id) else { return .Err(.NotFound) }
+    if !(state.operations[index].status is .Running) { return .Err(.InvalidTransition) }
+    let snapshot_id = state.operations[index].snapshot_id
+    let .Some(snapshot_index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+    if !(state.snapshots[snapshot_index].status is .Ready) { return .Err(.InvalidTransition) }
+    state.active_snapshot_id = .Some(snapshot_id)
+    state.operations[index].status = .Completed
+    .Ok(state.operations[index])
+}
+
+/// A failed restore publishes the previous snapshot atomically, or no active snapshot if none existed.
+pub fn restore_abort(
+    mut state: RestoreState,
+    operation_id: u64,
+) -> Result<radyard.restore.api.v1.RestoreOperation, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = operation_index(state, operation_id) else { return .Err(.NotFound) }
+    if !(state.operations[index].status is .Running) { return .Err(.InvalidTransition) }
+    state.active_snapshot_id = state.operations[index].previous_snapshot_id
+    state.operations[index].status = .RolledBack
+    .Ok(state.operations[index])
+}
+
+/// Record a failed rollback without changing the previous active snapshot.
+pub fn restore_fail(
+    mut state: RestoreState,
+    operation_id: u64,
+) -> Result<radyard.restore.api.v1.RestoreOperation, radyard.restore.api.v1.RestoreError> {
+    let .Some(index) = operation_index(state, operation_id) else { return .Err(.NotFound) }
+    if !(state.operations[index].status is .Running) { return .Err(.InvalidTransition) }
+    state.active_snapshot_id = state.operations[index].previous_snapshot_id
+    state.operations[index].status = .Failed
+    .Ok(state.operations[index])
+}
+
+pub fn restore_list(state: RestoreState) -> Vec<radyard.restore.api.v1.RestoreOperation> {
+    let out: Vec<radyard.restore.api.v1.RestoreOperation> = []
+    for operation in state.operations { out.push(operation) }
+    out
+}
+
+/// Recovery is a pure transition for a durable journal adapter to apply after reopening.
+pub fn restore_recover(mut state: RestoreState) -> Vec<radyard.restore.api.v1.RestoreOperation> {
+    let interrupted: Vec<radyard.restore.api.v1.RestoreOperation> = []
+    for i in 0u64..state.operations.len() {
+        if state.operations[i].status is .Running {
+            state.active_snapshot_id = state.operations[i].previous_snapshot_id
+            state.operations[i].status = .Interrupted
+            interrupted.push(state.operations[i])
+        }
+    }
+    interrupted
+}
+
+pub fn rollback_target(
+    state: RestoreState,
+) -> Result<u64, radyard.restore.api.v1.RestoreError> {
+    let i = state.operations.len()
+    while i > 0u64 {
+        i -= 1u64
+        let operation = state.operations[i]
+        if operation.kind is .Restore && operation.status is .Completed {
+            if operation.previous_snapshot_id is .Some(target) { return .Ok(target) }
+        }
+    }
+    .Err(.NotFound)
+}
+
+priv fn push_unique(mut out: Vec<u64>, value: u64) {
+    if !out.contains(value) { out.push(value) }
+}
+
+priv fn push_path_unique(mut out: Vec<str>, value: str) {
+    if value.len() > 0u64 && !out.contains(value) { out.push(value.clone()) }
+}
+
+priv fn collect_protected_paths(
+    state: RestoreState,
+    keep: Vec<bool>,
+    mut protected_builds: Vec<str>,
+    mut protected_plugins: Vec<str>,
+) {
+    for i in 0u64..state.snapshots.len() {
+        if !keep[i] { continue }
+        let snapshot = state.snapshots[i]
+        push_path_unique(mut protected_builds, snapshot.manifest.engine_build_dir.clone())
+        for plugin in snapshot.manifest.plugins {
+            for file in plugin.files { push_path_unique(mut protected_plugins, file.path) }
+        }
+        for harness in snapshot.manifest.harnesses {
+            for plugin in harness.plugins {
+                for file in plugin.files { push_path_unique(mut protected_plugins, file.path) }
+            }
+            for file in harness.lockfiles { push_path_unique(mut protected_plugins, file.path) }
+        }
+    }
+}
+
+/// Retention never removes the last-known-good, active, running, capturing, or failed snapshot.
+/// Installed builds and plugin files are removed only when no retained snapshot references them.
+pub fn retention_plan(
+    state: RestoreState,
+    policy: radyard.restore.api.v1.RetentionPolicy,
+) -> radyard.restore.api.v1.RetentionResult {
+    let count = state.snapshots.len()
+    let keep: Vec<bool> = Vec.filled<bool>(count, false)
+    let protected_ids: Vec<u64> = []
+    let protected_count: u64 = 0u64
+    for i in 0u64..count {
+        let snapshot = state.snapshots[i]
+        let running = state.operations.len() > 0u64 && state.operations[state.operations.len() - 1u64].status is .Running
+        let mandatory = snapshot.last_known_good
+            || (state.active_snapshot_id is .Some(active) && active == snapshot.id)
+            || (running && state.operations[state.operations.len() - 1u64].snapshot_id == snapshot.id)
+            || !(snapshot.status is .Ready)
+        if mandatory {
+            keep[i] = true
+            protected_count += 1u64
+            push_unique(mut protected_ids, snapshot.id)
+        }
+    }
+    // Fill the remaining policy budget from newest to oldest.
+    let i = count
+    while i > 0u64 && protected_count < policy.max_snapshots {
+        i -= 1u64
+        if !keep[i] {
+            keep[i] = true
+            protected_count += 1u64
+            push_unique(mut protected_ids, state.snapshots[i].id)
+        }
+    }
+    let protected_builds: Vec<str> = []
+    let protected_plugins: Vec<str> = []
+    collect_protected_paths(state, keep, mut protected_builds, mut protected_plugins)
+    let removed_ids: Vec<u64> = []
+    let removed_builds: Vec<str> = []
+    let removed_plugins: Vec<str> = []
+    for i in 0u64..count {
+        if keep[i] { continue }
+        let snapshot = state.snapshots[i]
+        push_unique(mut removed_ids, snapshot.id)
+        if !protected_builds.contains(snapshot.manifest.engine_build_dir) {
+            push_path_unique(mut removed_builds, snapshot.manifest.engine_build_dir.clone())
+        }
+        for plugin in snapshot.manifest.plugins {
+            for file in plugin.files {
+                if !protected_plugins.contains(file.path) { push_path_unique(mut removed_plugins, file.path) }
+            }
+        }
+        for harness in snapshot.manifest.harnesses {
+            for plugin in harness.plugins {
+                for file in plugin.files {
+                    if !protected_plugins.contains(file.path) { push_path_unique(mut removed_plugins, file.path) }
+                }
+            }
+            for file in harness.lockfiles {
+                if !protected_plugins.contains(file.path) { push_path_unique(mut removed_plugins, file.path) }
+            }
+        }
+    }
+    radyard.restore.api.v1.RetentionResult {
+        removed_snapshot_ids: removed_ids,
+        removed_build_paths: removed_builds,
+        removed_plugin_paths: removed_plugins,
+        protected_snapshot_ids: protected_ids,
+        protected_build_paths: protected_builds,
+        protected_plugin_paths: protected_plugins,
+    }
+}
+
+pub fn retention_apply(
+    mut state: RestoreState,
+    plan: radyard.restore.api.v1.RetentionResult,
+) -> Result<(), radyard.restore.api.v1.RestoreError> {
+    for snapshot_id in plan.removed_snapshot_ids {
+        let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
+        let _removed = state.snapshots.remove(index) ?? return .Err(.NotFound)
+    }
+    .Ok(())
+}

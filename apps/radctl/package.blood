@@ -2,6 +2,11 @@ Package {
     name: "radyard.radctl"
     src: "src"
     entry: "radyard.radctl.main"
-    deps: [Dep { name: "radyard.restore.api.v1", caps: [] }]
-    caps: []
+    deps: [
+        Dep { name: "radyard.restore.api.v1", caps: [] },
+        Dep { name: "radyard.restore", caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "radyard.restore.fake", caps: [.Clock] },
+    ]
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
 }

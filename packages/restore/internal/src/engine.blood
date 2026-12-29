@@ -1,0 +1,171 @@
+namespace radyard.restore.internal
+
+priv fn backup_error(error: radyard.restore.api.v1.BackupError) -> radyard.restore.api.v1.RestoreError {
+    match error {
+        .Unsupported => .BackupUnsupported
+        .InvalidRetryPolicy | .TooLarge => .BackupTooLarge
+        .Busy => .BackupBusy
+        .ActiveTransaction => .BackupTransaction
+        .VerificationFailed => .BackupVerification
+        .Io | .Internal => .BackupFailed
+    }
+}
+
+priv fn export_image() -> Vec<u8> needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
+    radyard.restore.api.v1.DatabaseBackup.export_image() catch { error => fail backup_error(error) }
+}
+
+priv fn write_image(path: str, image: Vec<u8>) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
+    radyard.restore.api.v1.DatabaseBackup.write_image(path, image) catch { error => fail backup_error(error) }
+}
+
+priv fn verify_image(path: str) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
+    radyard.restore.api.v1.DatabaseBackup.verify_image(path) catch { error => fail backup_error(error) }
+}
+
+priv fn restore_image(path: str) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
+    radyard.restore.api.v1.DatabaseBackup.restore_image(path) catch { error => fail backup_error(error) }
+}
+
+priv fn health_passed(checks: Vec<radyard.restore.api.v1.HealthCheck>) -> bool {
+    if checks.len() == 0u64 { return false }
+    for check in checks {
+        if !check.passed { return false }
+    }
+    true
+}
+
+/// Capture, validate, online-export, durably write, and reopen-verify one snapshot.
+pub fn capture_snapshot(
+    mut state: RestoreState,
+    request: radyard.restore.api.v1.SnapshotRequest,
+    at_ns: i64,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError>
+    needs { radyard.restore.api.v1.SnapshotParticipantRegistry, radyard.restore.api.v1.DatabaseBackup } {
+    let snapshot = snapshot_begin(mut state, request, at_ns)?
+    let outcome: Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> = try {
+        let fragments = radyard.restore.api.v1.SnapshotParticipantRegistry.capture(snapshot.id)?
+        if fragments.len() == 0u64 { fail radyard.restore.api.v1.RestoreError.ParticipantFailed }
+        radyard.restore.api.v1.SnapshotParticipantRegistry.validate(snapshot.id, fragments.clone())?
+        let image = export_image()?
+        let database_bytes = image.len()
+        write_image(snapshot.manifest.database_path.clone(), image)?
+        verify_image(snapshot.manifest.database_path.clone())?
+        snapshot_complete(mut state, snapshot.id, database_bytes, fragments)?
+    }
+    match outcome {
+        .Ok(value) => .Ok(value),
+        .Err(error) => {
+            let _failed = snapshot_fail(mut state, snapshot.id)
+            .Err(error)
+        },
+    }
+}
+
+priv fn rollback_previous(
+    state: RestoreState,
+    operation: radyard.restore.api.v1.RestoreOperation,
+) -> bool
+    needs { radyard.restore.api.v1.SnapshotParticipantRegistry, radyard.restore.api.v1.HealthGateRegistry, radyard.restore.api.v1.DatabaseBackup } {
+    let .Some(previous_id) = operation.previous_snapshot_id else { return true }
+    let previous = match snapshot_get(state, previous_id) {
+        .Ok(value) => value,
+        .Err(_) => return false,
+    }
+    let outcome: Result<(), radyard.restore.api.v1.RestoreError> = try {
+        restore_image(previous.manifest.database_path.clone())?
+        radyard.restore.api.v1.SnapshotParticipantRegistry.restore(previous_id, previous.manifest.fragments.clone())?
+        let checks = radyard.restore.api.v1.HealthGateRegistry.check(previous_id)?
+        if !health_passed(checks) { fail radyard.restore.api.v1.RestoreError.HealthGateFailed }
+        ()
+    }
+    outcome.is_ok()
+}
+
+/// Execute a restore and publish either Completed, RolledBack, or Failed. Effect failures are outcomes.
+pub fn execute_restore(
+    mut state: RestoreState,
+    operation: radyard.restore.api.v1.RestoreOperation,
+) -> Result<radyard.restore.api.v1.RestoreResult, radyard.restore.api.v1.RestoreError>
+    needs { radyard.restore.api.v1.SnapshotParticipantRegistry, radyard.restore.api.v1.HealthGateRegistry, radyard.restore.api.v1.DatabaseBackup } {
+    let snapshot = snapshot_get(state, operation.snapshot_id)?
+    let outcome: Result<(), radyard.restore.api.v1.RestoreError> = try {
+        restore_image(snapshot.manifest.database_path.clone())?
+        radyard.restore.api.v1.SnapshotParticipantRegistry.restore(operation.snapshot_id, snapshot.manifest.fragments.clone())?
+        let checks = radyard.restore.api.v1.HealthGateRegistry.check(operation.snapshot_id)?
+        if !health_passed(checks) { fail radyard.restore.api.v1.RestoreError.HealthGateFailed }
+        ()
+    }
+    match outcome {
+        .Ok(_) => {
+            let completed = restore_complete(mut state, operation.id)?
+            .Ok(radyard.restore.api.v1.RestoreResult {
+                operation_id: completed.id,
+                snapshot_id: completed.snapshot_id,
+                status: .Completed,
+                persistence: .Volatile,
+            })
+        },
+        .Err(_) => {
+            let rolled_back = rollback_previous(state, operation)
+            if rolled_back {
+                let aborted = restore_abort(mut state, operation.id)?
+                .Ok(radyard.restore.api.v1.RestoreResult {
+                    operation_id: aborted.id,
+                    snapshot_id: aborted.snapshot_id,
+                    status: .RolledBack,
+                    persistence: .Volatile,
+                })
+            } else {
+                let failed = restore_fail(mut state, operation.id)?
+                .Ok(radyard.restore.api.v1.RestoreResult {
+                    operation_id: failed.id,
+                    snapshot_id: failed.snapshot_id,
+                    status: .Failed,
+                    persistence: .Volatile,
+                })
+            }
+        },
+    }
+}
+
+pub fn health_gate(
+    state: RestoreState,
+    snapshot_id: u64,
+) -> Result<radyard.restore.api.v1.HealthReport, radyard.restore.api.v1.RestoreError>
+    needs { radyard.restore.api.v1.HealthGateRegistry } {
+    let snapshot = snapshot_get(state, snapshot_id)?
+    if !(snapshot.status is .Ready) { return .Err(.InvalidTransition) }
+    let checks_result: Result<Vec<radyard.restore.api.v1.HealthCheck>, radyard.restore.api.v1.RestoreError> =
+        try radyard.restore.api.v1.HealthGateRegistry.check(snapshot_id)
+    let checks = checks_result?
+    .Ok(radyard.restore.api.v1.HealthReport {
+        snapshot_id,
+        passed: health_passed(checks.clone()),
+        checks,
+    })
+}
+
+/// Apply artifact deletions before publishing the retention metadata transition.
+pub fn apply_retention(
+    mut state: RestoreState,
+    policy: radyard.restore.api.v1.RetentionPolicy,
+) -> Result<radyard.restore.api.v1.RetentionResult, radyard.restore.api.v1.RestoreError>
+    needs { radyard.restore.api.v1.ArtifactStore } {
+    let plan = retention_plan(state, policy)
+    let outcome: Result<(), radyard.restore.api.v1.RestoreError> = try {
+        for snapshot_id in plan.removed_snapshot_ids.clone() {
+            radyard.restore.api.v1.ArtifactStore.delete_snapshot(snapshot_id)?
+        }
+        for path in plan.removed_build_paths.clone() {
+            radyard.restore.api.v1.ArtifactStore.delete_installed_build(path)?
+        }
+        for path in plan.removed_plugin_paths.clone() {
+            radyard.restore.api.v1.ArtifactStore.delete_plugin_file(path)?
+        }
+        ()
+    }
+    outcome?
+    retention_apply(mut state, plan.clone())?
+    .Ok(plan)
+}
