@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Usage: ./install.sh [OPTIONS]
+
+Install Radyard's preflight, server, and radctl binaries without sudo.
+
+Options:
+  --prefix PATH       Installation prefix (default: $HOME/.local)
+  --data-dir PATH     Runtime data directory (default: $HOME/.local/share/radyard)
+  --blood PATH        Blood 0.0.26 executable (default: $BLOOD or blood on PATH)
+  --offline           Skip package fetching; require a populated cache
+  -h, --help          Show this help
+
+Environment overrides:
+  BLOOD_CC, BLOOD_WASM_LD, BLOOD_CACHE_DIR, BLOOD_DB, BLOOD_PKG_CACHE,
+  ARGON2_LIB_DIR, LIBRARY_PATH, LD_LIBRARY_PATH
+
+The first install fetches locked packages unless --offline is supplied.
+EOF
+}
+
+prefix="$HOME/.local"
+data_dir="$HOME/.local/share/radyard"
+blood="${BLOOD:-}"
+offline=0
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --prefix)
+      [ "$#" -ge 2 ] || { printf 'error: --prefix requires a path\n' >&2; exit 2; }
+      prefix=$2
+      shift 2
+      ;;
+    --data-dir)
+      [ "$#" -ge 2 ] || { printf 'error: --data-dir requires a path\n' >&2; exit 2; }
+      data_dir=$2
+      shift 2
+      ;;
+    --blood)
+      [ "$#" -ge 2 ] || { printf 'error: --blood requires a path\n' >&2; exit 2; }
+      blood=$2
+      shift 2
+      ;;
+    --offline)
+      offline=1
+      shift
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      printf 'error: unknown option: %s\n' "$1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+require_tool() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    printf 'error: required tool not found: %s\n' "$1" >&2
+    printf 'Set BLOOD, BLOOD_CC, or BLOOD_WASM_LD to an absolute executable path.\n' >&2
+    exit 1
+  fi
+}
+
+if [ -z "$blood" ]; then
+  blood=$(command -v blood || true)
+fi
+if [ -z "$blood" ]; then
+  printf 'error: Blood compiler not found; set BLOOD or use --blood PATH\n' >&2
+  exit 1
+fi
+
+blood_cc="${BLOOD_CC:-clang}"
+blood_wasm_ld="${BLOOD_WASM_LD:-wasm-ld}"
+require_tool "$blood"
+require_tool "$blood_cc"
+require_tool "$blood_wasm_ld"
+
+case "$prefix" in
+  /*) ;;
+  *) printf 'error: --prefix must be an absolute path\n' >&2; exit 2 ;;
+esac
+case "$data_dir" in
+  /*) ;;
+  *) printf 'error: --data-dir must be an absolute path\n' >&2; exit 2 ;;
+esac
+
+cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/radyard"
+export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$cache_root/compiler}"
+export BLOOD_DB="${BLOOD_DB:-$cache_root/db}"
+export BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$cache_root/pkg}"
+export BLOOD_TOOLCHAIN_AUTO=0
+
+if [ -n "${ARGON2_LIB_DIR:-}" ]; then
+  case ":${LIBRARY_PATH:-}:" in
+    *":$ARGON2_LIB_DIR:"*) ;;
+    *) export LIBRARY_PATH="$ARGON2_LIB_DIR${LIBRARY_PATH:+:$LIBRARY_PATH}" ;;
+  esac
+  case ":${LD_LIBRARY_PATH:-}:" in
+    *":$ARGON2_LIB_DIR:"*) ;;
+    *) export LD_LIBRARY_PATH="$ARGON2_LIB_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+  esac
+fi
+
+mkdir -p "$prefix/bin" "$data_dir"
+
+if [ "$offline" -eq 0 ]; then
+  printf 'Fetching locked Blood packages...\n'
+  BLOOD_OFFLINE=0 "$blood" pkg fetch
+fi
+
+export BLOOD_OFFLINE=1
+printf 'Building Radyard binaries...\n'
+"$blood" --db "$BLOOD_DB" build --offline radyard.preflight.main -o "$prefix/bin/preflight"
+"$blood" --db "$BLOOD_DB" build --offline radyard.server.main -o "$prefix/bin/radyard-server"
+"$blood" --db "$BLOOD_DB" build --offline radyard.radctl.main -o "$prefix/bin/radctl"
+chmod 0755 "$prefix/bin/preflight" "$prefix/bin/radyard-server" "$prefix/bin/radctl"
+
+printf '\nInstalled Radyard in %s\n' "$prefix"
+printf 'Data directory: %s\n' "$data_dir"
+printf '\nStart the server with:\n'
+printf '  export RADYARD_PREFLIGHT_BIN="%s"\n' "$prefix/bin/preflight"
+printf '  export RADYARD_DATA_DIR="%s"\n' "$data_dir"
+if [ -n "${ARGON2_LIB_DIR:-}" ]; then
+  printf '  export LD_LIBRARY_PATH="%s"\n' "$LD_LIBRARY_PATH"
+fi
+printf '  "%s"\n' "$prefix/bin/radyard-server"
+printf '\nCheck the CLI with:\n  "%s" status\n' "$prefix/bin/radctl"

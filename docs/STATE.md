@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Native SQLite restore integration on `next`; awaiting user approval. This is a pre-release integration state, not production approval. Durable initialization checkpoint `48f58b60595968ec6d2763c413b7f003e49171db` and tag `v0.1.0-next.10+48f58b6`, Phase 7 checkpoint `8330ec701aed36aa387adb72e3e44de8f8651440`, and the Option B design remain approved by the user. The native Blood spike commit `503fdf0a4da293164a253af5737c35bdd399e58b` is published on `ViriatusOG/radyard-sqlite-restore`.
+Native SQLite restore and user installer on `next`; awaiting user approval. This is a pre-release integration state, not production approval. Durable initialization checkpoint `48f58b60595968ec6d2763c413b7f003e49171db` and tag `v0.1.0-next.10+48f58b6`, Phase 7 checkpoint `8330ec701aed36aa387adb72e3e44de8f8651440`, and the Option B design remain approved by the user. The native Blood spike commit `503fdf0a4da293164a253af5737c35bdd399e58b` is published on `ViriatusOG/radyard-sqlite-restore`.
 
 ## Repository rules
 
@@ -88,6 +88,7 @@ Native SQLite restore integration on `next`; awaiting user approval. This is a p
 - Continuation verification passed the full offline `make verify` gate: architecture check OK, `blood check` OK, and 176/176 tests passed. Scoped server/radctl tests passed 24/24; server and `radctl` builds and default/durable smoke checks passed.
 - Researched native `SqliteOnlineBackup.restore_image` against Blood 0.0.26 and the pinned `bf43f73334455d91990298cf84261002121e2ac1` source. Confirmed that no native online restore/import primitive exists and recorded the `export_bytes` version discrepancy; no restore implementation was changed.
 - Integrated the completed native SQLite restore checkpoint across Radyard and the Blood spike branch. The real lockfile pins `503fdf0a4da293164a253af5737c35bdd399e58b`; saved image sources are distinct from the configured SQL pool. Scoped real-lockfile `blood check`, architecture check, and 52/52 restore/app tests passed (49 executed, 3 cached). The full offline `make verify` gate then passed architecture check, `blood check`, and 182/182 tests (153 executed, 29 cached). Native radctl/server startup and saved-path validation smoke checks passed; the checkpoint is ready for final commit and approval.
+- Added `install.sh` for user-local installation of preflight, server, and `radctl` without sudo, Docker, Node, or npm. A full offline installation into a temporary prefix built all three binaries; installed `radctl` reported volatile status, and the installed server returned health 200 with a dashboard 303 redirect.
 
 ## Next
 

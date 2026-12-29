@@ -29,7 +29,21 @@ The host also needs git, CMake **3.25 or newer** (the actual Radiance preset req
 
 `workspace.blood` selects Blood toolchain 0.0.26. `package.lock` pins the external HTTP/HTML/SQL/TLS packages; native SQLite restore requires the `503fdf0a4da293164a253af5737c35bdd399e58b` entries for `bsqlite`, `sql`, and `sql.sqlite`. Keep `BLOOD_CACHE_DIR`, `BLOOD_DB`, and `BLOOD_PKG_CACHE` outside the checkout so generated compiler state does not become project state. The verification commands are run with `BLOOD_OFFLINE=1` and `BLOOD_TOOLCHAIN_AUTO=0` after the locked packages have been fetched once.
 
-The native restore commit is published on `ViriatusOG/radyard-sqlite-restore`, and the SQL dependency URLs use that fork because upstream push access to `anomalyco/blood` was denied. The fork is private, so hosted CI requires GitHub credentials or a public fork; hosted CI execution remains pending. The local canonical cache is only a verification aid, not a published release pin.
+The native restore commit is published on `ViriatusOG/radyard-sqlite-restore`, and the SQL dependency URLs use that fork because upstream push access to `anomalyco/blood` was denied. The fork is public, and an unauthenticated clean fetch with a fresh cache verified all eight dependencies; hosted CI execution remains pending. The local canonical cache is only a verification aid, not a published release pin.
+
+### Quick user install
+
+Run `./install.sh` from the repository root for a user-local install. The script builds `preflight`, `radyard-server`, and `radctl` into `$HOME/.local/bin` and creates `$HOME/.local/share/radyard` for runtime data. It does not use sudo, Docker, Node, or npm, and it does not start the server automatically.
+
+```sh
+./install.sh
+# Or select explicit paths:
+./install.sh --prefix "$HOME/.local" --data-dir "$HOME/.local/share/radyard"
+```
+
+The first run fetches locked packages. Use `--offline` with an already populated cache, `--blood PATH` to select a specific Blood executable, and `ARGON2_LIB_DIR` when libargon2 is installed outside the system linker paths. Run `./install.sh --help` for all options. The script prints the exact `RADYARD_PREFLIGHT_BIN`, `RADYARD_DATA_DIR`, and server commands to use after installation.
+
+The installer was verified with a full offline installation into a temporary prefix. All three binaries built successfully, installed `radctl` reported its expected volatile status, and the installed server returned health 200 with a dashboard 303 redirect.
 
 ## 3. Data directory and service identity
 
