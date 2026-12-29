@@ -60,6 +60,9 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+repo_root=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+cd "$repo_root"
+
 require_tool() {
   if ! command -v "$1" >/dev/null 2>&1; then
     printf 'error: required tool not found: %s\n' "$1" >&2
@@ -71,16 +74,30 @@ require_tool() {
 if [ -z "$blood" ]; then
   blood=$(command -v blood || true)
 fi
+if [ -z "$blood" ] && [ -x "$repo_root/.research/toolchain/blood-0.0.26/blood" ]; then
+  blood="$repo_root/.research/toolchain/blood-0.0.26/blood"
+fi
 if [ -z "$blood" ]; then
   printf 'error: Blood compiler not found; set BLOOD or use --blood PATH\n' >&2
   exit 1
 fi
 
-blood_cc="${BLOOD_CC:-clang}"
-blood_wasm_ld="${BLOOD_WASM_LD:-wasm-ld}"
+local_llvm="$repo_root/.research/blood-web-tests/toolchain-local/usr/lib/llvm-22/bin"
+if [ -z "${BLOOD_CC:-}" ] && [ -x "$local_llvm/clang" ]; then
+  blood_cc="$local_llvm/clang"
+else
+  blood_cc="${BLOOD_CC:-clang}"
+fi
+if [ -z "${BLOOD_WASM_LD:-}" ] && [ -x "$local_llvm/wasm-ld" ]; then
+  blood_wasm_ld="$local_llvm/wasm-ld"
+else
+  blood_wasm_ld="${BLOOD_WASM_LD:-wasm-ld}"
+fi
 require_tool "$blood"
 require_tool "$blood_cc"
 require_tool "$blood_wasm_ld"
+export BLOOD_CC="$blood_cc"
+export BLOOD_WASM_LD="$blood_wasm_ld"
 
 case "$prefix" in
   /*) ;;
@@ -97,6 +114,9 @@ export BLOOD_DB="${BLOOD_DB:-$cache_root/db}"
 export BLOOD_PKG_CACHE="${BLOOD_PKG_CACHE:-$cache_root/pkg}"
 export BLOOD_TOOLCHAIN_AUTO=0
 
+if [ -z "${ARGON2_LIB_DIR:-}" ] && [ -d "$repo_root/.research/toolchain-local/argon2/usr/lib/x86_64-linux-gnu" ]; then
+  ARGON2_LIB_DIR="$repo_root/.research/toolchain-local/argon2/usr/lib/x86_64-linux-gnu"
+fi
 if [ -n "${ARGON2_LIB_DIR:-}" ]; then
   case ":${LIBRARY_PATH:-}:" in
     *":$ARGON2_LIB_DIR:"*) ;;

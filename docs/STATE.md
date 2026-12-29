@@ -89,6 +89,7 @@ Native SQLite restore and user installer on `next`; awaiting user approval. This
 - Researched native `SqliteOnlineBackup.restore_image` against Blood 0.0.26 and the pinned `bf43f73334455d91990298cf84261002121e2ac1` source. Confirmed that no native online restore/import primitive exists and recorded the `export_bytes` version discrepancy; no restore implementation was changed.
 - Integrated the completed native SQLite restore checkpoint across Radyard and the Blood spike branch. The real lockfile pins `503fdf0a4da293164a253af5737c35bdd399e58b`; saved image sources are distinct from the configured SQL pool. Scoped real-lockfile `blood check`, architecture check, and 52/52 restore/app tests passed (49 executed, 3 cached). The full offline `make verify` gate then passed architecture check, `blood check`, and 182/182 tests (153 executed, 29 cached). Native radctl/server startup and saved-path validation smoke checks passed; the checkpoint is ready for final commit and approval.
 - Added `install.sh` for user-local installation of preflight, server, and `radctl` without sudo, Docker, Node, or npm. A full offline installation into a temporary prefix built all three binaries; installed `radctl` reported volatile status, and the installed server returned health 200 with a dashboard 303 redirect.
+- Updated `install.sh` to detect repository-local Blood, Clang/LLD, and Argon2 paths automatically. A no-environment-variable offline install also built all binaries and passed installed-server smoke checks.
 
 ## Next
 

@@ -43,6 +43,8 @@ Run `./install.sh` from the repository root for a user-local install. The script
 
 The first run fetches locked packages. Use `--offline` with an already populated cache, `--blood PATH` to select a specific Blood executable, and `ARGON2_LIB_DIR` when libargon2 is installed outside the system linker paths. Run `./install.sh --help` for all options. The script prints the exact `RADYARD_PREFLIGHT_BIN`, `RADYARD_DATA_DIR`, and server commands to use after installation.
 
+When run from a research checkout, the script also detects the validated repository-local Blood, Clang/LLD, and Argon2 paths automatically.
+
 The installer was verified with a full offline installation into a temporary prefix. All three binaries built successfully, installed `radctl` reported its expected volatile status, and the installed server returned health 200 with a dashboard 303 redirect.
 
 ## 3. Data directory and service identity
