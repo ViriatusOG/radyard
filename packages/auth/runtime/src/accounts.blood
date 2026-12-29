@@ -1,0 +1,62 @@
+namespace radyard.auth.runtime
+
+@derive(std.Json)
+priv struct Accounts {
+    version: u64,
+    users: Vec<UserRecord>,
+    grants: Vec<GrantRecord>,
+    next_id: u64,
+}
+
+pub service AccountStore {
+    fn initial() -> State
+    fn persistence() -> radyard.auth.api.v1.PersistenceStatus
+    fn save(state: State) fails { radyard.auth.api.v1.AuthError }
+}
+
+priv layer VolatileAccounts: AccountStore {
+    fn initial() -> State { empty_state() }
+    fn persistence() -> radyard.auth.api.v1.PersistenceStatus { .Unsupported }
+    fn save(state: State) fails { radyard.auth.api.v1.AuthError } {}
+}
+
+priv fn load_accounts(path: str) -> State needs { std.sys.Fs } fails { radyard.auth.api.v1.AuthError } {
+    let exists = std.sys.Fs.exists(path) catch { _ => fail .StorageFailed }
+    if !exists { return empty_state() }
+    let bytes = std.sys.Fs.read(path) catch { _ => fail .StorageFailed }
+    let accounts: Accounts = std.json.decode_bytes(bytes.view_of()) catch { _ => fail .StorageFailed }
+    if accounts.version != 1u64 { fail radyard.auth.api.v1.AuthError.StorageFailed }
+    let state = empty_state()
+    state.next_id = accounts.next_id
+    for user in accounts.users {
+        if user.id == 0u64 || user.id >= state.next_id || user.username.is_empty()
+            || user.password_hash.is_empty() || find_user_by_name(state, user.username).is_some()
+            || find_user_by_id(state, user.id).is_some() { fail radyard.auth.api.v1.AuthError.StorageFailed }
+        state.users.push(user.clone())
+    }
+    if active_admin_count(state, 0u64) == 0u64 { fail radyard.auth.api.v1.AuthError.StorageFailed }
+    for grant in accounts.grants {
+        if grant.id == 0u64 || grant.id >= state.next_id || find_user_by_id(state, grant.user_id).is_none()
+            || find_grant_by_id(state, grant.id).is_some()
+            || (grant.model.is_some() && !model_permission(grant.permission)) {
+            fail radyard.auth.api.v1.AuthError.StorageFailed
+        }
+        state.grants.push(grant.clone())
+    }
+    state
+}
+
+pub layer FileAccounts(path: str): AccountStore needs { std.sys.Fs } fails { radyard.auth.api.v1.AuthError } {
+    let loaded: State = load_accounts(path)?
+    fn initial() -> State { loaded.clone() }
+    fn persistence() -> radyard.auth.api.v1.PersistenceStatus { .FileBacked }
+    fn save(state: State) fails { radyard.auth.api.v1.AuthError } {
+        let data = Accounts {
+            version: 1u64,
+            users: state.users.clone(),
+            grants: state.grants.clone(),
+            next_id: state.next_id,
+        }
+        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(data))) catch { _ => fail .StorageFailed }
+    }
+}

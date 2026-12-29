@@ -13,6 +13,7 @@ priv fn map_auth_error(error: radyard.auth.api.v1.AuthError) -> radyard.app.api.
         radyard.auth.api.v1.AuthError.SetupComplete => .SetupComplete,
         radyard.auth.api.v1.AuthError.PasswordFailed => .PasswordFailed,
         radyard.auth.api.v1.AuthError.RandomFailed => .RandomFailed,
+        radyard.auth.api.v1.AuthError.StorageFailed => .StorageFailed,
         radyard.auth.api.v1.AuthError.RateLimited => .RateLimited,
     }
 }
@@ -617,6 +618,9 @@ priv fn read_vram_bytes(path: str) -> u64 needs { std.sys.Fs } {
 /// remain the stable identity exposed by the engine contract.
 pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs } {
     fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
+        // A host without DRM can still show a CPU-only fleet. Keep read failures explicit.
+        let present = std.sys.Fs.exists("/sys/class/drm") catch { _ => fail radyard.engine.api.v1.EngineError.Transport }
+        if !present { return [] }
         let entries: Vec<std.sys.DirEntry> = try {
             std.sys.Fs.list("/sys/class/drm")?
         } catch {
@@ -1709,13 +1713,13 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         } else if status is .Unimplemented {
             "The gateway playground is explicitly unimplemented; no upstream response is claimed.".clone()
         } else {
-            "Composed gateway playground; persistence=${std.text.show(persistence)}; live transport and streaming adapters remain explicit.".clone()
+            "Send a single message to Radiance using your gateway key.".clone()
         }
         let rows: Vec<radyard.app.api.v1.ViewRow> = [
             view_row("Playground status", std.text.show(status)),
             view_row("Gateway persistence", std.text.show(persistence)),
             view_row("Authorization", "Server checks UseModels for the selected model and API-key ownership"),
-            view_row("Streaming", "Pull-based chunks and cancellation; browser SSE unsupported"),
+            view_row("Streaming", "Live chat returns one complete response."),
             view_row("History", "Single-turn requests only; playground history is not persisted"),
         ]
         radyard.app.api.v1.ViewModel {
@@ -2187,6 +2191,28 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
     }
 
+    fn control_model(session_token: str, model: str, command: radyard.app.api.v1.ModelCommand) -> str fails { radyard.app.api.v1.ControlError } {
+        let permission: radyard.auth.api.v1.Permission = if command is .Load { .LoadModels } else { .ManageModels }
+        if !radyard.auth.api.v1.PermissionService.authorize(session_token, permission, .Some(model.clone())).allowed {
+            fail radyard.app.api.v1.ControlError.Forbidden
+        }
+        let action: radyard.engine.api.v1.ModelAction = if command is .Load { .Load } else { .Unload }
+        let result = radyard.engine.api.v1.EngineService.control_model(
+            radyard.engine.api.v1.local_caller(), model, action, false,
+        ) catch {
+            radyard.engine.api.v1.EngineError.InvalidRequest | radyard.engine.api.v1.EngineError.ValidationFailed => fail radyard.app.api.v1.ControlError.InvalidModel,
+            radyard.engine.api.v1.EngineError.Authentication | radyard.engine.api.v1.EngineError.Forbidden => fail radyard.app.api.v1.ControlError.Forbidden,
+            radyard.engine.api.v1.EngineError.NotFound => fail radyard.app.api.v1.ControlError.NotFound,
+            radyard.engine.api.v1.EngineError.Conflict | radyard.engine.api.v1.EngineError.InvalidTransition | radyard.engine.api.v1.EngineError.Capacity => fail radyard.app.api.v1.ControlError.Conflict,
+            _ => fail radyard.app.api.v1.ControlError.Unavailable,
+        }
+        match result.status {
+            .Loaded => "Loaded", .Loading => "Loading", .Unloaded => "Unloaded",
+            .Unloading => "Unloading", .Parked => "Parked", .Parking => "Parking",
+            .Pending => "Pending", .Failed => "Failed",
+        }
+    }
+
     fn dashboard_view() -> radyard.app.api.v1.ViewModel {
         let status = combined_dashboard_status()
         let description: str = if status is .Simulated {
@@ -2392,7 +2418,7 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         } else if status is .Unimplemented {
             "The gateway module is explicitly unimplemented; no API credential is fabricated.".clone()
         } else {
-            "Composed gateway services; persistence=${std.text.show(persistence)}. Live transport and hashing adapters are required for proxy and key operations.".clone()
+            "Create a key for the playground. Keys and usage records expire when the server restarts.".clone()
         }
         let rows: Vec<radyard.app.api.v1.ViewRow> = []
         append_gateway_rows(mut rows)
@@ -2429,119 +2455,133 @@ priv fn run_preflight_root() -> bool needs { std.sys.Env, std.sys.Process, std.s
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        if durable_requested() {
-            try {
-                provide {
-                    std.mem.Arena,
-                    http.DnsLookup,
-                    http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-                    radyard.auth.argon2.Argon2C,
-                    radyard.auth.argon2.Live,
-                    radyard.auth.runtime.Runtime,
-                    radyard.engine.runtime.Runtime,
-                    radyard.monitor.runtime.Runtime,
-                    radyard.models.runtime.Runtime,
-                    UnsupportedModelAdapters,
-                    radyard.presets.runtime.RuntimeWithoutEngine,
-                    UnsupportedRestoreHostAdapters,
-                    radyard.gateway.runtime.Runtime,
-                    radyard.gateway.runtime.UnsupportedAdapters,
-                    radyard.plugins.runtime.UnsupportedLive,
-                    radyard.updates.runtime.Runtime,
-                    UnsupportedUpdateAdapters,
-                    radyard.benchmark.runtime.Runtime,
-                    radyard.benchmark.runtime.UnsupportedAdapters,
-                    radyard.harness.runtime.Runtime,
-                    radyard.harness.runtime.UnsupportedHarnessCli,
-                    radyard.harness.runtime.UnsupportedHarnessNetwork,
-                    radyard.harness.runtime.UnsupportedHarnessConfigStore,
-                    radyard.harness.runtime.UnsupportedHarnessFileSystem,
-                    HttpRadianceTransport,
-                    SysfsPciInventory,
-                    radyard.restore.filesystem.FilesystemJournal(durable_journal_path()),
-                } {
-                    if sqlite_requested() { validate_sqlite_paths()? }
-                    initialize_durable_restore()?
-                    if sqlite_requested() {
+        let data_dir = std.sys.Env.var("RADYARD_DATA_DIR") ?? ""
+        if !data_dir.starts_with("/") || data_dir == "/" {
+            std.sys.Stdio.eprintln("Set RADYARD_DATA_DIR to a private absolute data directory")
+            return 2
+        }
+        try {
+            provide { radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
+                if durable_requested() {
+                    try {
                         provide {
-                            sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
-                            radyard.restore.sqlite.SqliteOnlineBackup,
-                            radyard.restore.runtime.DurableRuntime,
-                            radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
-                            CompositionRoot,
-                            NativeRestoreCompositionRoot,
+                            std.mem.Arena,
+                            http.DnsLookup,
+                            http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+                            radyard.auth.argon2.Argon2C,
+                            radyard.auth.argon2.Live,
+                            radyard.auth.runtime.AccountRuntime,
+                            radyard.engine.runtime.Runtime,
+                            radyard.monitor.runtime.Runtime,
+                            radyard.models.runtime.Runtime,
+                            UnsupportedModelAdapters,
+                            radyard.presets.runtime.RuntimeWithoutEngine,
+                            UnsupportedRestoreHostAdapters,
+                            radyard.gateway.runtime.Runtime,
+                            ChatGateway,
+                            radyard.plugins.runtime.UnsupportedLive,
+                            radyard.updates.runtime.Runtime,
+                            UnsupportedUpdateAdapters,
+                            radyard.benchmark.runtime.Runtime,
+                            radyard.benchmark.runtime.UnsupportedAdapters,
+                            radyard.harness.runtime.Runtime,
+                            radyard.harness.runtime.UnsupportedHarnessCli,
+                            radyard.harness.runtime.UnsupportedHarnessNetwork,
+                            radyard.harness.runtime.UnsupportedHarnessConfigStore,
+                            radyard.harness.runtime.UnsupportedHarnessFileSystem,
+                            HttpRadianceTransport,
+                            SysfsPciInventory,
+                            radyard.restore.filesystem.FilesystemJournal(durable_journal_path()),
                         } {
-                            if run_preflight_root() {
-                                std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal and native SQLite enabled")
-                                std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                                radyard.web.runtime.serve(8080)
+                            if sqlite_requested() { validate_sqlite_paths()? }
+                            initialize_durable_restore()?
+                            if sqlite_requested() {
+                                provide {
+                                    sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
+                                    radyard.restore.sqlite.SqliteOnlineBackup,
+                                    radyard.restore.runtime.DurableRuntime,
+                                    radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
+                                    CompositionRoot,
+                                    NativeRestoreCompositionRoot,
+                                } {
+                                    if run_preflight_root() {
+                                        std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal and native SQLite enabled")
+                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                                        radyard.web.runtime.serve(8080)
+                                    } else {
+                                        std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                                        2
+                                    }
+                                }
                             } else {
-                                std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
-                                2
+                                provide {
+                                    radyard.restore.runtime.DurableRuntime,
+                                    radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
+                                    CompositionRoot,
+                                } {
+                                    if run_preflight_root() {
+                                        std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
+                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                                        radyard.web.runtime.serve(8080)
+                                    } else {
+                                        std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                                        2
+                                    }
+                                }
                             }
                         }
-                    } else {
-                        provide {
-                            radyard.restore.runtime.DurableRuntime,
-                            radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
-                            CompositionRoot,
-                        } {
-                            if run_preflight_root() {
-                                std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
-                                std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                                radyard.web.runtime.serve(8080)
-                            } else {
-                                std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
-                                2
-                            }
+                    } catch {
+                        _ => {
+                            std.sys.Stdio.eprintln("web startup: durable restore composition failed")
+                            1
+                        }
+                    }
+                } else {
+                    provide {
+                        std.mem.Arena,
+                        http.DnsLookup,
+                        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+                        radyard.auth.argon2.Argon2C,
+                        radyard.auth.argon2.Live,
+                        radyard.auth.runtime.AccountRuntime,
+                        radyard.engine.runtime.Runtime,
+                        radyard.monitor.runtime.Runtime,
+                        radyard.restore.runtime.Runtime,
+                        radyard.models.runtime.Runtime,
+                        UnsupportedModelAdapters,
+                        radyard.presets.runtime.RuntimeWithoutEngine,
+                        UnsupportedRestoreAdapters,
+                        radyard.gateway.runtime.Runtime,
+                        ChatGateway,
+                        radyard.plugins.runtime.UnsupportedLive,
+                        radyard.updates.runtime.Runtime,
+                        UnsupportedUpdateAdapters,
+                        radyard.benchmark.runtime.Runtime,
+                        radyard.benchmark.runtime.UnsupportedAdapters,
+                        radyard.harness.runtime.Runtime,
+                        radyard.harness.runtime.UnsupportedHarnessCli,
+                        radyard.harness.runtime.UnsupportedHarnessNetwork,
+                        radyard.harness.runtime.UnsupportedHarnessConfigStore,
+                        radyard.harness.runtime.UnsupportedHarnessFileSystem,
+                        HttpRadianceTransport,
+                        SysfsPciInventory,
+                        CompositionRoot,
+                    } {
+                        if run_preflight_root() {
+                            std.sys.Stdio.eprintln("web startup: allowed by preflight")
+                            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                            radyard.web.runtime.serve(8080)
+                        } else {
+                            std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                            2
                         }
                     }
                 }
-            } catch {
-                _ => {
-                    std.sys.Stdio.eprintln("web startup: durable restore composition failed")
-                    1
-                }
             }
-        } else {
-            provide {
-                std.mem.Arena,
-                http.DnsLookup,
-                http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-                radyard.auth.argon2.Argon2C,
-                radyard.auth.argon2.Live,
-                radyard.auth.runtime.Runtime,
-                radyard.engine.runtime.Runtime,
-                radyard.monitor.runtime.Runtime,
-                radyard.restore.runtime.Runtime,
-                radyard.models.runtime.Runtime,
-                UnsupportedModelAdapters,
-                radyard.presets.runtime.RuntimeWithoutEngine,
-                UnsupportedRestoreAdapters,
-                radyard.gateway.runtime.Runtime,
-                radyard.gateway.runtime.UnsupportedAdapters,
-                radyard.plugins.runtime.UnsupportedLive,
-                radyard.updates.runtime.Runtime,
-                UnsupportedUpdateAdapters,
-                radyard.benchmark.runtime.Runtime,
-                radyard.benchmark.runtime.UnsupportedAdapters,
-                radyard.harness.runtime.Runtime,
-                radyard.harness.runtime.UnsupportedHarnessCli,
-                radyard.harness.runtime.UnsupportedHarnessNetwork,
-                radyard.harness.runtime.UnsupportedHarnessConfigStore,
-                radyard.harness.runtime.UnsupportedHarnessFileSystem,
-                HttpRadianceTransport,
-                SysfsPciInventory,
-                CompositionRoot,
-            } {
-                if run_preflight_root() {
-                    std.sys.Stdio.eprintln("web startup: allowed by preflight")
-                    std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                    radyard.web.runtime.serve(8080)
-                } else {
-                    std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
-                    2
-                }
+        } catch {
+            _ => {
+                std.sys.Stdio.eprintln("Cannot load Radyard accounts. Check the data directory and accounts.json")
+                1
             }
         }
     }

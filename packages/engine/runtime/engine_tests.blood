@@ -33,3 +33,21 @@ test "engine runtime reports ready transport and unsupported host operations" {
         assert rejected
     }
 }
+
+test "model command targets exactly one named model" {
+    provide { Runtime, TestTransport, TestInventory } {
+        let names: Vec<str> = ["", ".", "..", "one/two", "bad?query", "bad#fragment", "bad%20name"]
+        for name in names {
+            let rejected = try {
+                let _ = radyard.engine.api.v1.EngineService.control_model(
+                    radyard.engine.api.v1.local_caller(), name, .Load, false,
+                )?
+                false
+            } catch {
+                radyard.engine.api.v1.EngineError.InvalidRequest => true,
+                _ => ?,
+            }
+            assert rejected
+        }
+    }
+}

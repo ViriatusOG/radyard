@@ -30,7 +30,7 @@ pub fn map_playground_auth_error(error: radyard.auth.api.v1.AuthError) -> radyar
         .Forbidden => .Forbidden
         .NotFound => .NotFound
         .AlreadyExists | .SetupComplete => .Conflict
-        .PasswordFailed | .RandomFailed => .Transport
+        .PasswordFailed | .RandomFailed | .StorageFailed => .Transport
         .RateLimited => .RateLimited
     }
 }
@@ -72,4 +72,45 @@ pub fn app_playground_response(
         chunks
         done: response.done
     }
+}
+
+/// Keys contain 32 random bytes. Retain only a digest for lookup in the volatile gateway.
+pub layer ChatGateway: radyard.gateway.api.v1.ApiKeyHashService, radyard.gateway.api.v1.GatewayTransport
+    needs { http.Client, std.sys.Env } {
+    fn hash(api_key: str) -> str fails { radyard.gateway.api.v1.GatewayError } {
+        let bytes = std.bytes.of_str(api_key)
+        std.enc.hex_str(std.hash.blake3(bytes.view_of()))
+    }
+
+    fn send(request: radyard.gateway.api.v1.UpstreamRequest) -> radyard.gateway.api.v1.ProxyResponse
+        fails { radyard.gateway.api.v1.GatewayError } {
+        if !(request.route is .OpenAi) || !(request.protocol is .Http) || !(request.method is .Post)
+            || request.path != "/v1/chat/completions" || !request.query.is_empty() || request.streaming {
+            fail radyard.gateway.api.v1.GatewayError.Unsupported
+        }
+        let .Some(model) = request.model else { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
+        let chat: PlaygroundWireCompletion = std.json.decode<PlaygroundWireCompletion>(request.body) ??
+            fail radyard.gateway.api.v1.GatewayError.InvalidInput
+        if model.is_empty() || chat.model != model || chat.stream || chat.messages.len() != 1u64
+            || chat.messages[0].role != "user" || chat.messages[0].content.is_empty() {
+            fail radyard.gateway.api.v1.GatewayError.InvalidInput
+        }
+        // Rebuild the body from the authorized model and prompt. Never forward client headers.
+        let response = http.Client.post(
+            radiance_url("/v1/chat/completions", ""),
+            http.ClientBody.Json { data: playground_payload(model, chat.messages[0].content, false) },
+            http.RequestOptions { max_response_bytes: .Some(4_194_304u64), timeout: .Some(http.ClientTimeout.default()) },
+        ) catch { _ => fail radyard.gateway.api.v1.GatewayError.Transport }
+        let body = std.bytes.to_str(response.body) ?? fail radyard.gateway.api.v1.GatewayError.Transport
+        radyard.gateway.api.v1.ProxyResponse {
+            status: response.status,
+            content_type: response.header("Content-Type") ?? "application/json".clone(),
+            body, chunks: [], done: true,
+        }
+    }
+
+    fn next(_request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn cancel(_request_id: str) {}
 }

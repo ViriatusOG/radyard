@@ -120,6 +120,7 @@ pub struct ProxyRequest {
 /// Gateway credentials are removed before this request crosses the transport boundary.
 @derive(Eq, Show)
 pub struct UpstreamRequest {
+    pub model: Option<str>,
     pub request_id: str,
     pub route: ProxyRoute,
     pub protocol: ProxyProtocol,

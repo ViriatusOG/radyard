@@ -3,7 +3,7 @@ Package {
     src: "."
     deps: [
         Dep { name: "radyard.auth.api.v1", caps: [] },
-        Dep { name: "radyard.auth", caps: [.Clock, .Random] },
+        Dep { name: "radyard.auth", caps: [.Clock, .Random, .Fs] },
     ]
-    caps: [.Clock, .Random]
+    caps: [.Clock, .Random, .Fs]
 }

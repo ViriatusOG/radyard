@@ -132,6 +132,7 @@ priv fn handle_setup_post(req: http.Request) -> http.Response
             password,
         })?
     } catch {
+        radyard.app.api.v1.AuthError.StorageFailed => return setup_page(503, req, "Could not save the administrator. Check the data directory permissions and free space.")?,
         err => return setup_page(400, req, std.text.show(err))?,
     }
     login_response(result, "/")
@@ -202,17 +203,27 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
     render_workspace(200, context, page, model)
 }
 
-priv fn handle_mutation(req: http.Request, permission: radyard.app.api.v1.Permission, operation: str) -> http.Response
+priv fn handle_control(req: http.Request, command: radyard.app.api.v1.ModelCommand) -> http.Response
     needs { radyard.app.api.v1.AppApi }
 {
-    let context = match authorize_request(req, permission) {
+    let pairs = form_pairs(req)
+    let model = form_value(pairs, "model")
+    let permission: radyard.app.api.v1.Permission = if command is .Load { .LoadModels } else { .ManageModels }
+    let context = match authorize_request_with_model(req, permission, .Some(model.clone())) {
         .Ok(value) => value,
         .Err(response) => return response,
     }
-    if !session_csrf_ok(req, context, form_pairs(req)) {
-        return render_message(403, context, "CSRF check failed", "The mutation request did not pass its CSRF check.")
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "Refresh the overview and try again.")
     }
-    render_message(501, context, "Operation unimplemented", "${operation} is not implemented by the current domain modules.")
+    let status = radyard.app.api.v1.AppApi.control_model(context.session_token, model, command) catch {
+        radyard.app.api.v1.ControlError.InvalidModel => return render_message(400, context, "Invalid model", "Enter a valid Radiance model ID."),
+        radyard.app.api.v1.ControlError.Forbidden => return render_message(403, context, "Permission denied", "This model action is restricted."),
+        radyard.app.api.v1.ControlError.NotFound => return render_message(404, context, "Model unavailable", "Check the model ID against the engine fleet."),
+        radyard.app.api.v1.ControlError.Conflict => return render_message(409, context, "Engine busy", "Check the model state and GPU capacity."),
+        radyard.app.api.v1.ControlError.Unavailable => return render_message(503, context, "Model state unavailable", "Check the Radiance connection and refresh the overview before retrying."),
+    }
+    render_message(200, context, "Model state", "${model} · ${status}")
 }
 
 priv fn restore_error_status(error: radyard.app.api.v1.RestoreError) -> u16 {
@@ -755,12 +766,7 @@ priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Respo
         let outcome: Result<radyard.app.api.v1.GatewayConnectAppResult, radyard.app.api.v1.GatewayError> =
             try radyard.app.api.v1.AppApi.connect_gateway_app(request)
         return match outcome {
-            .Ok(result) => render_message(
-                200,
-                context,
-                "Application connected",
-                "api_key=${result.issued.raw_key}; base_url=${result.base_url}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}; status=${std.text.show(radyard.app.api.v1.AppApi.keys())}; examples=${std.text.join(result.examples.clone(), " | ")}",
-            ),
+            .Ok(result) => render_key(context, result.issued),
             .Err(error) => render_message(gateway_error_status(error), context, "Gateway connection failed", std.text.show(error)),
         }
     }
@@ -1470,12 +1476,7 @@ priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Re
                 streaming: form_bool(pairs, "streaming")
             })
         return match outcome {
-            .Ok(response) => render_message(
-                200,
-                context,
-                "Playground response",
-                "request_id=${response.request_id}; model=${response.model}; status=${response.status}; done=${response.done}; chunks=${response.chunks.len()}; body=${response.body}; operation=${std.text.show(radyard.app.api.v1.AppApi.playground())}; persistence=${std.text.show(radyard.app.api.v1.AppApi.playground_persistence())}",
-            ),
+            .Ok(response) => render_chat(context, response),
             .Err(error) => render_message(playground_error_status(error), context, "Playground request failed", std.text.show(error)),
         }
     }
@@ -1659,8 +1660,8 @@ priv fn dispatch(req: http.Request) -> http.Response
         9u32 => handle_workspace(req, .Restore, .ReadDashboard),
         10u32 | 23u32 => handle_workspace(req, .Connect, .ManageUsers),
         11u32 => handle_model_search(req),
-        12u32 => handle_mutation(req, .LoadModels, "Model load"),
-        13u32 => handle_mutation(req, .ManageModels, "Model unload"),
+        12u32 => handle_control(req, .Load),
+        13u32 => handle_control(req, .Unload),
         14u32 => handle_preset_mutation(req, "apply"),
         15u32 => handle_update_mutation(req, "check"),
         16u32 => handle_update_mutation(req, "apply"),
@@ -1842,6 +1843,7 @@ pub layer Runtime: http.App, radyard.web.api.v1.WebRoutes needs { radyard.app.ap
             radyard.app.api.v1.AuthError.SetupComplete |
             radyard.app.api.v1.AuthError.PasswordFailed |
             radyard.app.api.v1.AuthError.RandomFailed |
+            radyard.app.api.v1.AuthError.StorageFailed |
             radyard.app.api.v1.AuthError.RateLimited => render_message(500, anonymous_context("light"), "Request failed", "The request could not be completed."),
             std.os.Errno { .. } => render_message(500, anonymous_context("light"), "Request failed", "The random source could not provide a token."),
         }

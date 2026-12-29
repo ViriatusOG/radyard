@@ -564,6 +564,10 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
             radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
         }
     }
+    fn control_model(session_token: str, model: str, command: radyard.app.api.v1.ModelCommand) -> str fails { radyard.app.api.v1.ControlError } {
+        if model.is_empty() { fail radyard.app.api.v1.ControlError.InvalidModel }
+        if command is .Load { "Loading" } else { "Unloaded" }
+    }
     fn dashboard_view() -> radyard.app.api.v1.ViewModel { fake_view("Overview") }
     fn models_view() -> radyard.app.api.v1.ViewModel { fake_model_view() }
     fn presets_view() -> radyard.app.api.v1.ViewModel { fake_preset_view() }

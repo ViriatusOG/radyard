@@ -209,3 +209,71 @@ test "login rate limit is explicit" {
         assert limited
     }
 }
+
+test "accounts and scoped grants survive restart while sessions do not" {
+    provide { std.sys.MemFs, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let old = provide { FileAccounts("/accounts.json"), AccountRuntime } {
+            let admin = setup_admin()?
+            let viewer = radyard.auth.api.v1.AuthService.create_user(
+                admin.session_token,
+                radyard.auth.api.v1.CreateUserRequest { username: "reader", password: "pass", role: .Viewer },
+            )?
+            let _ = radyard.auth.api.v1.AuthService.grant_permission(
+                admin.session_token, viewer.id, .UseModels, .Some("model-a"),
+            )?
+            admin.session_token.clone()
+        }
+        provide { FileAccounts("/accounts.json"), AccountRuntime } {
+            assert radyard.auth.api.v1.AuthService.setup_status() is .Complete
+            assert !radyard.auth.api.v1.PermissionService.authorize(old, .ManageUsers, .None).allowed
+            let reader = radyard.auth.api.v1.AuthService.login("reader", "pass")?
+            assert radyard.auth.api.v1.PermissionService.authorize(reader.session_token, .UseModels, .Some("model-a")).allowed
+            assert !radyard.auth.api.v1.PermissionService.authorize(reader.session_token, .UseModels, .Some("model-b")).allowed
+            let admin = radyard.auth.api.v1.AuthService.login("admin", "secret")?
+            let grants = radyard.auth.api.v1.AuthService.list_permissions(admin.session_token, reader.user.id)?
+            radyard.auth.api.v1.AuthService.revoke_permission(admin.session_token, grants[0].id)?
+            let _ = radyard.auth.api.v1.AuthService.set_user_role(admin.session_token, reader.user.id, .Operator)?
+            let _ = radyard.auth.api.v1.AuthService.set_user_active(admin.session_token, reader.user.id, false)?
+        }
+        provide { FileAccounts("/accounts.json"), AccountRuntime } {
+            let admin = radyard.auth.api.v1.AuthService.login("admin", "secret")?
+            let users = radyard.auth.api.v1.AuthService.list_users(admin.session_token)?
+            assert users[1].role is .Operator && !users[1].active
+            let grants = radyard.auth.api.v1.AuthService.list_permissions(admin.session_token, users[1].id)?
+            assert grants.len() == 0u64
+        }
+    }
+}
+
+test "invalid account data blocks startup instead of reopening setup" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/accounts.json", [1u8])?
+        let rejected = try {
+            let _ = load_accounts("/accounts.json")?
+            false
+        } catch { _ => true }
+        assert rejected
+    }
+}
+
+priv layer ReadOnlyAccounts: AccountStore {
+    fn initial() -> State { empty_state() }
+    fn persistence() -> radyard.auth.api.v1.PersistenceStatus { .FileBacked }
+    fn save(state: State) fails { radyard.auth.api.v1.AuthError } {
+        fail radyard.auth.api.v1.AuthError.StorageFailed
+    }
+}
+
+test "failed account write never publishes the new administrator" {
+    provide { ReadOnlyAccounts, AccountRuntime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let rejected = try {
+            let _ = setup_admin()?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.StorageFailed => true,
+            _ => ?,
+        }
+        assert rejected
+        assert radyard.auth.api.v1.AuthService.setup_status() is .Required
+    }
+}

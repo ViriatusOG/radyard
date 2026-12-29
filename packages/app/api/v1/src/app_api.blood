@@ -25,6 +25,7 @@ pub enum AuthError {
     SetupComplete
     PasswordFailed
     RandomFailed
+    StorageFailed
     RateLimited
 }
 
@@ -219,6 +220,12 @@ pub struct ViewModel {
     pub description: str
     pub rows: Vec<ViewRow>
 }
+
+@derive(Copy, Eq, Show)
+pub enum ModelCommand { Load, Unload }
+
+@derive(Copy, Eq, Show)
+pub enum ControlError { InvalidModel, Forbidden, NotFound, Conflict, Unavailable }
 
 /// Public application façade used by web; module internals stay behind this contract.
 pub service AppApi {
@@ -450,6 +457,7 @@ pub service AppApi {
 
     // Presentation use cases. The dashboard combines engine and monitor services;
     // Phase 6 views expose the composed gateway, plugin, and update statuses.
+    fn control_model(session_token: str, model: str, command: ModelCommand) -> str fails { ControlError }
     fn dashboard_view() -> ViewModel
     fn models_view() -> ViewModel
     fn presets_view() -> ViewModel

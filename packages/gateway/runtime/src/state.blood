@@ -155,6 +155,7 @@ priv fn filter_headers(headers: Vec<radyard.gateway.api.v1.HttpHeader>) -> Vec<r
 priv fn make_upstream(request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.UpstreamRequest {
     radyard.gateway.api.v1.UpstreamRequest {
         request_id: request.request_id.clone(),
+        model: request.model.clone(),
         route: request.route,
         protocol: request.protocol,
         method: request.method,

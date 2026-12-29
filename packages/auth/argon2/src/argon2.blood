@@ -1,7 +1,7 @@
 namespace radyard.auth.argon2
 
-/// The only libargon2 C boundary in the auth module. Parameters are fixed to conservative,
-/// test-friendly Argon2id values; production callers can replace this layer with their pinned policy.
+/// The only libargon2 C boundary in the auth module. Parameters are fixed to Argon2id
+/// with 19 MiB of memory and two iterations; production callers can replace this layer with their pinned policy.
 pub extern service Argon2C {
     fn hash_encoded(
         t_cost: u32,
@@ -27,8 +27,8 @@ pub fn hash_password(password: str, salt: str) -> str
     if salt_raw.len() < 8u64 { fail radyard.auth.api.v1.AuthError.InvalidInput }
     let encoded: [u8; 256] = [0; 256]
     let rc = Argon2C.hash_encoded(
-        1u32,
-        8u32,
+        2u32,
+        19456u32,
         1u32,
         password_raw.view_of(),
         salt_raw.view_of(),

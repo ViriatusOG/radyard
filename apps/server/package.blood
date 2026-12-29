@@ -30,13 +30,13 @@ Package {
         Dep { name: "radyard.harness", caps: [.Clock] }
         Dep { name: "radyard.harness.api.v1", caps: [] }
         Dep { name: "radyard.web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Dep { name: "radyard.auth", caps: [.Clock, .Random] }
+        Dep { name: "radyard.auth", caps: [.Clock, .Random, .Fs] }
         Dep { name: "radyard.auth.api.v1", caps: [] }
         Dep { name: "radyard.auth.argon2", allow_ffi: true }
         Dep { name: "http", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     test_deps: [
-        Dep { name: "radyard.auth.fake", caps: [.Clock, .Random] }
+        Dep { name: "radyard.auth.fake", caps: [.Clock, .Random, .Fs] }
         Dep { name: "radyard.engine.fake", caps: [] }
         Dep { name: "radyard.monitor.fake", caps: [] }
         Dep { name: "radyard.restore.fake", caps: [.Clock] }

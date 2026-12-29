@@ -4,6 +4,7 @@ Package {
     deps: [Dep { name: "radyard.auth.api.v1", caps: [] }]
     ffi: Ffi {
         symbols: ["argon2id_hash_encoded", "argon2id_verify"]
+        macos: Link { libs: ["argon2"] }
         linux: Link { libs: ["argon2"] }
     }
     caps: []

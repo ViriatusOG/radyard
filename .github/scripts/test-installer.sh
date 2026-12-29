@@ -26,7 +26,7 @@ run_install() {
 }
 
 # The first run starts with no prefix or data directory.
-run_install "${extra_args[@]}"
+run_install ${extra_args[@]+"${extra_args[@]}"}
 if [ "$bundle" -eq 1 ]; then
   binary_dir="$prefix/lib/radyard/bin"
   test -f "$prefix/lib/radyard/libargon2.so.1"
@@ -43,7 +43,7 @@ printf 'top-level sentinel\n' > "$data_dir/upgrade-sentinel"
 printf 'nested sentinel\n' > "$data_dir/nested/upgrade-sentinel"
 printf 'top-level sentinel\n' > "$tmp/expected-top"
 printf 'nested sentinel\n' > "$tmp/expected-nested"
-run_install --upgrade "${extra_args[@]}"
+run_install --upgrade ${extra_args[@]+"${extra_args[@]}"}
 cmp "$tmp/expected-top" "$data_dir/upgrade-sentinel"
 cmp "$tmp/expected-nested" "$data_dir/nested/upgrade-sentinel"
 
@@ -59,6 +59,7 @@ if ! grep -Fq 'requires an existing data directory' <<<"$output"; then
 fi
 
 if [ "$bundle" -eq 1 ]; then
-  "$prefix/bin/radctl" --simulated status >/dev/null
+  grep -Fq 'LD_LIBRARY_PATH="$prefix/lib/radyard/lib' "$prefix/bin/radyard-server"
+  env -u LD_LIBRARY_PATH "$prefix/bin/radctl" --simulated status >/dev/null
 fi
 printf 'installer clean/upgrade checks: PASS (bundle_argon2=%s)\n' "$bundle"

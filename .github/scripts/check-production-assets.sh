@@ -20,25 +20,11 @@ for required in \
   fi
 done
 
-# Browser validation assets are a pending checkpoint: when present they are
-# validated, and their absence is reported but not a gate failure.
-browser_assets_pending=0
-for optional in \
-  .github/workflows/browser.yml \
-  .github/browser/package.json \
-  .github/browser/playwright.config.js \
-  .github/browser/tests/production.spec.js; do
-  if [ -f "$optional" ]; then
-    case "$optional" in
-      *.js) node --check "$optional" 2>/dev/null || { printf 'error: invalid JavaScript asset: %s\n' "$optional" >&2; exit 1; } ;;
-    esac
-  else
-    browser_assets_pending=1
-  fi
+# The browser suite runs in ci.yml after a native server build.
+for file in .github/browser/package.json .github/browser/package-lock.json \
+  .github/browser/playwright.config.js .github/browser/tests/production.spec.js; do
+  test -f "$file" || { printf 'error: missing browser asset %s\n' "$file" >&2; exit 1; }
 done
-if [ "$browser_assets_pending" -eq 1 ]; then
-  printf 'note: browser validation assets are pending (not yet committed)\n'
-fi
 
 # These are target-runtime checks. Node/npm and Docker may be used only by the
 # separately scoped development/CI workflows, never by the user installer.

@@ -129,3 +129,14 @@ jobs:
           done
           cat "$RUNNER_TEMP/radyard-server.log" >&2
           exit 1
+
+      - name: Exercise the installed web flows in Chromium
+        working-directory: .github/browser
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npx --no-install playwright install --with-deps chromium
+          export RADYARD_TEST_SERVER="$RUNNER_TEMP/radyard-build/radyard-server"
+          export RADYARD_TEST_PREFLIGHT="$RUNNER_TEMP/radyard-build/preflight"
+          npm test

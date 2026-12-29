@@ -259,6 +259,7 @@ layer ContractProbe: AppApi {
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization {
         Authorization { allowed: true, reason: .Allowed }
     }
+    fn control_model(session_token: str, model: str, command: ModelCommand) -> str fails { ControlError } { "Simulated" }
     fn dashboard_view() -> ViewModel { probe_view("dashboard") }
     fn models_view() -> ViewModel { probe_view("models") }
     fn presets_view() -> ViewModel { probe_view("presets") }

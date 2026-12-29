@@ -26,7 +26,8 @@ test "host failure blocks web startup" {
     assert !report.web_start_allowed
 }
 
-test "df parser reads available byte count" {
+test "df parser reads available blocks" {
     let value = parse_df_available("overlay 1000 400 600 40% /")
     assert value is .Some(600u64)
+    assert parse_df_available("/dev/disk3s5  1948455240 244400000 1672000000    13%    /System/Volumes/Data") is .Some(1672000000u64)
 }

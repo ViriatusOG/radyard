@@ -275,3 +275,18 @@ test "Phase 8 backup routes preserve CSRF permissions escaping and security head
         assert http.call(.Post, "/backups/import", viewer_headers(), "csrf_token=viewer-csrf&archive_base64=${encoded}&database_path=/fake/import.db").status == 403u16
     }
 }
+
+test "model controls require a model, CSRF and permission" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let load = http.call(.Post, "/models/load", admin_headers(), "csrf_token=csrf-probe&model=demo")
+        assert load.status == 200u16 && body_text(load).contains("Loading")
+        let unload = http.call(.Post, "/models/unload", admin_headers(), "csrf_token=csrf-probe&model=demo")
+        assert unload.status == 200u16 && body_text(unload).contains("Unloaded")
+        let denied = http.call(.Post, "/models/unload", viewer_headers(), "csrf_token=viewer-csrf&model=demo")
+        assert denied.status == 403u16
+        let missing = http.call(.Post, "/models/load", admin_headers(), "csrf_token=csrf-probe")
+        assert missing.status == 400u16
+        let invalid = http.call(.Post, "/models/load", admin_headers(), "csrf_token=wrong&model=demo")
+        assert invalid.status == 403u16
+    }
+}

@@ -170,7 +170,9 @@ else
   install_bin_dir="$prefix/bin"
 fi
 
-mkdir -p "$prefix/bin" "$data_dir" "$install_bin_dir"
+mkdir -p "$prefix/bin" "$install_bin_dir"
+# Only restrict newly created directories. Keep existing permissions during upgrades.
+(umask 077 && mkdir -p "$data_dir")
 staging=$(mktemp -d "$prefix/.radyard-install.XXXXXX")
 cleanup() {
   rm -rf -- "$staging"
@@ -198,7 +200,7 @@ chmod 0755 "$staging/bin/preflight" "$staging/bin/radyard-server" "$staging/bin/
 # in place. The data directory is never removed or recreated by the upgrade.
 if [ "$bundle_argon2" -eq 1 ]; then
   mkdir -p "$runtime_dir/lib"
-  cp "$staging/lib/libargon2.so.1" "$runtime_dir/lib/libargon2.so.1"
+  mv -f "$staging/lib/libargon2.so.1" "$runtime_dir/lib/libargon2.so.1"
 fi
 for binary in preflight radyard-server radctl; do
   mv -f "$staging/bin/$binary" "$install_bin_dir/$binary"
@@ -206,14 +208,15 @@ done
 
 write_launcher() {
   name=$1
-  launcher="$prefix/bin/$name"
+  launcher="$staging/$name"
   {
     printf '%s\n' '#!/usr/bin/env bash' 'set -e'
     printf '%s\n' 'prefix=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)'
-    printf '%s\n' 'export LD_LIBRARY_PATH="$prefix/lib/radyard${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
+    printf '%s\n' 'export LD_LIBRARY_PATH="$prefix/lib/radyard/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
     printf 'exec "$prefix/lib/radyard/bin/%s" "$@"\n' "$name"
   } > "$launcher"
   chmod 0755 "$launcher"
+  mv -f "$launcher" "$prefix/bin/$name"
 }
 if [ "$bundle_argon2" -eq 1 ]; then
   for binary in preflight radyard-server radctl; do
@@ -231,7 +234,7 @@ if [ "$bundle_argon2" -eq 1 ]; then
   printf 'Launchers in %s set LD_LIBRARY_PATH automatically.\n' "$prefix/bin"
 fi
 printf '\nStart the server with:\n'
-printf '  export RADYARD_PREFLIGHT_BIN="%s"\n' "$prefix/bin/preflight"
+printf '  umask 077\n  export RADYARD_PREFLIGHT_BIN="%s"\n' "$prefix/bin/preflight"
 printf '  export RADYARD_DATA_DIR="%s"\n' "$data_dir"
 if [ "$bundle_argon2" -eq 0 ] && [ -n "${ARGON2_LIB_DIR:-}" ]; then
   printf '  export LD_LIBRARY_PATH="%s"\n' "$LD_LIBRARY_PATH"

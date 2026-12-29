@@ -3,9 +3,9 @@
 This package is the isolated native `libargon2` FFI boundary. Other auth code uses the public
 `PasswordService`; it does not call C functions directly.
 
-The manifest links `argon2id_hash_encoded` and `argon2id_verify` on Linux. `Live` implements
+The manifest links `argon2id_hash_encoded` and `argon2id_verify` on Linux and macOS. `Live` implements
 `radyard.auth.api.v1.PasswordService` and requires `std.mem.Arena` and `Argon2C`. The high-level
-helpers use Argon2id with fixed test-friendly parameters (`t=1`, `m=8` KiB, `p=1`, 32-byte output)
+helpers use Argon2id with fixed parameters (`t=2`, `m=19456` KiB, `p=1`, 32-byte output)
 and require a salt of at least 8 bytes. A production composition should review and pin its Argon2id
 cost policy before deployment.
 

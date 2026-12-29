@@ -42,7 +42,7 @@ button:hover, .button:hover { border-color: var(--accent); color: var(--accent);
 .sample { padding: 5px 10px; border: 1px solid var(--line); border-radius: 999px; }
 nav { display: flex; flex-wrap: wrap; gap: 7px; }
 nav a { padding: 8px 14px; border-radius: 999px; color: var(--muted); font-size: 13px; }
-nav a:first-child, nav a:hover, nav a[aria-current="page"] { background: var(--panel-2); color: var(--text); }
+nav a:hover, nav a[aria-current="page"] { background: var(--panel-2); color: var(--text); }
 .account { display: flex; align-items: center; gap: 10px; }
 .inline-form { display: inline; }
 main { display: block; }
@@ -92,7 +92,7 @@ footer { margin-top: 36px; padding-top: 20px; border-top: 1px solid var(--line);
 @media (max-width: 650px) { .page { padding: 0 16px 32px; } .masthead-top, .section-head { display: block; } .masthead-tools { margin-top: 16px; } .stats, .split, .field-grid { grid-template-columns: 1fr; } .section-head .badge { margin-top: 15px; } }
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -206,11 +206,12 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     b.text(title)
     b.raw_trusted(" · Radyard</title><style>")
     b.raw_trusted(PAGE_CSS)
-    b.raw_trusted("</style><script>document.addEventListener('submit',function(e){const f=e.target;if(!f.hasAttribute('hx-post')||!f.hasAttribute('hx-target'))return;e.preventDefault();fetch(f.getAttribute('hx-post'),{method:'POST',body:new FormData(f),headers:{'HX-Request':'true'}}).then(function(r){return r.text()}).then(function(t){const target=document.querySelector(f.getAttribute('hx-target'));if(target)target.innerHTML=t;});});</script></head><body>")
+    b.raw_trusted("</style></head><body>")
     b.raw_trusted("<a class=\"skip\" href=\"#main-content\">Skip to content</a><div class=\"page\"><header class=\"masthead\"><div class=\"masthead-top\"><a class=\"brand\" href=\"/\"><span class=\"brand-mark\">R</span><span>Radyard<small>EDITORIAL WORKSPACE</small></span></a><div class=\"masthead-tools\"><span class=\"sample\">Server-rendered</span><nav aria-label=\"Theme\"><a href=\"/theme/light\">Light</a><a href=\"/theme/dark\">Dark</a></nav></div></div>")
     b.raw_trusted("<nav aria-label=\"Primary navigation\">")
     push_nav_link(mut b, active, "/", "Overview")
-    push_nav_link(mut b, active, "/models", "Models & presets")
+    push_nav_link(mut b, active, "/models", "Models")
+    push_nav_link(mut b, active, "/presets", "Presets")
     push_nav_link(mut b, active, "/updates", "Updates & restore")
     push_nav_link(mut b, active, "/plugins", "Plugins")
     push_nav_link(mut b, active, "/restore", "Restore points")
@@ -233,7 +234,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     }
     b.raw_trusted("<main id=\"main-content\">")
     b.html(body)
-    b.raw_trusted("</main><footer>Radyard · server-rendered HTML + HTMX · no Node/npm runtime</footer></div></body></html>")
+    b.raw_trusted("</main><footer>Radyard · Radiance workspace</footer></div></body></html>")
     secure_response(http.Response.html(status, b.finish()))
 }
 
@@ -251,7 +252,6 @@ priv fn render_form_page(status: u16, context: PageContext, action: str, csrf_to
     }
     b.raw_trusted("<form method=\"post\"")
     let _ = b.attr("action", action)
-    let _ = b.attr("hx-post", action)
     b.raw_trusted("><input type=\"hidden\" name=\"csrf_token\"")
     let _ = b.attr("value", csrf_token)
     b.raw_trusted(">")
@@ -274,13 +274,6 @@ pub fn render_setup(status: u16, context: PageContext, setup_token: str, csrf_to
     render_form_page(status, context, "/setup", csrf_token, FormCopy { title: "Create the first administrator", description: "First-run setup uses a one-time token and never creates a default password." }, fields.finish(), error)
 }
 
-priv fn view_value(model: radyard.app.api.v1.ViewModel, label: str) -> str {
-    for row in model.rows {
-        if row.label == label { return row.value.clone() }
-    }
-    ""
-}
-
 priv fn push_rows_table(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel) {
     b.raw_trusted("<div class=\"table-wrap\"><table><thead><tr><th>Item</th><th>Value</th></tr></thead><tbody>")
     for row in model.rows {
@@ -299,14 +292,12 @@ priv fn push_rows_table(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel)
 priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: PageContext, model: radyard.app.api.v1.ViewModel) {
     match page {
         .Dashboard => {
-            b.raw_trusted("<div class=\"panel\"><h3>Engine and model controls</h3><p class=\"muted\">These operations remain unavailable until the engine and monitor modules are composed.</p><div class=\"actions\"><form method=\"post\" action=\"/models/load\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Model controls</h3><p class=\"muted\">Use the model ID shown in the engine fleet. Loading can continue in the background.</p><form method=\"post\" action=\"/models/load\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<button type=\"submit\">Load model</button></form><form method=\"post\" action=\"/models/unload\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<button type=\"submit\">Unload model</button></form></div></div>")
+            b.raw_trusted("<label class=\"field\">Radiance model ID<input name=\"model\" required autocomplete=\"off\"></label><div class=\"actions\"><button type=\"submit\">Load model</button><button type=\"submit\" formaction=\"/models/unload\">Unload model</button></div></form></div>")
         },
         .Models => {
-            b.raw_trusted("<div class=\"panel\"><h3>Search Hugging Face</h3><p class=\"muted\">Search results are labeled with the composed operation and persistence status.</p><form method=\"post\" action=\"/models/search\" hx-post=\"/models/search\" hx-target=\"#main-content\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Search Hugging Face</h3><p class=\"muted\">Search results are labeled with the composed operation and persistence status.</p><form method=\"post\" action=\"/models/search\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"search-row\"><input name=\"query\" aria-label=\"Search Hugging Face\" placeholder=\"Search models…\"><input name=\"limit\" aria-label=\"Search limit\" inputmode=\"numeric\" value=\"10\"><button type=\"submit\">Search</button></div></form></div>")
             b.raw_trusted("<div class=\"panel\"><h3>Queue a model download</h3><p class=\"muted\">A queued download is not a completed or durable library entry until its adapter verifies it.</p><form method=\"post\" action=\"/models/download\">")
@@ -376,16 +367,12 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field wide\">Base64 archive<textarea name=\"archive_base64\" required></textarea></label><label class=\"field\">Expected BLAKE3 checksum (optional)<input name=\"expected_checksum\"></label><label class=\"field\">Destination database path<input name=\"database_path\" placeholder=\"/var/lib/radyard/radyard.db\" required></label></div><div class=\"actions\"><button type=\"submit\">Import backup</button></div></form></div>")
         },
         .Connect => {
-            let base_url: str = view_value(model, "Base URL")
-            let api_key: str = view_value(model, "API key")
-            b.raw_trusted("<div class=\"panel\"><h3>Connect an application</h3><p class=\"muted\">API keys are shown once and stored hashed. No credential is fabricated while the gateway module is unimplemented.</p><form method=\"post\" action=\"/connect/keys\">")
+            b.raw_trusted("<div class=\"panel\"><h3>New playground key</h3><p class=\"muted\">Copy the key after creating it. The server stores only a hash and clears all keys on restart.</p><form method=\"post\" action=\"/connect/keys\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Application name<input name=\"app_name\" required></label><label class=\"field\">Base URL<input name=\"base_url\" placeholder=\"http://127.0.0.1:8080/v1\"></label><label class=\"field wide\">Allowed models (comma separated; empty allows all)<input name=\"models\"></label></div><div class=\"actions\"><button type=\"submit\">Connect application</button></div></form></div>")
-            b.raw_trusted("<label class=\"copy-field\">Base URL<input readonly aria-label=\"Copyable base URL\"")
-            let _ = b.attr("value", base_url)
-            b.raw_trusted("></label><label class=\"copy-field\">API key<input readonly aria-label=\"Copyable API key\"")
-            let _ = b.attr("value", api_key)
-            b.raw_trusted("></label>")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field wide\">Application name<input name=\"app_name\" required></label><label class=\"field wide\">Allowed models (comma separated, blank allows all)<input name=\"models\"></label></div><div class=\"actions\"><button type=\"submit\">Create key</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Revoke a key</h3><form method=\"post\" action=\"/connect/revoke\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Key ID<input name=\"key_id\" type=\"number\" min=\"1\" required></label><div class=\"actions\"><button type=\"submit\">Revoke key</button></div></form></div>")
         },
         .Benchmarks => {
             b.raw_trusted("<div class=\"panel\"><h3>Prepare a benchmark run</h3><p class=\"muted\">Simulated or live status and persistence are shown separately. Quiet-GPU confirmation is required before execution.</p><form method=\"post\" action=\"/benchmarks/runs\">")
@@ -426,16 +413,9 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label></div><div class=\"actions\"><button type=\"submit\">Restore snapshot</button></div></form></div>")
         },
         .Playground => {
-            b.raw_trusted("<div class=\"panel\"><h3>Single-turn chat playground</h3><p class=\"muted\">The server checks UseModels for the selected model and verifies that the gateway key belongs to the signed-in user. Responses are raw upstream data; no history is persisted by this page.</p><form method=\"post\" action=\"/playground/chat\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Single-turn chat playground</h3><p class=\"muted\">The server checks UseModels for the selected model and verifies that the gateway key belongs to the signed-in user. Messages are sent to Radiance. This page keeps no chat history.</p><form method=\"post\" action=\"/playground/chat\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" placeholder=\"model-name\" required></label><label class=\"field\">Gateway API key<input name=\"api_key\" required></label><label class=\"field wide\">Prompt<textarea name=\"prompt\" required></textarea></label><label class=\"field\">Streaming<input name=\"streaming\" type=\"checkbox\" value=\"true\"></label></div><div class=\"actions\"><button type=\"submit\">Send through gateway</button></div></form></div>")
-            b.raw_trusted("<div class=\"panel\"><h3>Stream and cancel</h3><p class=\"muted\">These forms use the existing pull-based gateway contracts. Browser SSE and WebSocket delivery are not claimed by this server-rendered page.</p><form method=\"post\" action=\"/playground/next\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Request ID<input name=\"request_id\" required></label><div class=\"actions\"><button type=\"submit\">Next chunk</button></div></form><form method=\"post\" action=\"/playground/finish\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Request ID<input name=\"request_id\" required></label><div class=\"actions\"><button type=\"submit\">Finish request</button></div></form><form method=\"post\" action=\"/playground/cancel\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Request ID<input name=\"request_id\" required></label><div class=\"actions\"><button type=\"submit\">Cancel request</button></div></form></div>")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" placeholder=\"model-name\" required></label><label class=\"field\">Gateway API key<input type=\"password\" name=\"api_key\" autocomplete=\"off\" required></label><label class=\"field wide\">Prompt<textarea name=\"prompt\" required></textarea></label></div><div class=\"actions\"><button type=\"submit\">Send through gateway</button></div></form></div>")
         },
     }
 }
@@ -456,20 +436,21 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
     if page is .Dashboard && !model.rows.is_empty() {
         b.raw_trusted("<div class=\"stats\">")
         for row in model.rows {
+            if row.label != "Engine health" && row.label != "Engine fleet" && row.label != "Engine status" && row.label != "Monitor status" { continue }
             b.raw_trusted("<article class=\"stat\"><span>")
             b.text(row.label)
             b.raw_trusted("</span><strong>")
             b.text(row.value)
-            b.raw_trusted("</strong><small>Application API</small></article>")
+            b.raw_trusted("</strong></article>")
         }
         b.raw_trusted("</div>")
     }
-    b.raw_trusted("<div class=\"split\"><div class=\"panel\"><div class=\"panel-head\"><h3>Runtime information</h3><p>Values come from the public application façade; empty state is not presented as healthy.</p></div>")
+    b.raw_trusted("<div class=\"split\"><div class=\"panel\"><div class=\"panel-head\"><h3>Runtime information</h3><p>Refresh this page to see the latest status.</p></div>")
     push_rows_table(mut b, model)
     b.raw_trusted("</div><div>")
     push_workspace_forms(mut b, page, context, model)
     b.raw_trusted("</div></div></section>")
-    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Backups { "/backups" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else if page is .Playground { "/playground" } else { "/connect" }
+    let active: str = if page is .Presets { "/presets" } else if page is .Restore { "/restore" } else if page is .Backups { "/backups" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else if page is .Playground { "/playground" } else { "/connect" }
     render_page(status, context, active, page_title(page), b.finish())
 }
 
@@ -481,4 +462,43 @@ pub fn render_message(status: u16, context: PageContext, title: str, message: st
     b.text(message)
     b.raw_trusted("</p><p><a class=\"button\" href=\"/\">Return to overview</a></p></div></section>")
     render_page(status, context, "", title, b.finish())
+}
+
+pub fn render_key(context: PageContext, issued: radyard.app.api.v1.GatewayIssuedApiKey) -> http.Response {
+    let b = html.Buffer.with_capacity(512)
+    b.raw_trusted("<section class=\"panel\"><h1>Application connected</h1><p>Copy this key now. To revoke it, use key ID ")
+    b.text(std.text.show(issued.key.id))
+    b.raw_trusted(".</p><label class=\"copy-field\">Your API key<input readonly autocomplete=\"off\"")
+    let _ = b.attr("value", issued.raw_key)
+    b.raw_trusted("></label><a class=\"button\" href=\"/playground\">Open playground</a></section>")
+    render_page(200, context, "/connect", "Application connected", b.finish())
+}
+
+@derive(std.Json)
+priv struct ReplyMessage { content: str }
+
+@derive(std.Json)
+priv struct ReplyChoice { message: ReplyMessage }
+
+@derive(std.Json)
+priv struct ChatReply { choices: Vec<ReplyChoice> }
+
+pub fn render_chat(context: PageContext, response: radyard.app.api.v1.PlaygroundChatResponse) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let b = html.Buffer.with_capacity(1024)
+    let answer = response.body.clone()
+    let reply = std.json.decode<ChatReply>(response.body) ?? ChatReply { choices: [] }
+    if !reply.choices.is_empty() {
+        answer = reply.choices[0].message.content.clone()
+    }
+    let success = response.status >= 200u16 && response.status < 300u16
+    b.raw_trusted("<section class=\"panel\"><h1>")
+    b.text(if success { "Playground response" } else { "Radiance request failed" })
+    b.raw_trusted("</h1><p>")
+    b.text(response.model)
+    b.raw_trusted("</p><pre>")
+    b.text(answer)
+    b.raw_trusted("</pre><p><a class=\"button\" href=\"/playground\">New message</a></p><details><summary>Request details</summary><p>")
+    b.text("request_id=${response.request_id}, status=${response.status}, done=${response.done}, chunks=${response.chunks.len()}, operation=${std.text.show(radyard.app.api.v1.AppApi.playground())}, persistence=${std.text.show(radyard.app.api.v1.AppApi.playground_persistence())}")
+    b.raw_trusted("</p></details></section>")
+    render_page(if success { 200u16 } else { 502u16 }, context, "/playground", "Playground", b.finish())
 }

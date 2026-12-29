@@ -62,7 +62,4 @@ grant, while `Some(name)` is an exact model scope. `AuthorizationReason` explain
 
 ## Persistence and compatibility
 
-`AuthService.persistence()` returns `PersistenceStatus.Unsupported` for the current runtime. Its
-state is volatile and must not be described as durable or SQLite-backed. The SQL migration is an
-auth-owned schema definition for a future persistent adapter, not an applied migration. API version
-`v1` and migration version `0001` are independent.
+`AuthService.persistence()` reports `FileBacked` for the server's user and grant store. The isolated volatile runtime reports `Unsupported`. Sessions and audit records remain process-local in both configurations. No auth SQL migration is applied.

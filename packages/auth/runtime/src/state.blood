@@ -5,6 +5,7 @@ priv const SETUP_TTL_NS: i64 = 900_000_000_000i64
 priv const LOGIN_WINDOW_NS: i64 = 900_000_000_000i64
 priv const MAX_LOGIN_FAILURES: u64 = 5u64
 
+@derive(std.Json)
 priv struct UserRecord {
     id: u64,
     username: str,
@@ -14,6 +15,7 @@ priv struct UserRecord {
     created_at_ns: i64,
 }
 
+@derive(std.Json)
 priv struct GrantRecord {
     id: u64,
     user_id: u64,

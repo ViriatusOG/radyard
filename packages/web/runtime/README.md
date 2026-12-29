@@ -1,6 +1,6 @@
 # `radyard.web`
 
-Option B server-rendered HTML + HTMX shell with embedded CSS and a minimal inline enhancement script.
+Option B server-rendered HTML shell with embedded CSS. Native URL-encoded forms submit to full-page routes.
 There is no Node/npm build or runtime dependency and no external runtime asset URL. Native forms remain
 usable when JavaScript is unavailable. Dynamic text and attributes use Blood's escaped HTML builders.
 

@@ -1,18 +1,23 @@
 namespace radyard.auth.runtime
 
-/// Volatile, mutex-protected auth runtime. SQLite persistence is explicitly unsupported.
-/// The composition root provides PasswordService, std.sys.Clock, and std.sys.Random.
-pub layer Runtime: radyard.auth.api.v1.AuthService,
+priv fn account_state() -> std.sync.Shared<std.sync.Mutex<State>> needs { AccountStore } {
+    let initial = AccountStore.initial()
+    std.sync.Shared.new_mutex<State>(move initial)
+}
+
+pub bundle Runtime = { VolatileAccounts, AccountRuntime }
+
+pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
     radyard.auth.api.v1.SessionService,
     radyard.auth.api.v1.AuditService,
     radyard.auth.api.v1.PermissionService
-    needs { radyard.auth.api.v1.PasswordService, std.sys.Clock, std.sys.Random } {
+    needs { AccountStore, radyard.auth.api.v1.PasswordService, std.sys.Clock, std.sys.Random } {
     let state: std.sync.Shared<std.sync.Mutex<State>> =
-        std.sync.Shared.new_mutex<State>(empty_state())
+        account_state()
 
     fn status() -> radyard.auth.api.v1.OperationStatus { .Ready }
 
-    fn persistence() -> radyard.auth.api.v1.PersistenceStatus { .Unsupported }
+    fn persistence() -> radyard.auth.api.v1.PersistenceStatus { AccountStore.persistence() }
 
     fn setup_status() -> radyard.auth.api.v1.SetupState {
         std.sync.Shared.with_mutex<State, radyard.auth.api.v1.SetupState>(
@@ -57,10 +62,11 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                 if find_user_by_name(st, request.username).is_some() {
                     fail radyard.auth.api.v1.AuthError.AlreadyExists
                 }
-                st.setup_tokens[setup_index].consumed_at_ns = .Some(at_ns)
-                let user_id = next_id(mut st)
-                let user_index = st.users.len()
-                st.users.push(UserRecord {
+                let candidate = st.clone()
+                candidate.setup_tokens[setup_index].consumed_at_ns = .Some(at_ns)
+                let user_id = next_id(mut candidate)
+                let user_index = candidate.users.len()
+                candidate.users.push(UserRecord {
                     id: user_id,
                     username: request.username.clone(),
                     password_hash,
@@ -68,7 +74,9 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                     active: true,
                     created_at_ns: at_ns,
                 })
-                record_audit_locked(mut st, Option.None, "setup.complete", request.username.clone(), at_ns)
+                record_audit_locked(mut candidate, Option.None, "setup.complete", request.username.clone(), at_ns)
+                AccountStore.save(candidate)?
+                st = candidate
                 make_login(mut st, user_index, at_ns)?
             },
         )
@@ -140,8 +148,9 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                 if find_user_by_name(st, request.username).is_some() {
                     fail radyard.auth.api.v1.AuthError.AlreadyExists
                 }
-                let user_id = next_id(mut st)
-                st.users.push(UserRecord {
+                let candidate = st.clone()
+                let user_id = next_id(mut candidate)
+                candidate.users.push(UserRecord {
                     id: user_id,
                     username: request.username.clone(),
                     password_hash,
@@ -150,12 +159,14 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                     created_at_ns: at_ns,
                 })
                 record_audit_locked(
-                    mut st,
+                    mut candidate,
                     Option.Some(actor.user_id),
                     "user.create",
                     request.username.clone(),
                     at_ns,
                 )
+                AccountStore.save(candidate)?
+                st = candidate
                 user_dto(st.users[st.users.len() - 1u64].clone())
             },
         )
@@ -197,8 +208,11 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                     && active_admin_count(st, user_id) == 0u64 {
                     fail radyard.auth.api.v1.AuthError.Forbidden
                 }
-                st.users[target].role = role
-                record_audit_locked(mut st, Option.Some(actor.user_id), "user.role", std.text.show(user_id), at_ns)
+                let candidate = st.clone()
+                candidate.users[target].role = role
+                record_audit_locked(mut candidate, Option.Some(actor.user_id), "user.role", std.text.show(user_id), at_ns)
+                AccountStore.save(candidate)?
+                st = candidate
                 user_dto(st.users[target].clone())
             },
         )
@@ -224,9 +238,12 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                     && active_admin_count(st, user_id) == 0u64 {
                     fail radyard.auth.api.v1.AuthError.Forbidden
                 }
-                st.users[target].active = active
-                if !active { revoke_sessions_for_user(mut st, user_id, at_ns) }
-                record_audit_locked(mut st, Option.Some(actor.user_id), "user.active", std.text.show(user_id), at_ns)
+                let candidate = st.clone()
+                candidate.users[target].active = active
+                if !active { revoke_sessions_for_user(mut candidate, user_id, at_ns) }
+                record_audit_locked(mut candidate, Option.Some(actor.user_id), "user.active", std.text.show(user_id), at_ns)
+                AccountStore.save(candidate)?
+                st = candidate
                 user_dto(st.users[target].clone())
             },
         )
@@ -255,15 +272,18 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                         fail radyard.auth.api.v1.AuthError.AlreadyExists
                     }
                 }
-                let grant_id = next_id(mut st)
-                st.grants.push(GrantRecord { id: grant_id, user_id, permission, model: model.clone() })
+                let candidate = st.clone()
+                let grant_id = next_id(mut candidate)
+                candidate.grants.push(GrantRecord { id: grant_id, user_id, permission, model: model.clone() })
                 record_audit_locked(
-                    mut st,
+                    mut candidate,
                     Option.Some(actor.user_id),
                     "permission.grant",
                     std.text.show(user_id),
                     at_ns,
                 )
+                AccountStore.save(candidate)?
+                st = candidate
                 grant_dto(st.grants[st.grants.len() - 1u64].clone())
             },
         )
@@ -281,8 +301,11 @@ pub layer Runtime: radyard.auth.api.v1.AuthService,
                 let .Some(index) = find_grant_by_id(st, grant_id) else {
                     fail radyard.auth.api.v1.AuthError.NotFound
                 }
-                let _removed = st.grants.remove(index) ?? fail radyard.auth.api.v1.AuthError.NotFound
-                record_audit_locked(mut st, Option.Some(actor.user_id), "permission.revoke", std.text.show(grant_id), at_ns)
+                let candidate = st.clone()
+                let _removed = candidate.grants.remove(index) ?? fail radyard.auth.api.v1.AuthError.NotFound
+                record_audit_locked(mut candidate, Option.Some(actor.user_id), "permission.revoke", std.text.show(grant_id), at_ns)
+                AccountStore.save(candidate)?
+                st = candidate
             },
         )
     }

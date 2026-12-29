@@ -56,7 +56,9 @@ sudo install -d -o radyard -g radyard /var/lib/radyard
 sudo install -d -o radyard -g radyard /var/cache/radyard
 ```
 
-Set `RADYARD_DATA_DIR=/var/lib/radyard` for the preflight disk-space check. Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. Default app composition roots use volatile/in-memory domain runtimes, so setting this variable does **not** claim that all state is durable or that migrations have been applied. Restore durable composition is separately opt-in with `RADYARD_RESTORE_DURABLE=1`; the public `RestoreInitializer` creates and recovers the journal before `DurableRuntime` loads. `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` can override the default paths below `RADYARD_DATA_DIR`. Native SQLite mode additionally requires `RADYARD_RESTORE_SQLITE=1`, `RADYARD_RESTORE_SQLITE_DATABASE` for the dedicated live pool, and `RADYARD_RESTORE_SAVED_IMAGE` for a distinct saved standalone image source. Other domain runtimes remain volatile.
+Set `RADYARD_DATA_DIR=/var/lib/radyard` or another private absolute directory for account storage and the preflight disk check. Use one server per directory. The installer creates new directories with owner-only access. Check existing permissions before upgrading. Keep `accounts.json` private and back it up separately while the server is stopped. The restore archive does not include it. If the file disappears, setup opens again. If the file cannot be read or decoded, startup fails. Restore the original file before restarting.
+
+ Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. Default app composition roots use volatile/in-memory domain runtimes, so setting this variable does **not** claim that all state is durable or that migrations have been applied. Restore durable composition is separately opt-in with `RADYARD_RESTORE_DURABLE=1`; the public `RestoreInitializer` creates and recovers the journal before `DurableRuntime` loads. `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` can override the default paths below `RADYARD_DATA_DIR`. Native SQLite mode additionally requires `RADYARD_RESTORE_SQLITE=1`, `RADYARD_RESTORE_SQLITE_DATABASE` for the dedicated live pool, and `RADYARD_RESTORE_SAVED_IMAGE` for a distinct saved standalone image source. Other domain runtimes remain volatile.
 
 ## 4. Localhost, reverse proxy, and TLS
 
@@ -111,7 +113,7 @@ export RADYARD_DATA_DIR=/var/lib/radyard
 /tmp/radyard-build/radyard-server
 ```
 
-The server executes preflight before starting HTTP. Host failures block startup with exit code 2; GPU-only failures are reported but do not prevent the web process from starting. `GET /health` is public and returns `ok`; the dashboard redirects to first-run setup until an administrator is created.
+The server executes preflight before starting HTTP. On Apple Silicon, preflight allows the web frontend with a warning. Connect it to Radiance via a trusted local endpoint such as a loopback tunnel to a Linux host. Host failures block startup with exit code 2; GPU-only failures are reported but do not prevent the web process from starting. `GET /health` is public and returns `ok`; the dashboard redirects to first-run setup until an administrator is created.
 
 ## 6. Backup export and import
 
@@ -152,8 +154,16 @@ Do not promote this pre-release to `main` until the following are addressed and 
 - Validate durable app initialization and recovery under real concurrent writers and power loss; deterministic fresh/reopen/tamper tests do not replace host validation.
 - Compose and validate live snapshot participants, health-gate, filesystem, artifact, and a real application SQL pool. The native SQLite export/write/verify/restore adapter exists in explicit opt-in mode, but default app roots retain unsupported adapters. Validate configured-reader `Busy` behavior, active transactions, failure atomicity, and the required `503fdf0a4da293164a253af5737c35bdd399e58b` source pin on the production host.
 - Validate the 128 MiB backup cap, writer contention, active transactions, power-loss recovery, retention, and real SQLite databases.
-- Compose and test live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
+- Compose and test live Hugging Face, external gateway routes and streaming, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
 - Validate Radiance, ROCm, AMD GPU, plugin ABI, and model requests on the supported host baseline; this environment has no exposed KFD/DRI hardware.
-- Test the reverse proxy, HTTPS, real browser interactions, streaming/cancellation, accessibility, and untrusted report rendering.
+- Test the reverse proxy, HTTPS, remaining browser workflows, streaming/cancellation, accessibility, and untrusted report rendering.
 - Choose and test glibc/musl packaging and audit `libargon2` deployment packaging.
 - Run clean-install/upgrade tests and the full concurrent-writer/power-loss production suite.
+
+## Upgrade and browser validation
+
+Use `./install.sh --upgrade` with the same prefix and existing data directory. For a bundled Linux installation, set `ARGON2_LIB_DIR` to the directory containing `libargon2.so.1` and include `--bundle-argon2` on each install and upgrade. Run `make installer-test` to test against temporary storage. Set `BUNDLE_ARGON2=1` for the bundled test.
+
+The development suite requires Node, npm and Chromium or Chrome. Set `RADYARD_TEST_SERVER` to the absolute path of the built binary and `RADYARD_BROWSER_CHANNEL=chrome` to use installed Chrome. Run `make browser-test` with port 8080 free. For Playwright Chromium, omit the channel and first run `npm ci` and `npx playwright install chromium` inside `.github/browser`. CI runs the test in the existing build job and sets `RADYARD_TEST_PREFLIGHT` to the real preflight executable. The local test uses the preflight binary beside the server and provides temporary data and a stub Radiance server. This affects only the test process.
+
+Chat currently supports one user message per request. Both gateway and browser permissions are checked. The live adapter accepts only HTTP POST to `/v1/chat/completions` with a matching model, no query and no streaming. Restarting the server clears gateway keys and usage. Reissue keys after a restart.

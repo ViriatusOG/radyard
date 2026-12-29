@@ -151,7 +151,7 @@ priv fn check_disk() -> CheckResult needs { std.sys.Env, std.sys.Process } {
     let path: str = std.sys.Env.var("RADYARD_DATA_DIR") ?? "/"
     let cmd = std.sys.command("df")
     std.sys.arg(mut cmd, "-P")
-    std.sys.arg(mut cmd, "-B1")
+    std.sys.arg(mut cmd, "-k")
     std.sys.arg(mut cmd, path)
     let output: Option<std.sys.Output> = try {
         .Some(std.sys.Process.run_status(cmd)?)
@@ -168,7 +168,7 @@ priv fn check_disk() -> CheckResult needs { std.sys.Env, std.sys.Process } {
     if lines.len() < 2u64 {
         return result("disk space", .Host, .Fail, "df returned no filesystem row for ${path}")
     }
-    let available: u64 = parse_df_available(lines[lines.len() - 1u64]) ?? 0u64
+    let available: u64 = (parse_df_available(lines[lines.len() - 1u64]) ?? 0u64) * 1024u64
     if available < 1073741824u64 {
         result("disk space", .Host, .Fail, "only ${available} bytes available on ${path}; 1073741824 required")
     } else {
@@ -176,8 +176,18 @@ priv fn check_disk() -> CheckResult needs { std.sys.Env, std.sys.Process } {
     }
 }
 
-priv fn check_cpu() -> CheckResult needs { std.sys.Fs } {
+priv fn check_cpu() -> CheckResult needs { std.sys.Fs, std.sys.Process } {
     let .Some(cpuinfo) = read_optional_text("/proc/cpuinfo") else {
+        // The native Apple Silicon build can serve the UI. ROCm checks still run separately.
+        let cmd = std.sys.command("/usr/bin/uname")
+        std.sys.arg(mut cmd, "-sm")
+        let platform: str = try {
+            let output = std.sys.Process.run_status(cmd)?
+            if output.status is .Code(0) { output.stdout.trim().clone() } else { "".clone() }
+        } catch { _ => "".clone() }
+        if platform == "Darwin arm64" {
+            return result("CPU features", .Host, .Warn, "Apple Silicon web frontend only. AMD inference requires a separate Linux host.")
+        }
         return result("CPU features", .Host, .Fail, "cannot read /proc/cpuinfo")
     }
     let has_sse4_2 = false

@@ -1,11 +1,11 @@
 namespace radyard.auth.api.v1
 
 /// The four built-in local account roles. Individual grants can add narrower capabilities.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Role { Admin, Operator, User, Viewer }
 
 /// Server-side capabilities. Routes must check these explicitly; the UI is not an authority.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum Permission {
     ReadDashboard
     ReadModels
@@ -32,7 +32,7 @@ pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
 /// SQLite persistence is deliberately not claimed by the current runtime.
 @derive(Copy, Eq, Show)
-pub enum PersistenceStatus { Unsupported, Volatile }
+pub enum PersistenceStatus { Unsupported, Volatile, FileBacked }
 
 @derive(Copy, Eq, Show)
 pub enum SetupState { Required, Complete }
@@ -50,6 +50,7 @@ pub enum AuthError {
     SetupComplete
     PasswordFailed
     RandomFailed
+    StorageFailed
     RateLimited
 }
 
