@@ -2,7 +2,7 @@ Lock {
   deps: [
     LockedDep {
       name: "bsqlite"
-      url: "https://github.com/anomalyco/blood.git"
+      url: "https://github.com/ViriatusOG/radyard-sqlite-restore.git"
       version: "0.1.0"
       commit: "503fdf0a4da293164a253af5737c35bdd399e58b"
       hash: "blake3:021e6428990917fd9b499f794830f65ca89550dc27d0cd8ebd003272cebb7b03"
@@ -38,7 +38,7 @@ Lock {
     }
     LockedDep {
       name: "sql"
-      url: "https://github.com/anomalyco/blood.git"
+      url: "https://github.com/ViriatusOG/radyard-sqlite-restore.git"
       version: "0.1.0"
       commit: "503fdf0a4da293164a253af5737c35bdd399e58b"
       hash: "blake3:92543dcedb9c2cd883f89d3c85f7b40bdeb900bb8b36b4768ba2318d768585d3"
@@ -47,7 +47,7 @@ Lock {
     }
     LockedDep {
       name: "sql.sqlite"
-      url: "https://github.com/anomalyco/blood.git"
+      url: "https://github.com/ViriatusOG/radyard-sqlite-restore.git"
       version: "0.1.0"
       commit: "503fdf0a4da293164a253af5737c35bdd399e58b"
       hash: "blake3:7178515643e8b344d42ec69c8bae380b2be04525d07e2d624a6473a6d4f9b216"

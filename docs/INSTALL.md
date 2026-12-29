@@ -29,7 +29,7 @@ The host also needs git, CMake **3.25 or newer** (the actual Radiance preset req
 
 `workspace.blood` selects Blood toolchain 0.0.26. `package.lock` pins the external HTTP/HTML/SQL/TLS packages; native SQLite restore requires the `503fdf0a4da293164a253af5737c35bdd399e58b` entries for `bsqlite`, `sql`, and `sql.sqlite`. Keep `BLOOD_CACHE_DIR`, `BLOOD_DB`, and `BLOOD_PKG_CACHE` outside the checkout so generated compiler state does not become project state. The verification commands are run with `BLOOD_OFFLINE=1` and `BLOOD_TOOLCHAIN_AUTO=0` after the locked packages have been fetched once.
 
-The native restore commit is currently local to the research Blood clone because upstream push access is denied. A clean CI fetch requires publishing that branch or selecting an approved fork/upstream revision; the local canonical cache is only a verification aid, not a published release pin.
+The native restore commit is published on `ViriatusOG/radyard-sqlite-restore`, and the SQL dependency URLs use that fork because upstream push access to `anomalyco/blood` was denied. The fork is private, so hosted CI requires GitHub credentials or a public fork; hosted CI execution remains pending. The local canonical cache is only a verification aid, not a published release pin.
 
 ## 3. Data directory and service identity
 
