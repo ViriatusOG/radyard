@@ -2,6 +2,7 @@
 
 Volatile mutex-protected restore runtime. It implements the version 1 `RestoreService` using the
 shared internal state machine and injected participant, health-gate, backup, and artifact services.
+It also implements `BackupService` for portable export, inspection, and validated import.
 
 ## Persistence and native adapter boundary
 
@@ -20,6 +21,10 @@ transaction to `ActiveTransaction` without retrying it as contention, rejects im
 and verifies every written image through `OpenBytes` and file-backed `Open` integrity checks.
 `restore_image` currently returns `BackupError.Unsupported` because Blood's pool has no native
 online restore-into-active-database operation yet.
+
+Portable archives contain the captured online image and participant fragments, not raw WAL copies
+or copied model/plugin files. Import writes and verifies the imported image through the injected
+`DatabaseBackup`; a missing or unsupported adapter therefore remains an explicit typed failure.
 
 ## Root integration
 

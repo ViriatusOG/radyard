@@ -186,6 +186,26 @@ priv fn map_restore_error(error: radyard.restore.api.v1.RestoreError) -> radyard
     }
 }
 
+priv fn map_backup_error(error: radyard.restore.api.v1.RestoreError) -> radyard.app.api.v1.BackupError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .NotFound => .NotFound
+        .InvalidTransition => .InvalidTransition
+        .SnapshotFailed => .SnapshotFailed
+        .BackupUnsupported => .BackupUnsupported
+        .BackupTooLarge => .BackupTooLarge
+        .BackupBusy => .BackupBusy
+        .BackupTransaction => .BackupTransaction
+        .BackupVerification => .BackupVerification
+        .BackupFailed => .BackupFailed
+        .HealthGateFailed => .HealthGateFailed
+        .ParticipantFailed => .ParticipantFailed
+        .PersistenceUnsupported => .PersistenceUnsupported
+        .RetentionBlocked => .RetentionBlocked
+        .ArtifactFailed => .ArtifactFailed
+    }
+}
+
 priv fn combined_dashboard_status() -> radyard.app.api.v1.OperationStatus
     needs { radyard.engine.api.v1.EngineService, radyard.monitor.api.v1.MonitorService }
 {
@@ -301,6 +321,55 @@ priv fn app_restore_result(result: radyard.restore.api.v1.RestoreResult) -> rady
     }
 }
 
+priv fn app_backup_metadata(
+    metadata: radyard.restore.api.v1.BackupMetadata,
+) -> radyard.app.api.v1.BackupMetadata {
+    let manifest = metadata.manifest
+    radyard.app.api.v1.BackupMetadata {
+        format: metadata.format.clone()
+        format_version: metadata.format_version
+        created_at_ns: metadata.created_at_ns
+        source_snapshot_id: metadata.source_snapshot_id
+        app_version: manifest.app_version.clone()
+        engine_commit: manifest.engine_commit.clone()
+        database_path: manifest.database_path.clone()
+        database_bytes: manifest.database_bytes
+        entry_count: metadata.entry_count
+        payload_bytes: metadata.payload_bytes
+    }
+}
+
+priv fn app_backup_export(
+    export: radyard.restore.api.v1.BackupExport,
+) -> radyard.app.api.v1.BackupExport {
+    radyard.app.api.v1.BackupExport {
+        snapshot_id: export.snapshot_id
+        bytes: export.bytes.clone()
+        checksum: export.checksum.clone()
+        metadata: app_backup_metadata(export.metadata)
+    }
+}
+
+priv fn domain_backup_import_request(
+    request: radyard.app.api.v1.BackupImportRequest,
+) -> radyard.restore.api.v1.BackupImportRequest {
+    radyard.restore.api.v1.BackupImportRequest {
+        bytes: request.bytes.clone()
+        expected_checksum: request.expected_checksum.clone()
+        database_path: request.database_path.clone()
+    }
+}
+
+priv fn app_backup_import_result(
+    result: radyard.restore.api.v1.BackupImportResult,
+) -> radyard.app.api.v1.BackupImportResult {
+    radyard.app.api.v1.BackupImportResult {
+        snapshot: app_restore_point(result.snapshot)
+        metadata: app_backup_metadata(result.metadata)
+        checksum: result.checksum.clone()
+    }
+}
+
 priv fn restore_view_status() -> radyard.app.api.v1.OperationStatus
     needs { radyard.restore.api.v1.RestoreService }
 {
@@ -311,6 +380,26 @@ priv fn restore_view_status() -> radyard.app.api.v1.OperationStatus
         .Simulated
     } else if status is .Unimplemented || durable is .Unimplemented || persistence is .Unsupported {
         .Unimplemented
+    } else {
+        .Ready
+    }
+}
+
+/// Backup readiness combines the restore operation, durable adapter, and
+/// persistence contracts. Simulated state wins over unsupported live adapters;
+/// a live runtime without durable/host support is explicitly Unsupported.
+priv fn backup_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.restore.api.v1.RestoreService }
+{
+    let status = map_restore_operation_status(radyard.restore.api.v1.RestoreService.status())
+    let durable = map_restore_operation_status(radyard.restore.api.v1.RestoreService.durable_status())
+    let persistence = map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
+    if status is .Simulated || durable is .Simulated {
+        .Simulated
+    } else if status is .Unimplemented {
+        .Unimplemented
+    } else if persistence is .Unsupported || durable is .Unimplemented {
+        .Unsupported
     } else {
         .Ready
     }
@@ -664,6 +753,47 @@ pub layer UnsupportedModelAdapters: radyard.models.api.v1.ModelTransport,
     }
 }
 
+priv struct PlaygroundActiveRequest {
+    request_id: str
+    user_id: u64
+    model: str
+}
+
+priv fn playground_active_index(
+    records: Vec<PlaygroundActiveRequest>,
+    request_id: str,
+) -> Option<u64> {
+    for i in 0u64..records.len() {
+        if records[i].request_id == request_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn playground_remove_active(mut records: Vec<PlaygroundActiveRequest>, request_id: str) {
+    let .Some(index) = playground_active_index(records.clone(), request_id) else { return }
+    let _removed = records.remove(index) ?? return
+}
+
+priv fn playground_user_id(session_token: str) -> u64
+    needs { radyard.auth.api.v1.SessionService }
+    fails { radyard.app.api.v1.PlaygroundError }
+{
+    let session = radyard.auth.api.v1.SessionService.resolve(session_token) catch {
+        err => fail map_playground_auth_error(err),
+    }
+    session.user_id
+}
+
+priv fn playground_permitted(session_token: str, model: Option<str>) -> bool
+    needs { radyard.auth.api.v1.PermissionService }
+{
+    radyard.auth.api.v1.PermissionService.authorize(
+        session_token,
+        radyard.auth.api.v1.Permission.UseModels,
+        model,
+    ).allowed
+}
+
 /// Adapts the public domain services to the web-facing application façade.
 /// Phase 6 gateway, plugin, and update services are composed explicitly; unsupported
 /// host adapters and simulated statuses are never silently reported as live readiness.
@@ -674,6 +804,7 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.engine.api.v1.EngineService,
     radyard.monitor.api.v1.MonitorService,
     radyard.restore.api.v1.RestoreService,
+    radyard.restore.api.v1.BackupService,
     radyard.models.api.v1.ModelService,
     radyard.models.api.v1.ModelDownloadService,
     radyard.models.api.v1.ModelTokenService,
@@ -687,6 +818,9 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.benchmark.api.v1.BenchmarkService,
     radyard.harness.api.v1.HarnessService,
 } {
+    let playground_active: std.sync.Shared<std.sync.Mutex<Vec<PlaygroundActiveRequest>>> =
+        std.sync.Shared.new_mutex<Vec<PlaygroundActiveRequest>>([])
+
     fn dashboard() -> radyard.app.api.v1.OperationStatus { combined_dashboard_status() }
     fn models() -> radyard.app.api.v1.OperationStatus {
         map_model_operation_status(radyard.models.api.v1.ModelService.status())
@@ -1103,6 +1237,34 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
         app_restore_result(result)
     }
+    fn backup() -> radyard.app.api.v1.OperationStatus { backup_view_status() }
+    fn backup_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
+    }
+    fn export_backup(
+        snapshot_id: u64,
+    ) -> radyard.app.api.v1.BackupExport fails { radyard.app.api.v1.BackupError } {
+        let result = radyard.restore.api.v1.BackupService.export_backup(snapshot_id) catch {
+            err => fail map_backup_error(err),
+        }
+        app_backup_export(result)
+    }
+    fn inspect_backup(
+        bytes: [u8],
+    ) -> radyard.app.api.v1.BackupMetadata fails { radyard.app.api.v1.BackupError } {
+        let result = radyard.restore.api.v1.BackupService.inspect_backup(bytes) catch {
+            err => fail map_backup_error(err),
+        }
+        app_backup_metadata(result)
+    }
+    fn import_backup(
+        request: radyard.app.api.v1.BackupImportRequest,
+    ) -> radyard.app.api.v1.BackupImportResult fails { radyard.app.api.v1.BackupError } {
+        let result = radyard.restore.api.v1.BackupService.import_backup(domain_backup_import_request(request)) catch {
+            err => fail map_backup_error(err),
+        }
+        app_backup_import_result(result)
+    }
 
     fn benchmark_persistence() -> radyard.app.api.v1.PersistenceStatus {
         map_benchmark_persistence(radyard.benchmark.api.v1.BenchmarkService.persistence())
@@ -1370,6 +1532,191 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             err => fail map_gateway_error(err),
         }
         app_gateway_quota(quota)
+    }
+
+    fn playground() -> radyard.app.api.v1.OperationStatus {
+        map_gateway_operation_status(radyard.gateway.api.v1.GatewayService.status())
+    }
+    fn playground_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        gateway_persistence_for_view()
+    }
+    fn playground_chat(
+        request: radyard.app.api.v1.PlaygroundChatRequest,
+    ) -> radyard.app.api.v1.PlaygroundChatResponse fails { radyard.app.api.v1.PlaygroundError } {
+        if request.request_id.is_empty() || request.api_key.is_empty()
+            || request.model.is_empty() || request.prompt.is_empty() {
+            fail radyard.app.api.v1.PlaygroundError.InvalidInput
+        }
+        let user_id = playground_user_id(request.session_token.clone())?
+        if !playground_permitted(request.session_token.clone(), .Some(request.model.clone())) {
+            fail radyard.app.api.v1.PlaygroundError.PermissionDenied
+        }
+        let duplicate = std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, bool>(
+            playground_active,
+            |mut records: Vec<PlaygroundActiveRequest>| -> bool {
+                playground_active_index(records, request.request_id.clone()).is_some()
+            },
+        )
+        if duplicate { fail radyard.app.api.v1.PlaygroundError.Conflict }
+        let key = radyard.gateway.api.v1.ApiKeyService.resolve(request.api_key.clone()) catch {
+            err => fail map_playground_gateway_error(err),
+        }
+        if key.user_id != user_id { fail radyard.app.api.v1.PlaygroundError.Forbidden }
+        let protocol: radyard.app.api.v1.GatewayProxyProtocol = if request.streaming { .Sse } else { .Http }
+        let proxy_request = radyard.app.api.v1.GatewayProxyRequest {
+            request_id: request.request_id.clone()
+            api_key: request.api_key.clone()
+            route: .OpenAi
+            protocol
+            method: .Post
+            path: "/v1/chat/completions".clone()
+            query: "".clone()
+            body: playground_payload(request.model.clone(), request.prompt.clone(), request.streaming)
+            headers: [radyard.app.api.v1.GatewayHttpHeader {
+                name: "Content-Type".clone()
+                value: "application/json".clone()
+            }]
+            model: .Some(request.model.clone())
+            streaming: request.streaming
+        }
+        let response = radyard.gateway.api.v1.GatewayService.proxy(domain_gateway_proxy_request(proxy_request)) catch {
+            err => fail map_playground_gateway_error(err),
+        }
+        if !response.done {
+            std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, ()>(
+                playground_active,
+                |mut records: Vec<PlaygroundActiveRequest>| -> () {
+                    records.push(PlaygroundActiveRequest {
+                        request_id: request.request_id.clone()
+                        user_id
+                        model: request.model.clone()
+                    })
+                },
+            )
+        }
+        app_playground_response(request, response)
+    }
+    fn playground_next(
+        session_token: str,
+        request_id: str,
+    ) -> Option<radyard.app.api.v1.PlaygroundChunk> fails { radyard.app.api.v1.PlaygroundError } {
+        let user_id = playground_user_id(session_token.clone())?
+        let active = std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, Option<PlaygroundActiveRequest>>(
+            playground_active,
+            |mut records: Vec<PlaygroundActiveRequest>| -> Option<PlaygroundActiveRequest> {
+                let .Some(index) = playground_active_index(records.clone(), request_id.clone()) else { return .None }
+                .Some(records[index].clone())
+            },
+        )
+        let .Some(record) = active else { fail radyard.app.api.v1.PlaygroundError.NotFound }
+        if record.user_id != user_id { fail radyard.app.api.v1.PlaygroundError.Forbidden }
+        if !playground_permitted(session_token, .Some(record.model.clone())) {
+            fail radyard.app.api.v1.PlaygroundError.PermissionDenied
+        }
+        let chunk = radyard.gateway.api.v1.GatewayService.next(request_id.clone()) catch {
+            err => fail map_playground_gateway_error(err),
+        }
+        match chunk {
+            .Some(value) => {
+                if value.done {
+                    std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, ()>(
+                        playground_active,
+                        |mut records: Vec<PlaygroundActiveRequest>| -> () {
+                            playground_remove_active(mut records, request_id.clone())
+                        },
+                    )
+                }
+                .Some(app_playground_chunk(value))
+            },
+            .None => {
+                std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, ()>(
+                    playground_active,
+                    |mut records: Vec<PlaygroundActiveRequest>| -> () {
+                        playground_remove_active(mut records, request_id.clone())
+                    },
+                )
+                .None
+            },
+        }
+    }
+    fn playground_finish(
+        session_token: str,
+        request_id: str,
+    ) fails { radyard.app.api.v1.PlaygroundError } {
+        let user_id = playground_user_id(session_token.clone())?
+        let active = std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, Option<PlaygroundActiveRequest>>(
+            playground_active,
+            |mut records: Vec<PlaygroundActiveRequest>| -> Option<PlaygroundActiveRequest> {
+                let .Some(index) = playground_active_index(records.clone(), request_id.clone()) else { return .None }
+                .Some(records[index].clone())
+            },
+        )
+        let .Some(record) = active else { fail radyard.app.api.v1.PlaygroundError.NotFound }
+        if record.user_id != user_id { fail radyard.app.api.v1.PlaygroundError.Forbidden }
+        if !playground_permitted(session_token, .Some(record.model.clone())) {
+            fail radyard.app.api.v1.PlaygroundError.PermissionDenied
+        }
+        radyard.gateway.api.v1.GatewayService.finish(request_id.clone()) catch {
+            err => fail map_playground_gateway_error(err),
+        }
+        std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, ()>(
+            playground_active,
+            |mut records: Vec<PlaygroundActiveRequest>| -> () {
+                playground_remove_active(mut records, request_id.clone())
+            },
+        )
+    }
+    fn playground_cancel(
+        session_token: str,
+        request_id: str,
+    ) -> radyard.app.api.v1.PlaygroundCancellation fails { radyard.app.api.v1.PlaygroundError } {
+        let user_id = playground_user_id(session_token.clone())?
+        let active = std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, Option<PlaygroundActiveRequest>>(
+            playground_active,
+            |mut records: Vec<PlaygroundActiveRequest>| -> Option<PlaygroundActiveRequest> {
+                let .Some(index) = playground_active_index(records.clone(), request_id.clone()) else { return .None }
+                .Some(records[index].clone())
+            },
+        )
+        let .Some(record) = active else { fail radyard.app.api.v1.PlaygroundError.NotFound }
+        if record.user_id != user_id { fail radyard.app.api.v1.PlaygroundError.Forbidden }
+        if !playground_permitted(session_token, .Some(record.model.clone())) {
+            fail radyard.app.api.v1.PlaygroundError.PermissionDenied
+        }
+        radyard.gateway.api.v1.GatewayService.cancel(request_id.clone()) catch {
+            err => fail map_playground_gateway_error(err),
+        }
+        std.sync.Shared.with_mutex<Vec<PlaygroundActiveRequest>, ()>(
+            playground_active,
+            |mut records: Vec<PlaygroundActiveRequest>| -> () {
+                playground_remove_active(mut records, request_id.clone())
+            },
+        )
+        radyard.app.api.v1.PlaygroundCancellation { request_id: request_id.clone(), cancelled: true }
+    }
+    fn playground_view(_session_token: str) -> radyard.app.api.v1.ViewModel {
+        let status = map_gateway_operation_status(radyard.gateway.api.v1.GatewayService.status())
+        let persistence = gateway_persistence_for_view()
+        let description: str = if status is .Simulated {
+            "Simulated single-turn playground; gateway persistence=${std.text.show(persistence)}; no durable history or browser SSE.".clone()
+        } else if status is .Unimplemented {
+            "The gateway playground is explicitly unimplemented; no upstream response is claimed.".clone()
+        } else {
+            "Composed gateway playground; persistence=${std.text.show(persistence)}; live transport and streaming adapters remain explicit.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = [
+            view_row("Playground status", std.text.show(status)),
+            view_row("Gateway persistence", std.text.show(persistence)),
+            view_row("Authorization", "Server checks UseModels for the selected model and API-key ownership"),
+            view_row("Streaming", "Pull-based chunks and cancellation; browser SSE unsupported"),
+            view_row("History", "Single-turn requests only; playground history is not persisted"),
+        ]
+        radyard.app.api.v1.ViewModel {
+            status
+            title: "Chat playground"
+            description
+            rows,
+        }
     }
 
     fn plugin_principal(session_token: str) -> radyard.app.api.v1.PluginPrincipal fails { radyard.app.api.v1.AuthError } {
@@ -1952,6 +2299,39 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             status,
             title: "Restore points",
             description,
+            rows,
+        }
+    }
+    fn backups_view() -> radyard.app.api.v1.ViewModel {
+        let status = backup_view_status()
+        let persistence = map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
+        let durable = map_restore_operation_status(radyard.restore.api.v1.RestoreService.durable_status())
+        let description: str = if status is .Simulated {
+            "Simulated portable backups; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. Fake archives are not live database backups.".clone()
+        } else if status is .Unimplemented {
+            "Portable backup operations are explicitly unimplemented; no archive is claimed.".clone()
+        } else if status is .Unsupported {
+            "Portable archive validation is composed, but live snapshot, database, or filesystem adapters are unsupported; mutations fail with typed errors.".clone()
+        } else {
+            "Composed portable backups; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. Import registers a snapshot and restore remains a separate operation.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = [
+            view_row("Backup operation", std.text.show(status)),
+            view_row("Backup persistence", std.text.show(persistence)),
+            view_row("Durable restore", std.text.show(durable)),
+            view_row("Portable archive", "radyard-backup version 1; BLAKE3 checksums; 128 MiB cap"),
+            view_row("Host adapters", if status is .Unsupported {
+                "Unsupported live snapshot/database/filesystem adapters; typed failures are expected"
+            } else if status is .Simulated {
+                "Simulated deterministic adapters; no live host backup is claimed"
+            } else {
+                "Composed restore and backup service boundaries; adapter failures remain typed"
+            }.clone()),
+        ]
+        radyard.app.api.v1.ViewModel {
+            status
+            title: "Backup export / import"
+            description
             rows,
         }
     }

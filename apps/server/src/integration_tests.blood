@@ -26,6 +26,17 @@ priv layer IntegrationHarnessStatus: radyard.harness.api.v1.HarnessService
     ..
 }
 
+/// A live-shaped restore service with explicitly unavailable persistence and
+/// durable adapters exercises the backup view's Unsupported branch.
+priv layer IntegrationUnsupportedRestoreStatus: radyard.restore.api.v1.RestoreService
+    needs { radyard.restore.api.v1.RestoreService }
+{
+    fn status() -> radyard.restore.api.v1.OperationStatus { .Ready }
+    fn durable_status() -> radyard.restore.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.restore.api.v1.PersistenceStatus { .Unsupported }
+    ..
+}
+
 // The gateway fake remains the single gateway provider. The harness fake bundle
 // also contains FakeGateway, so compose only its host adapters here.
 priv bundle IntegrationPhase7 = {
@@ -193,6 +204,23 @@ priv fn phase7_admin_principal() -> radyard.app.api.v1.HarnessPrincipal {
     }
 }
 
+priv fn phase8_chat_request(
+    session_token: str,
+    api_key: str,
+    request_id: str,
+    model: str,
+    streaming: bool,
+) -> radyard.app.api.v1.PlaygroundChatRequest {
+    radyard.app.api.v1.PlaygroundChatRequest {
+        session_token: session_token.clone()
+        api_key: api_key.clone()
+        request_id: request_id.clone()
+        model: model.clone()
+        prompt: "hello".clone()
+        streaming
+    }
+}
+
 test "fake bundles compose an honestly simulated engine and monitor dashboard" {
     provide {
         radyard.auth.runtime.Runtime,
@@ -277,6 +305,38 @@ test "fake restore composition exposes honest points and mutations" {
         let rolled_back = radyard.app.api.v1.AppApi.rollback()?
         assert rolled_back.status is .Completed && rolled_back.snapshot_id == first.id
         assert radyard.app.api.v1.AppApi.list_restore_points().len() == 2u64
+
+        let exported = radyard.app.api.v1.AppApi.export_backup(first.id)?
+        assert exported.snapshot_id == first.id && !exported.bytes.is_empty() && !exported.checksum.is_empty()
+        assert exported.metadata.format == "radyard-backup" && exported.metadata.format_version == 1u64
+        let inspected = radyard.app.api.v1.AppApi.inspect_backup(exported.bytes.view_of())?
+        assert inspected.source_snapshot_id == first.id && inspected.entry_count == 2u64
+        let imported = radyard.app.api.v1.AppApi.import_backup(radyard.app.api.v1.BackupImportRequest {
+            bytes: exported.bytes.clone()
+            expected_checksum: .Some(exported.checksum.clone())
+            database_path: "/probe/imported.db".clone()
+        })?
+        assert imported.snapshot.id == 3u64 && imported.snapshot.database_path == "/probe/imported.db"
+        assert imported.checksum == exported.checksum && imported.metadata.source_snapshot_id == first.id
+        let imported_restore = radyard.app.api.v1.AppApi.restore_snapshot(imported.snapshot.id)?
+        assert imported_restore.status is .Completed && imported_restore.persistence is .Volatile
+        let bad_checksum = try {
+            let _ = radyard.app.api.v1.AppApi.import_backup(radyard.app.api.v1.BackupImportRequest {
+                bytes: exported.bytes.clone()
+                expected_checksum: .Some("wrong".clone())
+                database_path: "/probe/imported.db".clone()
+            })?
+            false
+        } catch {
+            radyard.app.api.v1.BackupError.BackupVerification => true,
+            err => fail err,
+        }
+        assert bad_checksum
+        let backup_view = radyard.app.api.v1.AppApi.backups_view()
+        assert backup_view.status is .Simulated && backup_view.description.contains("Simulated")
+        assert row_present(backup_view.rows.clone(), "Backup persistence")
+        assert row_value(backup_view.rows.clone(), "Backup persistence").contains("Volatile")
+        assert row_value(backup_view.rows.clone(), "Portable archive").contains("128 MiB")
     }
 }
 
@@ -511,5 +571,187 @@ test "fake Phase 7 composition exposes honest benchmark and harness state" {
         assert harness_view.status is .Simulated
         assert row_present(harness_view.rows.clone(), "Harness persistence")
         assert row_present(harness_view.rows.clone(), "Harness installation 1")
+    }
+}
+
+test "fake Phase 8 playground enforces model and key permissions" {
+    provide {
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
+        CompositionRoot,
+    } {
+        let setup = radyard.app.api.v1.AppApi.begin_setup()?
+        let admin = radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
+            setup_token: setup.setup_token
+            username: "admin".clone()
+            password: "password".clone()
+        })?
+        let viewer = radyard.auth.api.v1.AuthService.create_user(
+            admin.session_token.clone(),
+            radyard.auth.api.v1.CreateUserRequest {
+                username: "viewer".clone()
+                password: "password".clone()
+                role: .Viewer
+            },
+        )?
+        radyard.auth.api.v1.AuthService.grant_permission(
+            admin.session_token.clone(),
+            viewer.id,
+            .UseModels,
+            .Some("model-a".clone()),
+        )?
+        let viewer_login = radyard.app.api.v1.AppApi.login("viewer".clone(), "password".clone())?
+        let viewer_key = radyard.app.api.v1.AppApi.connect_gateway_app(radyard.app.api.v1.GatewayConnectAppRequest {
+            app_name: "playground-viewer".clone()
+            user_id: viewer.id
+            base_url: "http://127.0.0.1:8080/v1".clone()
+            policy: radyard.app.api.v1.default_gateway_api_key_policy()
+        })?
+        radyard.gateway.fake.FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16
+            content_type: "application/json".clone()
+            body: "{\"ok\":true}".clone()
+            chunks: []
+            done: true
+        })
+        let allowed = radyard.app.api.v1.AppApi.playground_chat(phase8_chat_request(
+            viewer_login.session_token.clone(),
+            viewer_key.issued.raw_key.clone(),
+            "allowed".clone(),
+            "model-a".clone(),
+            false,
+        ))?
+        assert allowed.status == 200u16 && allowed.body.contains("ok")
+        let upstream = radyard.gateway.fake.FakeGatewayControl.requests()
+        assert upstream.len() == 1u64 && upstream[0].path == "/v1/chat/completions"
+        let payload = playground_payload("model-a".clone(), "hello \"world\"".clone(), true)
+        assert payload.contains("\"model\":\"model-a\"")
+        assert payload.contains("\"role\":\"user\"")
+        assert payload.contains("hello \\\"world\\\"")
+        assert payload.contains("\"stream\":true")
+
+        let denied_model = try {
+            let _ = radyard.app.api.v1.AppApi.playground_chat(phase8_chat_request(
+                viewer_login.session_token.clone(),
+                viewer_key.issued.raw_key.clone(),
+                "denied-model".clone(),
+                "model-b".clone(),
+                false,
+            ))?
+            false
+        } catch {
+            radyard.app.api.v1.PlaygroundError.PermissionDenied => true,
+            err => fail err,
+        }
+        assert denied_model
+
+        let admin_key = radyard.app.api.v1.AppApi.connect_gateway_app(radyard.app.api.v1.GatewayConnectAppRequest {
+            app_name: "playground-admin".clone()
+            user_id: admin.user.id
+            base_url: "http://127.0.0.1:8080/v1".clone()
+            policy: radyard.app.api.v1.default_gateway_api_key_policy()
+        })?
+        let denied_key = try {
+            let _ = radyard.app.api.v1.AppApi.playground_chat(phase8_chat_request(
+                viewer_login.session_token.clone(),
+                admin_key.issued.raw_key.clone(),
+                "denied-key".clone(),
+                "model-a".clone(),
+                false,
+            ))?
+            false
+        } catch {
+            radyard.app.api.v1.PlaygroundError.Forbidden => true,
+            err => fail err,
+        }
+        assert denied_key
+
+        radyard.gateway.fake.FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16
+            content_type: "text/event-stream".clone()
+            body: "".clone()
+            chunks: []
+            done: false
+        })
+        radyard.gateway.fake.FakeGatewayControl.set_next([
+            radyard.gateway.api.v1.ProxyChunk { data: "data: done\\n\\n".clone(), done: true }
+        ])
+        let streaming = radyard.app.api.v1.AppApi.playground_chat(phase8_chat_request(
+            viewer_login.session_token.clone(),
+            viewer_key.issued.raw_key.clone(),
+            "stream".clone(),
+            "model-a".clone(),
+            true,
+        ))?
+        assert !streaming.done
+        let chunk = radyard.app.api.v1.AppApi.playground_next(viewer_login.session_token.clone(), "stream".clone())?
+        assert chunk is .Some(_)
+
+        let _cancel_start = radyard.app.api.v1.AppApi.playground_chat(phase8_chat_request(
+            admin.session_token.clone(),
+            admin_key.issued.raw_key.clone(),
+            "cancel".clone(),
+            "model-a".clone(),
+            true,
+        ))?
+        let wrong_user_cancel = try {
+            let _ = radyard.app.api.v1.AppApi.playground_cancel(viewer_login.session_token.clone(), "cancel".clone())?
+            false
+        } catch {
+            radyard.app.api.v1.PlaygroundError.Forbidden => true,
+            err => fail err,
+        }
+        assert wrong_user_cancel
+        let cancelled = radyard.app.api.v1.AppApi.playground_cancel(admin.session_token.clone(), "cancel".clone())?
+        assert cancelled.cancelled
+        assert radyard.gateway.fake.FakeGatewayControl.cancellations().contains("cancel")
+        let view = radyard.app.api.v1.AppApi.playground_view(admin.session_token)
+        assert view.status is .Simulated && row_present(view.rows.clone(), "Gateway persistence")
+    }
+}
+
+test "fake composition labels unsupported backup adapters explicitly" {
+    provide {
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        IntegrationUnsupportedRestoreStatus,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
+        CompositionRoot,
+    } {
+        let view = radyard.app.api.v1.AppApi.backups_view()
+        assert view.status is .Unsupported
+        assert view.description.contains("unsupported")
+        assert radyard.app.api.v1.AppApi.backup() is .Unsupported
+        assert radyard.app.api.v1.AppApi.backup_persistence() is .Unsupported
+        assert row_value(view.rows.clone(), "Backup persistence").contains("Unsupported")
     }
 }

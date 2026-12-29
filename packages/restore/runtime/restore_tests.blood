@@ -1,5 +1,23 @@
 namespace radyard.restore.runtime
 
+priv fn backup_request() -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: "0.1.0",
+        engine_commit: "runtime-commit",
+        engine_build_dir: "/build/runtime",
+        rocm_version: "test-rocm",
+        compiler_version: "test-compiler",
+        kernel_version: "test-kernel",
+        generated_config: "generated",
+        handwritten_config: "handwritten",
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/tmp/runtime-source.db",
+    }
+}
+
 test "restore runtime exposes volatile ready state" {
     provide {
         std.sys.Clock.Fixed,
@@ -12,5 +30,28 @@ test "restore runtime exposes volatile ready state" {
         assert radyard.restore.api.v1.RestoreService.status() is .Ready
         assert radyard.restore.api.v1.RestoreService.persistence() is .Volatile
         assert radyard.restore.api.v1.RestoreService.durable_status() is .Unimplemented
+    }
+}
+
+test "restore runtime exports imports and restores a portable backup" {
+    provide {
+        std.sys.Clock.Fixed,
+        Runtime,
+        radyard.restore.fake.FakeParticipantRegistry,
+        radyard.restore.fake.FakeHealthGateRegistry,
+        radyard.restore.fake.FakeBackup,
+        radyard.restore.fake.FakeArtifacts,
+    } {
+        let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(backup_request())?
+        let exported = radyard.restore.api.v1.BackupService.export_backup(snapshot.id)?
+        let imported = radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+            bytes: exported.bytes.clone(),
+            expected_checksum: .Some(exported.checksum.clone()),
+            database_path: "/tmp/runtime-import.db",
+        })?
+        assert imported.snapshot.status is .Ready
+        let restored = radyard.restore.api.v1.RestoreService.restore(imported.snapshot.id)?
+        assert restored.status is .Completed
+        assert radyard.restore.api.v1.RestoreService.persistence() is .Volatile
     }
 }

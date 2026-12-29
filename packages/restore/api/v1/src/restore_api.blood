@@ -54,21 +54,21 @@ pub enum RestoreKind { Restore, Rollback }
 pub enum RestoreStatus { Pending, Running, Completed, RolledBack, Failed, Interrupted }
 
 /// A referenced file is never copied into a snapshot unless a participant explicitly captures it.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct FileReference {
     pub path: str,
     pub revision: str,
     pub checksum: str,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct PluginReference {
     pub name: str,
     pub version: str,
     pub files: Vec<FileReference>,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct HarnessReference {
     pub name: str,
     pub version: str,
@@ -97,7 +97,7 @@ pub struct SnapshotRequest {
 }
 
 /// Version 1 snapshot manifest. Model weights are revisions, not copied weight files.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct SnapshotManifest {
     pub schema_version: u64,
     pub app_version: str,
@@ -117,10 +117,62 @@ pub struct SnapshotManifest {
     pub database_bytes: u64,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct SnapshotFragment {
     pub participant: str,
     pub payload: str,
+}
+
+/// Version 1 portable backup envelope. Entry paths are relative and entries carry BLAKE3
+/// hexadecimal checksums; the complete encoded archive has a separate checksum.
+pub const BACKUP_FORMAT_VERSION: u64 = 1u64
+pub const BACKUP_ARCHIVE_CAP_BYTES: u64 = 134_217_728u64
+
+@derive(Eq, Show, std.Json)
+pub struct BackupEntry {
+    pub path: str,
+    pub checksum: str,
+    pub data: Vec<u8>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BackupMetadata {
+    pub format: str,
+    pub format_version: u64,
+    pub created_at_ns: i64,
+    pub source_snapshot_id: u64,
+    pub manifest: SnapshotManifest,
+    pub entry_count: u64,
+    pub payload_bytes: u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct BackupArchive {
+    pub metadata: BackupMetadata,
+    pub entries: Vec<BackupEntry>,
+}
+
+@derive(Eq, Show)
+pub struct BackupExport {
+    pub snapshot_id: u64,
+    pub bytes: Vec<u8>,
+    pub checksum: str,
+    pub metadata: BackupMetadata,
+}
+
+@derive(Eq, Show)
+pub struct BackupImportRequest {
+    pub bytes: Vec<u8>,
+    pub expected_checksum: Option<str>,
+    /// Destination host path for the imported online database image.
+    pub database_path: str,
+}
+
+@derive(Eq, Show)
+pub struct BackupImportResult {
+    pub snapshot: Snapshot,
+    pub metadata: BackupMetadata,
+    pub checksum: str,
 }
 
 @derive(Eq, Show)
@@ -233,4 +285,12 @@ pub service RestoreService {
     fn list_operations() -> Vec<RestoreOperation>
     fn apply_retention(policy: RetentionPolicy) -> RetentionResult fails { RestoreError }
     fn health_gate(snapshot_id: u64) -> HealthReport fails { RestoreError }
+}
+
+/// Version 1 portable backup contract. Import registers a snapshot; the existing
+/// `RestoreService.restore(snapshot_id)` performs the validated restore/rollback workflow.
+pub service BackupService {
+    fn export_backup(snapshot_id: u64) -> BackupExport fails { RestoreError }
+    fn inspect_backup(bytes: [u8]) -> BackupMetadata fails { RestoreError }
+    fn import_backup(request: BackupImportRequest) -> BackupImportResult fails { RestoreError }
 }

@@ -123,3 +123,109 @@ test "cap and active-transaction backup errors remain distinct" {
         assert error == .Some(.BackupTransaction)
     }
 }
+
+test "portable backup export import and restore round trip" {
+    provide { std.sys.Clock.Fixed, radyard.restore.fake.Fake } {
+        let original = radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))?
+        let exported = radyard.restore.api.v1.BackupService.export_backup(original.id)?
+        assert exported.metadata.format_version == radyard.restore.api.v1.BACKUP_FORMAT_VERSION
+        assert exported.checksum.len() == 64u64
+        let inspected = radyard.restore.api.v1.BackupService.inspect_backup(exported.bytes.view_of())?
+        assert inspected.manifest.engine_commit == "one"
+        let imported = radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+            bytes: exported.bytes.clone(),
+            expected_checksum: .Some(exported.checksum.clone()),
+            database_path: "/tmp/imported.db",
+        })?
+        assert imported.snapshot.status is .Ready
+        assert imported.snapshot.manifest.database_path == "/tmp/imported.db"
+        let restored = radyard.restore.api.v1.RestoreService.restore(imported.snapshot.id)?
+        assert restored.status is .Completed
+    }
+}
+
+test "backup import rejects checksum metadata and path tampering without publishing" {
+    provide { std.sys.Clock.Fixed, radyard.restore.fake.Fake } {
+        let original = radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))?
+        let exported = radyard.restore.api.v1.BackupService.export_backup(original.id)?
+        let checksum_error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+                bytes: exported.bytes.clone(),
+                expected_checksum: .Some("wrong".clone()),
+                database_path: "/tmp/imported.db",
+            })).err()
+        assert checksum_error == .Some(.BackupVerification)
+        let archive = radyard.restore.internal.verify_backup_archive(exported.bytes.view_of(), .None)?
+        archive.entries[0].path = "../database.sqlite".clone()
+        let unsafe_bytes = std.bytes.of_str(std.json.encode(archive))
+        let path_error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+                bytes: unsafe_bytes,
+                expected_checksum: .None,
+                database_path: "/tmp/imported.db",
+            })).err()
+        assert path_error == .Some(.InvalidInput)
+        assert radyard.restore.api.v1.RestoreService.list_snapshots().len() == 1u64
+    }
+}
+
+test "backup validation rejects version and entry checksum changes" {
+    provide { std.sys.Clock.Fixed, radyard.restore.fake.Fake } {
+        let original = radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))?
+        let exported = radyard.restore.api.v1.BackupService.export_backup(original.id)?
+        let version_archive = radyard.restore.internal.verify_backup_archive(exported.bytes.view_of(), .None)?
+        version_archive.metadata.format_version = 99u64
+        let version_bytes = std.bytes.of_str(std.json.encode(version_archive))
+        let version_error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+                bytes: version_bytes,
+                expected_checksum: .None,
+                database_path: "/tmp/imported.db",
+            })).err()
+        assert version_error == .Some(.InvalidInput)
+        let entry_archive = radyard.restore.internal.verify_backup_archive(exported.bytes.view_of(), .None)?
+        entry_archive.entries[0].data[0] = 0u8
+        let entry_bytes = std.bytes.of_str(std.json.encode(entry_archive))
+        let entry_error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+                bytes: entry_bytes,
+                expected_checksum: .None,
+                database_path: "/tmp/imported.db",
+            })).err()
+        assert entry_error == .Some(.BackupVerification)
+    }
+}
+
+test "unsupported database adapter reports a typed error" {
+    provide { std.sys.Clock.Fixed, UnsupportedBackup } {
+        let error: Option<radyard.restore.api.v1.BackupError> =
+            (try radyard.restore.api.v1.DatabaseBackup.export_image()).err()
+        assert error == .Some(.Unsupported)
+    }
+}
+
+test "unsupported import adapter fails without publishing a ready snapshot" {
+    let exported: radyard.restore.api.v1.BackupExport = provide { std.sys.Clock.Fixed, radyard.restore.fake.Fake } {
+        let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(request("one", "/build/one", "/plugin/one"))?
+        radyard.restore.api.v1.BackupService.export_backup(snapshot.id)?
+    }
+    provide {
+        std.sys.Clock.Fixed,
+        FakeService,
+        FakeParticipantRegistry,
+        FakeHealthGateRegistry,
+        UnsupportedBackup,
+        FakeArtifacts,
+    } {
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+                bytes: exported.bytes.clone(),
+                expected_checksum: .Some(exported.checksum.clone()),
+                database_path: "/tmp/imported.db",
+            })).err()
+        assert error == .Some(.BackupUnsupported)
+        let snapshots = radyard.restore.api.v1.RestoreService.list_snapshots()
+        assert snapshots.len() == 1u64
+        assert snapshots[0].status is .Failed
+    }
+}

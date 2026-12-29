@@ -1,6 +1,6 @@
 # Radyard architecture
 
-Status: **Phase 1 architecture proposal**. This document defines boundaries and contracts; it does not claim that application code, runtime integration, browser tests, hardware tests, or production release gates have passed.
+Status: **Phase 8 integrated architecture**. This document defines boundaries and contracts; application code and deterministic integration tests exist, but browser tests, hardware tests, live host adapters, and production release gates remain open.
 
 Sources: the saved build brief and the approved Phase 0 findings in [FINDINGS.md](FINDINGS.md). Blood package and effect syntax was checked against Blood 0.0.26's package/effects guides in the local research checkout.
 
@@ -78,7 +78,7 @@ The table is the ownership contract. “Dependencies” means permitted producti
 | `presets` | Typed per-model settings, raw YAML, generation, validation, diff, history, clone/import/export. API: `PresetService`, `PresetSchema`, `PresetValidation`. | `presets_schema_migrations`, `preset_definitions`, `preset_versions`, `preset_history`, `preset_yaml`. | `core`, `models`, `engine`, `plugins`, `restore`. |
 | `plugins` | Out-of-tree native plugin sources, installation, activation, compatibility, and plugin update operations. API: `PluginService`, `PluginSource`, `PluginVersion`, `PluginCompatibility`. | `plugins_schema_migrations`, `plugin_sources`, `plugin_versions`, `plugin_installations`, `plugin_compatibility`. | `core`, `engine`, `restore`. |
 | `updates` | App, engine, and plugin update channels, candidates, approval, and update runs. API: `UpdateService`, `UpdateChannel`, `UpdateCandidate`, `UpdateRun`. | `updates_schema_migrations`, `update_sources`, `update_candidates`, `update_runs`. | `core`, `engine`, `plugins`, `restore`. |
-| `restore` | Snapshots, consistent database backups, rollback, retention, and health-gate participants. API: `RestoreService`, `SnapshotParticipant`, `Snapshot`, `RestorePoint`. | `restore_schema_migrations`, `restore_points`, `restore_operations`, `restore_artifacts`. | `core` only in its runtime. |
+| `restore` | Snapshots, consistent database backups, portable backup export/import, rollback, retention, and health-gate participants. API: `RestoreService`, `BackupService`, `SnapshotParticipant`, `Snapshot`, `RestorePoint`. | `restore_schema_migrations`, `restore_points`, `restore_operations`, `restore_artifacts`. | `core` only in its runtime. |
 | `benchmark` | BetterBench subprocess runs, results history, reports, and comparisons. API: `BenchmarkService`, `BenchmarkRun`, `BenchmarkResult`, `BenchmarkComparison`. | `benchmark_schema_migrations`, `benchmark_runs`, `benchmark_results`, `benchmark_reports`, `benchmark_comparisons`. | `core`, `engine`, `models`, `presets`, `gateway`, `monitor`, `updates`, `restore`. |
 | `harness` | Harness adapters, install/run/update/plugin operations, profiles, and restore participation. API: `HarnessService`, `HarnessAdapter`, `HarnessInstallation`, `HarnessPlugin`. | `harness_schema_migrations`, `harness_adapters`, `harness_installations`, `harness_plugins`, `harness_profiles`. | `core`, `gateway`, `updates`, `restore`. |
 | `monitor` | GPU/VRAM/temperature/power/throughput samples and engine log positions. API: `MonitorService`, `MetricSample`, `LogStream`, `FleetSnapshot`. | `monitor_schema_migrations`, `monitor_samples`, `monitor_log_positions`, `monitor_events`. | `core`, `engine`, `restore`. |
@@ -126,7 +126,7 @@ The update flow is download, verify, snapshot through `restore`, apply, health c
 
 ### `restore`
 
-Restore owns snapshot metadata and the backup/restore state machine. `SnapshotParticipant` is a public service interface in `restore/api/v1`; engine, models, presets, plugins, benchmark, harness, monitor, and the app composition root provide their own fragments without restore importing their internals. This inversion keeps restore low-level and acyclic. Each participant declares what it captures, what it restores, and how it validates the result.
+Restore owns snapshot metadata and the backup/restore state machine. `SnapshotParticipant` is a public service interface in `restore/api/v1`; engine, models, presets, plugins, benchmark, harness, monitor, and the app composition root provide their own fragments without restore importing their internals. This inversion keeps restore low-level and acyclic. Each participant declares what it captures, what it restores, and how it validates the result. The version 1 `BackupService` adds portable archive export, inspection, and validated import; import registers a snapshot and the existing restore state machine performs the later restore/rollback transition.
 
 The snapshot manifest contains app version, engine source commit and installed build directory, ROCm/compiler/kernel versions, plugin versions and files, generated and hand-written config, presets, harness versions/plugins/lockfiles/configs, and a consistent database backup. Model weights are referenced by revision rather than copied. Restore never deletes the last known good snapshot, never prunes installed builds or plugin files needed by a snapshot, and uses atomic state transitions that survive power loss. `radctl restore` uses the same public restore contract when the web app cannot start.
 
@@ -148,9 +148,11 @@ Monitor consumes engine-provided fleet, metrics, telemetry, and log streams. It 
 
 ## 5. Web boundary and frontend choice
 
-`web` uses **only the public app API** for application behavior. Its production runtime may import `radyard.app.api.v1`, its own `radyard.web.api.v1`, and external Blood HTTP/HTML/rendering packages. It may not import `core`, `auth`, `gateway`, `engine`, `models`, `presets`, `plugins`, `updates`, `restore`, `benchmark`, `harness`, or `monitor` API packages directly, and it never imports their runtimes or tables. The app façade exposes use-case methods and DTOs for dashboard, models, presets, keys, updates, restore, benchmark, and harness workflows. `apps/server` implements that façade by composing module APIs and provides the live effects at the root.
+`web` uses **only the public app API** for application behavior. Its production runtime may import `radyard.app.api.v1`, its own `radyard.web.api.v1`, and external Blood HTTP/HTML/rendering packages. It may not import `core`, `auth`, `gateway`, `engine`, `models`, `presets`, `plugins`, `updates`, `restore`, `benchmark`, `harness`, or `monitor` API packages directly, and it never imports their runtimes or tables. The app façade exposes use-case methods and DTOs for dashboard, models, presets, keys, updates, restore, portable backup, benchmark, harness, and playground workflows. `apps/server` implements that façade by composing module APIs, including `BackupService`, and provides the live effects at the root.
 
 The default frontend is **server-rendered HTML + HTMX + minimal embedded JavaScript/CSS**, with zero Node/npm build step and zero Node/npm runtime dependency. This follows the Phase 0 recommendation and avoids treating the unfinished `ui.web` path as the sole frontend. Forms use normal server routes, fragments use HTMX, escaped HTML builders are used for untrusted content, and every route is authorized on the server rather than only hidden in the UI.
+
+Phase 8 preserves route IDs 0–66 and appends playground IDs 62–66 and backup IDs 67–70. `GET /backups` and the CSRF-checked export/inspect/import POST routes require `ManageRestores`. Export returns a portable archive download; inspect/import accept size-capped Base64 and use typed backup errors. Responses add CSP, frame, permissions, referrer, nosniff, and no-store headers.
 
 **`ui.web` is optional**, behind an explicit feature flag and a separate presentation adapter. It uses the same public app API through the app's HTTP/SSE contract; it does not gain direct access to module internals. It remains optional until real-browser E2E, text selection/copying and accessibility, YAML/diff behavior, and packaging checks pass. The successful zero-import Wasm probe is not treated as proof of a portable static binary or of real-browser coverage. The built-in Radiance dashboard is reused or linked where it already provides fleet/model performance views; Radyard adds the missing users, presets, plugins, update, restore, and workflow views rather than duplicating it without reason.
 
@@ -236,7 +238,7 @@ It performs these checks:
 6. Rejects unversioned API packages and accidental import of `apps/server` or `apps/radctl` by a library.
 7. Uses Blood itself (or data-in-Blood), not a Python or Node runtime dependency, for the checker. CI then runs `blood check` and `blood test`; the eventual `make verify` gate also runs contract, property, fault-injection, and no-GPU tests.
 
-The checker is a design requirement, not a claim that it exists or has passed yet.
+The checker exists and passed as part of the Phase 8 offline `make verify` gate; this does not imply that the remaining production gates have passed.
 
 ## 8. Test and release gates carried forward
 
@@ -249,4 +251,4 @@ Phase 0 was a conditional Blood go, not a production go. This architecture prese
 - Review and test the SQLite backup adapter, including the `export_bytes` cap and error cases, before marking snapshots production-ready.
 - Verify Radiance runtime endpoints, KTQ native build/runtime ABI behavior, and hardware behavior on the supported OS/ROCm baselines. Source review and the absence of exposed KFD/DRI devices do not constitute runtime verification.
 
-No application code or other repository file was changed to produce this architecture document.
+Phase 8 updated the app/server/web integration and documentation while preserving the approved Option B presentation design and the acyclic package boundaries.

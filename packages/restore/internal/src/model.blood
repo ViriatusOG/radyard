@@ -1,9 +1,15 @@
 namespace radyard.restore.internal
 
+priv struct StoredImage {
+    snapshot_id: u64,
+    image: Vec<u8>,
+}
+
 /// Volatile journal state. A durable adapter must persist each transition before publishing it.
 pub struct RestoreState {
     priv snapshots: Vec<radyard.restore.api.v1.Snapshot> = [],
     priv operations: Vec<radyard.restore.api.v1.RestoreOperation> = [],
+    priv images: Vec<StoredImage> = [],
     priv active_snapshot_id: Option<u64> = .None,
     priv last_known_good_id: Option<u64> = .None,
     priv next_snapshot_id: u64 = 1u64,
@@ -112,7 +118,46 @@ pub fn snapshot_fail(
     let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
     if !(state.snapshots[index].status is .Capturing) { return .Err(.InvalidTransition) }
     state.snapshots[index].status = .Failed
+    remove_snapshot_image(mut state, snapshot_id)
     .Ok(state.snapshots[index].clone())
+}
+
+/// Complete a snapshot and retain its exact online image for later portable export.
+pub fn snapshot_complete_with_image(
+    mut state: RestoreState,
+    snapshot_id: u64,
+    image: Vec<u8>,
+    fragments: Vec<radyard.restore.api.v1.SnapshotFragment>,
+) -> Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> {
+    let database_bytes = image.len()
+    let completed = snapshot_complete(mut state, snapshot_id, database_bytes, fragments)?
+    store_snapshot_image(mut state, snapshot_id, image)
+    .Ok(completed)
+}
+
+priv fn image_index(state: RestoreState, snapshot_id: u64) -> Option<u64> {
+    for i in 0u64..state.images.len() {
+        if state.images[i].snapshot_id == snapshot_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn store_snapshot_image(mut state: RestoreState, snapshot_id: u64, image: Vec<u8>) {
+    let .Some(index) = image_index(state, snapshot_id) else {
+        state.images.push(StoredImage { snapshot_id, image: image.clone() })
+        return
+    }
+    state.images[index].image = image.clone()
+}
+
+pub fn remove_snapshot_image(mut state: RestoreState, snapshot_id: u64) {
+    let .Some(index) = image_index(state, snapshot_id) else { return }
+    let _removed = state.images.remove(index) ?? return
+}
+
+pub fn snapshot_image(state: RestoreState, snapshot_id: u64) -> Option<Vec<u8>> {
+    let .Some(index) = image_index(state, snapshot_id) else { return .None }
+    .Some(state.images[index].image.clone())
 }
 
 pub fn snapshot_list(state: RestoreState) -> Vec<radyard.restore.api.v1.Snapshot> {
@@ -355,6 +400,7 @@ pub fn retention_apply(
     for snapshot_id in plan.removed_snapshot_ids {
         let .Some(index) = snapshot_index(state, snapshot_id) else { return .Err(.NotFound) }
         let _removed = state.snapshots.remove(index) ?? return .Err(.NotFound)
+        remove_snapshot_image(mut state, snapshot_id)
     }
     .Ok(())
 }

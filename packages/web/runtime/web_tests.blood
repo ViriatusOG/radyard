@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 62u64
+        assert routes.len() == 71u64
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
         assert routes[24].path == "/restore/rollback" && routes[24].permission == .Some(.ManageRestores)
@@ -33,6 +33,15 @@ test "web runtime exposes the complete route contract" {
         assert routes[49].path == "/harnesses" && routes[49].permission == .Some(.UseHarnesses)
         assert routes[51].path == "/harnesses/install" && routes[51].permission == .Some(.ManageHarnesses)
         assert routes[61].path == "/harnesses/data" && routes[61].permission == .Some(.UseHarnesses)
+        assert routes[62].path == "/playground" && routes[62].permission == .Some(.ReadDashboard)
+        assert routes[63].path == "/playground/chat" && routes[63].permission == .Some(.UseModels)
+        assert routes[64].path == "/playground/next" && routes[64].permission == .Some(.UseModels)
+        assert routes[65].path == "/playground/cancel" && routes[65].permission == .Some(.UseModels)
+        assert routes[66].path == "/playground/finish" && routes[66].permission == .Some(.UseModels)
+        assert routes[67].path == "/backups" && routes[67].permission == .Some(.ManageRestores)
+        assert routes[68].path == "/backups/export" && routes[68].permission == .Some(.ManageRestores)
+        assert routes[69].path == "/backups/inspect" && routes[69].permission == .Some(.ManageRestores)
+        assert routes[70].path == "/backups/import" && routes[70].permission == .Some(.ManageRestores)
     }
 }
 
@@ -196,5 +205,73 @@ test "Phase 7 routes preserve CSRF permissions and honest labels" {
         let harness_mutation = http.call(.Post, "/harnesses/start", admin_headers(), "csrf_token=csrf-probe&harness_id=deepseek-harness")
         assert harness_mutation.status == 503u16 && body_text(harness_mutation).contains("Unsupported")
         assert http.call(.Post, "/harnesses/install", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+    }
+}
+
+test "Phase 8 playground routes preserve permissions CSRF and honest labels" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let page = http.call(.Get, "/playground", admin_headers())
+        assert page.status == 200u16
+        let page_body = body_text(page)
+        assert page_body.contains("Chat playground") && page_body.contains("Simulated") && page_body.contains("Volatile")
+        assert http.call(.Get, "/playground", viewer_headers()).status == 200u16
+
+        let chat_body = "csrf_token=csrf-probe&api_key=rd_probe&model=model-a&prompt=hello&streaming=true"
+        assert http.call(.Post, "/playground/chat", admin_headers(), "csrf_token=wrong&api_key=rd_probe&model=model-a&prompt=hello").status == 403u16
+        assert http.call(.Post, "/playground/chat", viewer_headers(), "csrf_token=viewer-csrf&api_key=rd_probe&model=model-a&prompt=hello").status == 403u16
+        let response = http.call(.Post, "/playground/chat", admin_headers(), chat_body)
+        assert response.status == 200u16
+        let response_body = body_text(response)
+        assert response_body.contains("Playground response") && response_body.contains("request_id=playground-")
+        assert response_body.contains("done=true") && response_body.contains("Simulated") && response_body.contains("Volatile")
+
+        let next = http.call(.Post, "/playground/next", admin_headers(), "csrf_token=csrf-probe&request_id=playground-test")
+        assert next.status == 200u16 && body_text(next).contains("Playground chunk")
+        let cancelled = http.call(.Post, "/playground/cancel", admin_headers(), "csrf_token=csrf-probe&request_id=playground-test")
+        assert cancelled.status == 200u16 && body_text(cancelled).contains("cancelled=true")
+        let finished = http.call(.Post, "/playground/finish", admin_headers(), "csrf_token=csrf-probe&request_id=playground-test")
+        assert finished.status == 200u16 && body_text(finished).contains("Playground request finished")
+        assert http.call(.Post, "/playground/cancel", viewer_headers(), "csrf_token=viewer-csrf&request_id=playground-test").status == 403u16
+    }
+}
+
+test "Phase 8 backup routes preserve CSRF permissions escaping and security headers" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let page = http.call(.Get, "/backups", admin_headers())
+        assert page.status == 200u16
+        let page_body = body_text(page)
+        assert page_body.contains("Backup export / import") && page_body.contains("Simulated") && page_body.contains("Volatile")
+        assert page_body.contains("&lt;unsafe&gt;") && page_body.contains("&amp;.db")
+        assert !page_body.contains("<unsafe>")
+        assert page.headers.contains("X-Frame-Options: DENY")
+        assert page.headers.contains("Permissions-Policy: camera=(), microphone=(), geolocation=()")
+        assert page.headers.contains("Content-Security-Policy:")
+        assert http.call(.Get, "/backups", viewer_headers()).status == 403u16
+
+        let export = radyard.app.api.v1.AppApi.export_backup(1u64)?
+        let encoded = std.enc.base64_str(export.bytes.view_of(), std.enc.Base64.Standard)
+        let checksum = export.checksum.clone()
+        assert http.call(.Post, "/backups/export", admin_headers(), "csrf_token=wrong&snapshot_id=1").status == 403u16
+        let downloaded = http.call(.Post, "/backups/export", admin_headers(), "csrf_token=csrf-probe&snapshot_id=1")
+        assert downloaded.status == 200u16
+        assert downloaded.content_type == "application/json"
+        assert downloaded.header("Content-Disposition") == .Some("attachment; filename=\"radyard-backup-1.json\"")
+        assert downloaded.header("X-Radyard-Backup-Checksum") == .Some(checksum.clone())
+        assert body_text(downloaded) == "fake-backup-archive"
+        assert downloaded.headers.contains("X-Frame-Options: DENY")
+
+        let inspected = http.call(.Post, "/backups/inspect", admin_headers(), "csrf_token=csrf-probe&archive_base64=${encoded}")
+        assert inspected.status == 200u16
+        assert body_text(inspected).contains("Backup inspection") && body_text(inspected).contains("radyard-backup") && body_text(inspected).contains("Volatile")
+        assert http.call(.Post, "/backups/inspect", admin_headers(), "csrf_token=csrf-probe&archive_base64=not-base64!").status == 400u16
+
+        let import_body = "csrf_token=csrf-probe&archive_base64=${encoded}&expected_checksum=${checksum}&database_path=/fake/import.db"
+        let imported = http.call(.Post, "/backups/import", admin_headers(), import_body)
+        assert imported.status == 200u16
+        assert body_text(imported).contains("Backup imported and snapshot registered") && body_text(imported).contains("snapshot_id=2") && body_text(imported).contains("restore separately")
+        let bad_checksum = http.call(.Post, "/backups/import", admin_headers(), "csrf_token=csrf-probe&archive_base64=${encoded}&expected_checksum=wrong&database_path=/fake/import.db")
+        assert bad_checksum.status == 409u16 && body_text(bad_checksum).contains("BackupVerification")
+        assert http.call(.Post, "/backups/import", admin_headers(), "archive_base64=${encoded}&database_path=/fake/import.db").status == 403u16
+        assert http.call(.Post, "/backups/import", viewer_headers(), "csrf_token=viewer-csrf&archive_base64=${encoded}&database_path=/fake/import.db").status == 403u16
     }
 }

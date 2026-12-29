@@ -1,0 +1,67 @@
+namespace radyard.app.api.v1
+
+/// Presentation-safe backup errors. The server translates restore-domain
+/// failures instead of exposing domain types to web.
+@derive(Copy, Eq, Show)
+pub enum BackupError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    SnapshotFailed
+    BackupUnsupported
+    BackupTooLarge
+    BackupBusy
+    BackupTransaction
+    BackupVerification
+    BackupFailed
+    HealthGateFailed
+    ParticipantFailed
+    PersistenceUnsupported
+    RetentionBlocked
+    ArtifactFailed
+}
+
+/// Version 1 portable backup envelope limits, shared with the restore contract.
+pub const BACKUP_ARCHIVE_CAP_BYTES: u64 = 134_217_728u64
+/// Largest padded standard-Base64 form value accepted for one archive.
+pub const BACKUP_BASE64_FORM_CAP_BYTES: u64 = 178_956_972u64
+
+/// A presentation-safe subset of backup metadata. The complete manifest stays
+/// behind the restore API; web receives only fields needed by the UI.
+@derive(Eq, Show)
+pub struct BackupMetadata {
+    pub format: str
+    pub format_version: u64
+    pub created_at_ns: i64
+    pub source_snapshot_id: u64
+    pub app_version: str
+    pub engine_commit: str
+    pub database_path: str
+    pub database_bytes: u64
+    pub entry_count: u64
+    pub payload_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct BackupExport {
+    pub snapshot_id: u64
+    pub bytes: Vec<u8>
+    pub checksum: str
+    pub metadata: BackupMetadata
+}
+
+@derive(Eq, Show)
+pub struct BackupImportRequest {
+    pub bytes: Vec<u8>
+    pub expected_checksum: Option<str>
+    pub database_path: str
+}
+
+/// Import validates and registers a snapshot. The separate restore use case
+/// performs the restore/rollback state transition.
+@derive(Eq, Show)
+pub struct BackupImportResult {
+    pub snapshot: RestorePoint
+    pub metadata: BackupMetadata
+    pub checksum: str
+}

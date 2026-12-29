@@ -1,0 +1,59 @@
+namespace radyard.app.api.v1
+
+/// Errors crossing the web-facing playground boundary. The server translates
+/// auth and gateway failures instead of exposing domain types to web.
+@derive(Copy, Eq, Show)
+pub enum PlaygroundError {
+    InvalidInput
+    InvalidSession
+    PermissionDenied
+    InvalidApiKey
+    KeyExpired
+    KeyRevoked
+    Forbidden
+    NotFound
+    Conflict
+    RateLimited
+    ConcurrencyLimited
+    QuotaExceeded
+    Unsupported
+    Transport
+    Cancelled
+}
+
+/// A single-turn request. The session token is resolved by the server; the
+/// browser never supplies a user ID or role for authorization.
+@derive(Eq, Show)
+pub struct PlaygroundChatRequest {
+    pub session_token: str
+    pub api_key: str
+    pub request_id: str
+    pub model: str
+    pub prompt: str
+    pub streaming: bool
+}
+
+@derive(Eq, Show)
+pub struct PlaygroundChunk {
+    pub data: str
+    pub done: bool
+}
+
+/// The upstream response remains raw so an adapter cannot silently invent a
+/// parsed chat message or claim that a streaming response completed.
+@derive(Eq, Show)
+pub struct PlaygroundChatResponse {
+    pub request_id: str
+    pub model: str
+    pub status: u16
+    pub content_type: str
+    pub body: str
+    pub chunks: Vec<PlaygroundChunk>
+    pub done: bool
+}
+
+@derive(Eq, Show)
+pub struct PlaygroundCancellation {
+    pub request_id: str
+    pub cancelled: bool
+}

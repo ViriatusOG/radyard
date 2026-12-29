@@ -3,7 +3,7 @@ namespace radyard.restore.runtime
 priv fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
 
 /// Volatile runtime. Durable journal migration is explicitly unsupported until a store is composed.
-pub layer Runtime: radyard.restore.api.v1.RestoreService
+pub layer Runtime: radyard.restore.api.v1.RestoreService, radyard.restore.api.v1.BackupService
     needs {
         std.sys.Clock,
         radyard.restore.api.v1.SnapshotParticipantRegistry,
@@ -138,6 +138,40 @@ pub layer Runtime: radyard.restore.api.v1.RestoreService
                 state,
                 |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.HealthReport, radyard.restore.api.v1.RestoreError> {
                     radyard.restore.internal.health_gate(st, snapshot_id)
+                },
+            )
+        result?
+    }
+
+    fn export_backup(
+        snapshot_id: u64,
+    ) -> radyard.restore.api.v1.BackupExport fails { radyard.restore.api.v1.RestoreError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.restore.api.v1.BackupExport, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.BackupExport, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.BackupExport, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.export_backup(st, snapshot_id, at_ns)
+                },
+            )
+        result?
+    }
+
+    fn inspect_backup(
+        bytes: [u8],
+    ) -> radyard.restore.api.v1.BackupMetadata fails { radyard.restore.api.v1.RestoreError } {
+        radyard.restore.internal.inspect_backup(bytes)?
+    }
+
+    fn import_backup(
+        request: radyard.restore.api.v1.BackupImportRequest,
+    ) -> radyard.restore.api.v1.BackupImportResult fails { radyard.restore.api.v1.RestoreError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.restore.api.v1.BackupImportResult, radyard.restore.api.v1.RestoreError> =
+            std.sync.Shared.with_mutex<radyard.restore.internal.RestoreState, Result<radyard.restore.api.v1.BackupImportResult, radyard.restore.api.v1.RestoreError>>(
+                state,
+                |mut st: radyard.restore.internal.RestoreState| -> Result<radyard.restore.api.v1.BackupImportResult, radyard.restore.api.v1.RestoreError> {
+                    radyard.restore.internal.import_backup(mut st, request, at_ns)
                 },
             )
         result?

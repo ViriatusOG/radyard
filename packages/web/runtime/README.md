@@ -17,9 +17,18 @@ Routes are declared in `src/runtime.blood` and exposed through `radyard.web.api.
   `/connect/revoke`, `/connect/policy`, `/connect/usage`, and `/gateway/proxy` without changing route IDs
   0–28.
 
+Phase 8 appends playground routes 62–66 and backup routes 67–70 without changing existing IDs. `GET /backups`
+and the CSRF-checked `POST /backups/export`, `/backups/inspect`, and `/backups/import` routes all require
+`ManageRestores`. Export returns the portable archive as a download; inspect and import accept size-capped
+standard Base64. Import verifies metadata/checksums and registers a snapshot, while restore remains separate.
+
 Sessions and CSRF tokens use `Secure; HttpOnly; SameSite=Lax; Path=/` cookies. Every protected handler
 checks the app-façade permission; mutations also check the session CSRF token and its cookie. Domain
 mutations use app-façade DTOs and typed errors. Unsupported live adapters produce explicit failures;
 fake compositions are labeled `Simulated` and `Volatile` in pages and mutation responses.
+
+Responses include CSP, `X-Content-Type-Options`, `X-Frame-Options`, `Permissions-Policy`, referrer, and
+cache-control headers. Backup route tests cover download headers, Base64 validation, checksum errors, escaping,
+CSRF, and the `ManageRestores` permission boundary.
 
 The SQL migration remains a placeholder; this package does not own auth sessions or domain records.

@@ -16,6 +16,11 @@ status is `Simulated` whenever either composed service is simulated. Phase 6 com
 plugin, and update runtimes behind the same app façade. Their views report operation and persistence
 labels explicitly; fake compositions report `Simulated` and `Volatile`, never live data.
 
+Phase 8 composes the restore runtime's `BackupService` behind the app façade. Portable backup export, inspect,
+and import DTOs cross the façade with typed errors. The backup view distinguishes simulated, volatile,
+unimplemented, and unsupported states; the live composition still uses `UnsupportedRestoreAdapters`, so a
+missing host adapter produces an explicit failure rather than a fabricated archive or restore.
+
 Build with the pinned Blood 0.0.26 compiler and Clang/LLD. On a host without system argon2, supply the
 existing library through `LIBRARY_PATH` and `LD_LIBRARY_PATH` (the research-local probe uses
 `.research/toolchain-local/argon2/usr/lib/x86_64-linux-gnu`). No install script, sudo, Docker, Node, or npm
@@ -26,6 +31,10 @@ Auth and restore state are volatile; their persistence and durable migration sta
 of silently succeeding. The gateway composition uses its explicit unsupported transport/hash adapters,
 the plugin composition uses `UnsupportedLive`, and `UnsupportedUpdateAdapters` makes every missing
 release, artifact, platform, restore, health, and pinned-model effect fail explicitly. Models and presets
-retain their existing unsupported live adapter boundaries; benchmark and harness remain unimplemented.
+retain their existing unsupported live adapter boundaries; benchmark and harness runtimes are composed with
+their own explicit unsupported live and durable adapter boundaries.
 The server integration tests provide deterministic fake bundles for engine, monitor, restore, gateway,
 plugin, and update composition checks without a GPU or network.
+
+The integration tests also cover deterministic backup export, inspection, checksum-verified import, a separate
+restore of the imported snapshot, typed checksum failure, and an explicitly unsupported backup view.

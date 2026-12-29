@@ -1,0 +1,133 @@
+# Installing Radyard
+
+Status: pre-release integration documentation for the Phase 8 `next` branch. Radyard is not yet a production release. The commands below use Blood 0.0.26 and external compiler/package caches; no Docker, Node, or npm runtime is required.
+
+## 1. Supported host baseline
+
+The preferred supported baseline, subject to hardware validation, is:
+
+- Ubuntu **24.04.5 LTS** with the HWE **7.0** kernel.
+- AMD `amdgpu` driver and **ROCm 10.1.0**, installed under a versioned path such as `/opt/rocm-10.1.0`.
+- An AMD GPU supported by the selected Radiance release, with `/dev/kfd` and render devices visible to the service user.
+- x86_64 Linux for the pinned Blood archive used by CI. Other architectures require a separately validated Blood/toolchain package.
+
+Ubuntu 24.04.4 with ROCm 7.2.4 is a conservative alternative for the hardware covered by that matrix. Ubuntu 26.10 is experimental: the cited AMD matrices do not list it for Radiance 2.14.0's documented ROCm versions. Pin and hold the ROCm, amdgpu, kernel, compiler, and Radiance packages; routine OS upgrades must not silently change the engine ABI or runtime identity.
+
+The host also needs git, CMake **3.25 or newer** (the actual Radiance preset requirement), Ninja, a C++20 host compiler, ROCm clang for device code, systemd, and audited `libargon2` runtime/development files. Radiance and native plugins are built and installed natively; Docker is not used.
+
+## 2. Compiler and source pins
+
+| Component | Pin / requirement |
+|---|---|
+| Blood compiler | **0.0.26**; CI archive SHA-256 `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6` |
+| Blood source/dependency revision | `bf43f73334455d91990298cf84261002121e2ac1` |
+| Blood standard-library store | vintage `33f2e756` reported by the validated 0.0.26 archive |
+| Native build tools | Clang **16+** and `wasm-ld`; the validated research setup used Clang/LLD 22.1.8 |
+| Radiance baseline | **2.14.0**, commit `9de96b5faed138c869a36611e8f269d229454c4c`, plugin ABI **54** |
+| radiance-ktq baseline | `ktq-2.14.0-r0.7.16`, commit `e0ac0dfb6d2efb089a23fad33bab7986038bdb35` |
+
+`workspace.blood` selects Blood toolchain 0.0.26. `package.lock` pins the external HTTP/HTML/SQL/TLS packages. Keep `BLOOD_DB` and `BLOOD_PKG_CACHE` outside the checkout so generated compiler state does not become project state. The verification commands are run with `BLOOD_OFFLINE=1` and `BLOOD_TOOLCHAIN_AUTO=0` after the locked packages have been fetched once.
+
+## 3. Data directory and service identity
+
+Run Radyard as an unprivileged service user. A conventional layout is:
+
+```sh
+sudo install -d -o radyard -g radyard /var/lib/radyard
+sudo install -d -o radyard -g radyard /var/cache/radyard
+```
+
+Set `RADYARD_DATA_DIR=/var/lib/radyard` for the preflight disk-space check. Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. The current domain runtimes are volatile/in-memory, so setting this variable does **not** claim that all state is durable or that migrations have been applied. A durable store and live filesystem adapters remain production gates.
+
+## 4. Localhost, reverse proxy, and TLS
+
+The web server listens on `http://127.0.0.1:8080`. Radiance's cleartext loopback transport defaults to `http://127.0.0.1:8000`; set `RADIANCE_URL` when the engine uses another loopback endpoint. The application does not claim to terminate TLS itself.
+
+Use an authenticating reverse proxy such as a pinned Caddy installation managed by systemd to terminate TLS and forward to loopback. For example:
+
+```caddyfile
+radyard.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Use HTTPS in production because the session and CSRF cookies are `Secure; HttpOnly; SameSite=Lax; Path=/`. The proxy must preserve the Host header and forward the request body without buffering unbounded backup uploads. Do not expose the Radiance admin API or harness web interfaces directly to the internet.
+
+## 5. Build and verification
+
+Set absolute tool paths and external caches, then run the no-GPU gate from the repository root:
+
+```sh
+export BLOOD=/path/to/blood-0.0.26
+export BLOOD_CC=/path/to/clang
+export BLOOD_WASM_LD=/path/to/wasm-ld
+export BLOOD_DB=/path/outside/checkout/blood-db
+export BLOOD_PKG_CACHE=/path/outside/checkout/blood-pkgs
+export BLOOD_OFFLINE=1
+export BLOOD_TOOLCHAIN_AUTO=0
+
+# Fetch locked packages once when the external cache is empty; later checks are offline.
+unset BLOOD_OFFLINE
+"$BLOOD" pkg fetch
+export BLOOD_OFFLINE=1
+
+make check-tools architecture-check blood-check blood-test
+```
+
+Build the standalone programs into a directory outside the source tree:
+
+```sh
+mkdir -p /tmp/radyard-build
+"$BLOOD" --db "$BLOOD_DB" build --offline radyard.preflight.main -o /tmp/radyard-build/preflight
+"$BLOOD" --db "$BLOOD_DB" build --offline radyard.server.main -o /tmp/radyard-build/radyard-server
+"$BLOOD" --db "$BLOOD_DB" build --offline radyard.radctl.main -o /tmp/radyard-build/radctl
+```
+
+If `libargon2` is not installed system-wide, supply its library directory through `LIBRARY_PATH` and `LD_LIBRARY_PATH` at build and run time. Run the server with the preflight binary explicitly selected:
+
+```sh
+export RADYARD_PREFLIGHT_BIN=/tmp/radyard-build/preflight
+export RADYARD_DATA_DIR=/var/lib/radyard
+/tmp/radyard-build/radyard-server
+```
+
+The server executes preflight before starting HTTP. Host failures block startup with exit code 2; GPU-only failures are reported but do not prevent the web process from starting. `GET /health` is public and returns `ok`; the dashboard redirects to first-run setup until an administrator is created.
+
+## 6. Backup export and import
+
+Open `/backups` as a user with `ManageRestores`. The page and all backup mutations require server-side permission checks and a valid session CSRF token. Existing route IDs 0–66 are unchanged; backup routes are appended as IDs 67–70.
+
+- **Export** (`POST /backups/export`) downloads a versioned `radyard-backup` JSON archive. The response includes the archive checksum in `X-Radyard-Backup-Checksum`.
+- **Inspect** (`POST /backups/inspect`) accepts a padded standard-Base64 archive and validates its format, manifest, paths, entry checksums, metadata, and size without registering a snapshot.
+- **Import** (`POST /backups/import`) accepts Base64, an optional expected BLAKE3 checksum, and an absolute destination database path. A successful import validates and registers a snapshot; it does not claim that the restore has already run. Use the restore page or `radctl restore` for the separate restore state transition.
+
+The portable archive has a **128 MiB** cap and contains `database.sqlite` and `fragments.json` entries with BLAKE3 checksums. It is an online-backup envelope, not a raw WAL-file copy. The Base64 form is capped at 178,956,972 bytes before decoding. Archive and adapter errors remain typed and are shown as HTTP errors rather than successful fake restores.
+
+The live server currently composes `UnsupportedRestoreAdapters`; therefore live export/import can fail with explicit unsupported/persistence errors even though deterministic fake composition tests exercise a complete export → inspect → import → restore round trip. No durable restore claim is made until a live database/filesystem adapter and durable journal are composed.
+
+## 7. `radctl` limitations
+
+`radctl` is a separate SSH administration entry point and does not require the web app:
+
+```text
+radctl [--simulated] status
+radctl [--simulated] snapshots
+radctl [--simulated] snapshot [OPTIONS] DATABASE_PATH
+radctl [--simulated] restore SNAPSHOT_ID
+radctl [--simulated] rollback
+radctl [--simulated] health SNAPSHOT_ID
+```
+
+The default composition uses the volatile restore runtime with explicit unsupported participant, health-gate, database-backup, and artifact-store adapters. `--simulated` selects the deterministic in-memory fake and prints a simulated/volatile warning. The current CLI has **no backup export/import subcommands**; portable archive workflows are available through the web façade and public `BackupService`, not through a claimed `radctl backup` command. State does not survive the process, and native `restore_image` plus durable journal migration remain unsupported.
+
+## 8. Known production gates
+
+Do not promote this pre-release to `main` until the following are addressed and the complete `make verify` gate plus user approval pass:
+
+- Compose and validate durable journal, live snapshot participants, SQLite online-backup, filesystem, artifact, and native `restore_image` adapters.
+- Validate the 128 MiB backup cap, writer contention, active transactions, power-loss recovery, retention, and real SQLite databases.
+- Compose and test live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
+- Validate Radiance, ROCm, AMD GPU, plugin ABI, and model requests on the supported host baseline; this environment has no exposed KFD/DRI hardware.
+- Test the reverse proxy, HTTPS, real browser interactions, streaming/cancellation, accessibility, and untrusted report rendering.
+- Choose and test glibc/musl packaging and audit `libargon2` deployment packaging.
+- Run clean-install/upgrade tests and the full concurrent-writer/power-loss production suite.

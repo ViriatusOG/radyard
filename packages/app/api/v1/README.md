@@ -23,3 +23,16 @@ Restore exposes snapshot IDs, status, last-known-good, database size, and explic
 and durable statuses. Create, restore, and rollback mutations use typed façade errors. Gateway, plugin,
 and update mutations likewise use typed errors, and plugin principals are resolved by the server from the
 authenticated session rather than trusted from a browser-supplied role.
+
+Phase 8 adds a single-turn playground façade in `playground_api.blood`. `PlaygroundChatRequest` carries the
+server-resolved session token, gateway key, request ID, model, prompt, and streaming flag. The server checks
+`UseModels` for the selected model and verifies API-key ownership before calling the existing gateway proxy;
+`playground_next`, `playground_finish`, and `playground_cancel` retain pull-based streaming and cancellation
+contracts. Playground responses preserve the raw upstream body/chunks, and the web-facing view explicitly
+labels simulated operation, volatile persistence, unsupported browser SSE, and absent durable history.
+
+Phase 8 also adds portable backup DTOs in `backup_api.blood`. The app façade exposes export, inspect, and
+import use cases with web-facing `BackupError`, presentation-safe metadata, archive bytes, checksums, and
+import results. The server translates the restore domain's `BackupService` results; web never imports the
+restore API directly. Backup views keep operation, persistence, durable, and unsupported host-adapter states
+separate, and import is documented as snapshot registration rather than an already-completed restore.

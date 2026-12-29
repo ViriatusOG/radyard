@@ -1,0 +1,205 @@
+namespace radyard.restore.internal
+
+priv fn format_name() -> str { "radyard-backup".clone() }
+
+pub fn backup_checksum(data: [u8]) -> str { std.enc.hex_str(std.hash.blake3(data)) }
+
+priv fn safe_relative_path(path: str) -> bool {
+    if path.len() == 0u64 || path.starts_with("/") { return false }
+    if path.contains("\\") || path.contains("\0") || path.contains("//") { return false }
+    let parts = std.text.split(path, "/")
+    for part in parts {
+        if part.len() == 0u64 || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn safe_destination_path(path: str) -> bool {
+    if path.len() <= 1u64 || !path.starts_with("/") { return false }
+    if path.contains("\\") || path.contains("\0") || path.contains("//") { return false }
+    safe_relative_path(path[1..path.len()].clone())
+}
+
+priv fn valid_manifest(manifest: radyard.restore.api.v1.SnapshotManifest) -> bool {
+    if manifest.schema_version != 1u64 { return false }
+    if manifest.app_version.len() == 0u64 || manifest.engine_commit.len() == 0u64 { return false }
+    if manifest.engine_build_dir.len() == 0u64 || manifest.rocm_version.len() == 0u64 { return false }
+    if manifest.compiler_version.len() == 0u64 || manifest.kernel_version.len() == 0u64 { return false }
+    if manifest.database_path.len() == 0u64 || manifest.database_bytes == 0u64 { return false }
+    true
+}
+
+priv fn make_entry(path: str, data: Vec<u8>) -> radyard.restore.api.v1.BackupEntry {
+    let checksum = backup_checksum(data.view_of())
+    radyard.restore.api.v1.BackupEntry { path: path.clone(), checksum, data: data.clone() }
+}
+
+priv fn decode_fragments(
+    data: [u8],
+) -> Result<Vec<radyard.restore.api.v1.SnapshotFragment>, radyard.restore.api.v1.RestoreError> {
+    try {
+        let fragments: Vec<radyard.restore.api.v1.SnapshotFragment> = std.json.decode_bytes(data)?
+        .Ok(fragments)
+    } catch { _ => .Err(.InvalidInput) }
+}
+
+priv fn decode_archive(
+    bytes: [u8],
+) -> Result<radyard.restore.api.v1.BackupArchive, radyard.restore.api.v1.RestoreError> {
+    try {
+        let archive: radyard.restore.api.v1.BackupArchive = std.json.decode_bytes(bytes)?
+        .Ok(archive)
+    } catch { _ => .Err(.InvalidInput) }
+}
+
+priv fn validate_archive(
+    archive: radyard.restore.api.v1.BackupArchive,
+) -> Result<radyard.restore.api.v1.BackupArchive, radyard.restore.api.v1.RestoreError> {
+    let metadata = archive.metadata.clone()
+    if metadata.format != format_name() || metadata.format_version != radyard.restore.api.v1.BACKUP_FORMAT_VERSION {
+        return .Err(.InvalidInput)
+    }
+    if !valid_manifest(metadata.manifest.clone()) { return .Err(.InvalidInput) }
+    if metadata.entry_count != archive.entries.len() || archive.entries.len() != 2u64 {
+        return .Err(.InvalidInput)
+    }
+    if archive.entries[0].path != "database.sqlite" || archive.entries[1].path != "fragments.json" {
+        return .Err(.InvalidInput)
+    }
+    let payload_bytes = 0u64
+    for i in 0u64..archive.entries.len() {
+        let entry = archive.entries[i].clone()
+        if !safe_relative_path(entry.path.clone()) { return .Err(.InvalidInput) }
+        if entry.checksum != backup_checksum(entry.data.view_of()) { return .Err(.BackupVerification) }
+        if u64.MAX - payload_bytes < entry.data.len() { return .Err(.BackupTooLarge) }
+        payload_bytes += entry.data.len()
+    }
+    if payload_bytes != metadata.payload_bytes { return .Err(.BackupVerification) }
+    if archive.entries[0].data.len() != metadata.manifest.database_bytes { return .Err(.BackupVerification) }
+    let fragments = decode_fragments(archive.entries[1].data.view_of())?
+    if fragments != metadata.manifest.fragments { return .Err(.BackupVerification) }
+    .Ok(archive.clone())
+}
+
+pub fn encode_backup_archive(
+    archive: radyard.restore.api.v1.BackupArchive,
+) -> Result<Vec<u8>, radyard.restore.api.v1.RestoreError> {
+    let _validated = validate_archive(archive.clone())?
+    let bytes = std.bytes.of_str(std.json.encode(archive))
+    if bytes.len() > radyard.restore.api.v1.BACKUP_ARCHIVE_CAP_BYTES { return .Err(.BackupTooLarge) }
+    .Ok(bytes)
+}
+
+pub fn verify_backup_archive(
+    bytes: [u8],
+    expected_checksum: Option<str>,
+) -> Result<radyard.restore.api.v1.BackupArchive, radyard.restore.api.v1.RestoreError> {
+    if bytes.len() > radyard.restore.api.v1.BACKUP_ARCHIVE_CAP_BYTES { return .Err(.BackupTooLarge) }
+    if bytes.len() == 0u64 { return .Err(.InvalidInput) }
+    let actual_checksum = backup_checksum(bytes)
+    if expected_checksum is .Some(expected) && expected != actual_checksum { return .Err(.BackupVerification) }
+    let archive = decode_archive(bytes)?
+    validate_archive(archive)
+}
+
+priv fn make_backup_export(
+    snapshot: radyard.restore.api.v1.Snapshot,
+    image: Vec<u8>,
+    at_ns: i64,
+) -> Result<radyard.restore.api.v1.BackupExport, radyard.restore.api.v1.RestoreError> {
+    let fragments_data = std.bytes.of_str(std.json.encode(snapshot.manifest.fragments.clone()))
+    if u64.MAX - image.len() < fragments_data.len() { return .Err(.BackupTooLarge) }
+    let payload_bytes = image.len() + fragments_data.len()
+    let metadata = radyard.restore.api.v1.BackupMetadata {
+        format: format_name(),
+        format_version: radyard.restore.api.v1.BACKUP_FORMAT_VERSION,
+        created_at_ns: at_ns,
+        source_snapshot_id: snapshot.id,
+        manifest: snapshot.manifest.clone(),
+        entry_count: 2u64,
+        payload_bytes,
+    }
+    let archive = radyard.restore.api.v1.BackupArchive {
+        metadata: metadata.clone(),
+        entries: [make_entry("database.sqlite", image), make_entry("fragments.json", fragments_data)],
+    }
+    let bytes = encode_backup_archive(archive.clone())?
+    .Ok(radyard.restore.api.v1.BackupExport {
+        snapshot_id: snapshot.id,
+        checksum: backup_checksum(bytes.view_of()),
+        bytes,
+        metadata,
+    })
+}
+
+pub fn export_backup(
+    state: radyard.restore.internal.RestoreState,
+    snapshot_id: u64,
+    at_ns: i64,
+) -> Result<radyard.restore.api.v1.BackupExport, radyard.restore.api.v1.RestoreError> {
+    let snapshot = snapshot_get(state, snapshot_id)?
+    if !(snapshot.status is .Ready) { return .Err(.InvalidTransition) }
+    let .Some(image) = snapshot_image(state, snapshot_id) else { return .Err(.BackupUnsupported) }
+    make_backup_export(snapshot, image, at_ns)
+}
+
+pub fn inspect_backup(bytes: [u8]) -> Result<radyard.restore.api.v1.BackupMetadata, radyard.restore.api.v1.RestoreError> {
+    let archive = verify_backup_archive(bytes, .None)?
+    .Ok(archive.metadata)
+}
+
+priv fn request_from_manifest(
+    manifest: radyard.restore.api.v1.SnapshotManifest,
+    database_path: str,
+) -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: manifest.app_version.clone(),
+        engine_commit: manifest.engine_commit.clone(),
+        engine_build_dir: manifest.engine_build_dir.clone(),
+        rocm_version: manifest.rocm_version.clone(),
+        compiler_version: manifest.compiler_version.clone(),
+        kernel_version: manifest.kernel_version.clone(),
+        generated_config: manifest.generated_config.clone(),
+        handwritten_config: manifest.handwritten_config.clone(),
+        presets: manifest.presets.clone(),
+        model_revisions: manifest.model_revisions.clone(),
+        plugins: manifest.plugins.clone(),
+        harnesses: manifest.harnesses.clone(),
+        database_path: database_path.clone(),
+    }
+}
+
+/// Validate and register an imported snapshot. The existing restore state machine performs
+/// the actual restore after this method returns; no durable or live filesystem claim is made.
+pub fn import_backup(
+    mut state: radyard.restore.internal.RestoreState,
+    request: radyard.restore.api.v1.BackupImportRequest,
+    at_ns: i64,
+) -> Result<radyard.restore.api.v1.BackupImportResult, radyard.restore.api.v1.RestoreError>
+    needs { radyard.restore.api.v1.SnapshotParticipantRegistry, radyard.restore.api.v1.DatabaseBackup } {
+    let archive = verify_backup_archive(request.bytes.view_of(), request.expected_checksum.clone())?
+    let metadata = archive.metadata.clone()
+    let manifest = metadata.manifest.clone()
+    let destination = request.database_path.clone()
+    if !safe_destination_path(destination) { return .Err(.InvalidInput) }
+    let database_image = archive.entries[0].data.clone()
+    let checksum = backup_checksum(request.bytes.view_of())
+    let snapshot = snapshot_begin(mut state, request_from_manifest(manifest.clone(), destination.clone()), at_ns)?
+    let outcome: Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> = try {
+        radyard.restore.api.v1.SnapshotParticipantRegistry.validate(snapshot.id, manifest.fragments.clone())?
+        radyard.restore.internal.write_image(destination.clone(), database_image.clone())?
+        radyard.restore.internal.verify_image(destination.clone())?
+        snapshot_complete_with_image(mut state, snapshot.id, database_image, manifest.fragments.clone())?
+    }
+    match outcome {
+        .Ok(completed) => .Ok(radyard.restore.api.v1.BackupImportResult {
+            snapshot: completed,
+            metadata,
+            checksum,
+        }),
+        .Err(error) => {
+            let _failed = snapshot_fail(mut state, snapshot.id)
+            .Err(error)
+        },
+    }
+}

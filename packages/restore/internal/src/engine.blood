@@ -1,6 +1,6 @@
 namespace radyard.restore.internal
 
-priv fn backup_error(error: radyard.restore.api.v1.BackupError) -> radyard.restore.api.v1.RestoreError {
+pub fn backup_error(error: radyard.restore.api.v1.BackupError) -> radyard.restore.api.v1.RestoreError {
     match error {
         .Unsupported => .BackupUnsupported
         .InvalidRetryPolicy | .TooLarge => .BackupTooLarge
@@ -15,11 +15,11 @@ priv fn export_image() -> Vec<u8> needs { radyard.restore.api.v1.DatabaseBackup 
     radyard.restore.api.v1.DatabaseBackup.export_image() catch { error => fail backup_error(error) }
 }
 
-priv fn write_image(path: str, image: Vec<u8>) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
+pub fn write_image(path: str, image: Vec<u8>) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
     radyard.restore.api.v1.DatabaseBackup.write_image(path, image) catch { error => fail backup_error(error) }
 }
 
-priv fn verify_image(path: str) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
+pub fn verify_image(path: str) needs { radyard.restore.api.v1.DatabaseBackup } fails { radyard.restore.api.v1.RestoreError } {
     radyard.restore.api.v1.DatabaseBackup.verify_image(path) catch { error => fail backup_error(error) }
 }
 
@@ -48,10 +48,9 @@ pub fn capture_snapshot(
         if fragments.len() == 0u64 { fail radyard.restore.api.v1.RestoreError.ParticipantFailed }
         radyard.restore.api.v1.SnapshotParticipantRegistry.validate(snapshot.id, fragments.clone())?
         let image = export_image()?
-        let database_bytes = image.len()
-        write_image(snapshot.manifest.database_path.clone(), image)?
+        write_image(snapshot.manifest.database_path.clone(), image.clone())?
         verify_image(snapshot.manifest.database_path.clone())?
-        snapshot_complete(mut state, snapshot.id, database_bytes, fragments)?
+        snapshot_complete_with_image(mut state, snapshot.id, image, fragments)?
     }
     match outcome {
         .Ok(value) => .Ok(value),

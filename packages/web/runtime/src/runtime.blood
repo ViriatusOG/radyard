@@ -76,7 +76,11 @@ priv fn session_csrf_ok(req: http.Request, context: PageContext, pairs: [(str, s
         && radyard.app.api.v1.AppApi.verify_csrf(context.session_token, submitted)
 }
 
-priv fn authorize_request(req: http.Request, permission: radyard.app.api.v1.Permission) -> Result<PageContext, http.Response>
+priv fn authorize_request_with_model(
+    req: http.Request,
+    permission: radyard.app.api.v1.Permission,
+    model: Option<str>,
+) -> Result<PageContext, http.Response>
     needs { radyard.app.api.v1.AppApi }
 {
     let session_token: str = request_cookie(req, "radyard_session")
@@ -87,11 +91,17 @@ priv fn authorize_request(req: http.Request, permission: radyard.app.api.v1.Perm
         _ => return .Err(redirect("/login")),
     }
     let context = context_from_session(session_token, session, theme(req))
-    let authorization = radyard.app.api.v1.AppApi.authorize(session_token, permission, Option.None)
+    let authorization = radyard.app.api.v1.AppApi.authorize(session_token, permission, model)
     if !authorization.allowed {
         return .Err(render_message(403, context, "Forbidden", "Your role does not have permission for this route."))
     }
     .Ok(context)
+}
+
+priv fn authorize_request(req: http.Request, permission: radyard.app.api.v1.Permission) -> Result<PageContext, http.Response>
+    needs { radyard.app.api.v1.AppApi }
+{
+    authorize_request_with_model(req, permission, Option.None)
 }
 
 priv fn handle_setup_get(req: http.Request) -> http.Response
@@ -183,9 +193,11 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
         .Updates => radyard.app.api.v1.AppApi.updates_view(),
         .Plugins => radyard.app.api.v1.AppApi.plugins_view(),
         .Restore => radyard.app.api.v1.AppApi.restore_view(),
+        .Backups => radyard.app.api.v1.AppApi.backups_view(),
         .Connect => radyard.app.api.v1.AppApi.connect_view(),
         .Benchmarks => radyard.app.api.v1.AppApi.benchmark_view(),
         .Harnesses => radyard.app.api.v1.AppApi.harness_view(),
+        .Playground => radyard.app.api.v1.AppApi.playground_view(context.session_token),
     }
     render_workspace(200, context, page, model)
 }
@@ -1416,6 +1428,214 @@ priv fn handle_harness_mutation(
     render_message(404, context, "Not found", "The requested harness operation does not exist.")
 }
 
+priv fn playground_error_status(error: radyard.app.api.v1.PlaygroundError) -> u16 {
+    match error {
+        .InvalidInput => 400u16
+        .InvalidSession => 401u16
+        .PermissionDenied | .InvalidApiKey | .KeyExpired | .KeyRevoked | .Forbidden => 403u16
+        .NotFound => 404u16
+        .Conflict | .ConcurrencyLimited | .QuotaExceeded => 409u16
+        .RateLimited => 429u16
+        .Unsupported | .Transport | .Cancelled => 503u16
+    }
+}
+
+priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi, std.sys.Random }
+    fails { std.os.Errno }
+{
+    let pairs = form_pairs(req)
+    let context = if operation == "chat" {
+        authorize_request_with_model(req, .UseModels, .Some(form_value(pairs, "model")))
+    } else {
+        authorize_request(req, .UseModels)
+    }
+    let context = match context {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The playground request did not pass its CSRF check.")
+    }
+    if operation == "chat" {
+        let token = new_token()?
+        let request_id: str = "playground-${token}"
+        let outcome: Result<radyard.app.api.v1.PlaygroundChatResponse, radyard.app.api.v1.PlaygroundError> =
+            try radyard.app.api.v1.AppApi.playground_chat(radyard.app.api.v1.PlaygroundChatRequest {
+                session_token: context.session_token.clone()
+                api_key: form_value(pairs, "api_key")
+                request_id
+                model: form_value(pairs, "model")
+                prompt: form_value(pairs, "prompt")
+                streaming: form_bool(pairs, "streaming")
+            })
+        return match outcome {
+            .Ok(response) => render_message(
+                200,
+                context,
+                "Playground response",
+                "request_id=${response.request_id}; model=${response.model}; status=${response.status}; done=${response.done}; chunks=${response.chunks.len()}; body=${response.body}; operation=${std.text.show(radyard.app.api.v1.AppApi.playground())}; persistence=${std.text.show(radyard.app.api.v1.AppApi.playground_persistence())}",
+            ),
+            .Err(error) => render_message(playground_error_status(error), context, "Playground request failed", std.text.show(error)),
+        }
+    }
+    if operation == "next" {
+        let outcome: Result<Option<radyard.app.api.v1.PlaygroundChunk>, radyard.app.api.v1.PlaygroundError> =
+            try radyard.app.api.v1.AppApi.playground_next(context.session_token, form_value(pairs, "request_id"))
+        return match outcome {
+            .Ok(.Some(chunk)) => render_message(
+                200,
+                context,
+                "Playground chunk",
+                "done=${chunk.done}; data=${chunk.data}",
+            ),
+            .Ok(.None) => render_message(200, context, "Playground stream ended", "The gateway returned no more chunks."),
+            .Err(error) => render_message(playground_error_status(error), context, "Playground stream failed", std.text.show(error)),
+        }
+    }
+    if operation == "cancel" {
+        let outcome: Result<radyard.app.api.v1.PlaygroundCancellation, radyard.app.api.v1.PlaygroundError> =
+            try radyard.app.api.v1.AppApi.playground_cancel(context.session_token, form_value(pairs, "request_id"))
+        return match outcome {
+            .Ok(result) => render_message(
+                200,
+                context,
+                "Playground request cancelled",
+                "request_id=${result.request_id}; cancelled=${result.cancelled}",
+            ),
+            .Err(error) => render_message(playground_error_status(error), context, "Playground cancellation failed", std.text.show(error)),
+        }
+    }
+    if operation == "finish" {
+        let outcome: Result<(), radyard.app.api.v1.PlaygroundError> =
+            try radyard.app.api.v1.AppApi.playground_finish(context.session_token, form_value(pairs, "request_id"))
+        return match outcome {
+            .Ok(()) => render_message(200, context, "Playground request finished", "The gateway request was finished."),
+            .Err(error) => render_message(playground_error_status(error), context, "Playground finish failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested playground operation does not exist.")
+}
+
+priv fn backup_error_status(error: radyard.app.api.v1.BackupError) -> u16 {
+    match error {
+        .InvalidInput => 400u16
+        .NotFound => 404u16
+        .InvalidTransition | .BackupBusy | .BackupTransaction | .BackupVerification => 409u16
+        .BackupTooLarge => 413u16
+        .BackupUnsupported | .PersistenceUnsupported | .BackupFailed | .HealthGateFailed | .ParticipantFailed | .ArtifactFailed => 503u16
+        .SnapshotFailed | .RetentionBlocked => 500u16
+    }
+}
+
+priv fn backup_archive_from_pairs(
+    pairs: [(str, str)],
+) -> Result<Vec<u8>, radyard.app.api.v1.BackupError> {
+    let encoded = form_value(pairs, "archive_base64")
+    if encoded.is_empty() { return .Err(.InvalidInput) }
+    if encoded.len() > radyard.app.api.v1.BACKUP_BASE64_FORM_CAP_BYTES {
+        return .Err(.BackupTooLarge)
+    }
+    let decoded: Result<Vec<u8>, radyard.app.api.v1.BackupError> = try {
+        .Ok(std.enc.base64_decode_vec(encoded, std.enc.Base64.Standard)?)
+    } catch {
+        _ => .Err(.InvalidInput),
+    }
+    let bytes: Vec<u8> = decoded?
+    if bytes.len() == 0u64 { return .Err(.InvalidInput) }
+    if bytes.len() > radyard.app.api.v1.BACKUP_ARCHIVE_CAP_BYTES {
+        return .Err(.BackupTooLarge)
+    }
+    .Ok(bytes)
+}
+
+priv fn backup_snapshot_id(pairs: [(str, str)]) -> Option<u64> {
+    let text = form_value(pairs, "snapshot_id")
+    if text.is_empty() { return .None }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        _ => .None,
+    }
+    parsed
+}
+
+priv fn handle_backup_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageRestores) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The backup request did not pass its CSRF check.")
+    }
+    if operation == "export" {
+        let .Some(snapshot_id) = backup_snapshot_id(pairs) else {
+            return render_message(400, context, "Invalid snapshot", "Enter a numeric snapshot ID.")
+        }
+        let outcome: Result<radyard.app.api.v1.BackupExport, radyard.app.api.v1.BackupError> =
+            try radyard.app.api.v1.AppApi.export_backup(snapshot_id)
+        return match outcome {
+            .Ok(export) => secure_response(
+                http.Response.bytes(200, export.bytes)
+                    .with_content_type("application/json")
+                    .with_header("Content-Disposition", "attachment; filename=\"radyard-backup-${export.snapshot_id}.json\"")
+                    .with_header("X-Radyard-Backup-Checksum", export.checksum),
+            ),
+            .Err(error) => render_message(backup_error_status(error), context, "Backup export failed", std.text.show(error)),
+        }
+    }
+    if operation == "inspect" {
+        let decoded = backup_archive_from_pairs(pairs)
+        return match decoded {
+            .Err(error) => render_message(backup_error_status(error), context, "Backup inspection failed", std.text.show(error)),
+            .Ok(bytes) => {
+                let outcome: Result<radyard.app.api.v1.BackupMetadata, radyard.app.api.v1.BackupError> =
+                    try radyard.app.api.v1.AppApi.inspect_backup(bytes.view_of())
+                match outcome {
+                    .Ok(metadata) => render_message(
+                        200,
+                        context,
+                        "Backup inspection",
+                        "format=${metadata.format}; format_version=${metadata.format_version}; source_snapshot_id=${metadata.source_snapshot_id}; database_path=${metadata.database_path}; database_bytes=${metadata.database_bytes}; entries=${metadata.entry_count}; payload_bytes=${metadata.payload_bytes}; checksum_algorithm=BLAKE3; operation=${std.text.show(radyard.app.api.v1.AppApi.backup())}; persistence=${std.text.show(radyard.app.api.v1.AppApi.backup_persistence())}",
+                    ),
+                    .Err(error) => render_message(backup_error_status(error), context, "Backup inspection failed", std.text.show(error)),
+                }
+            },
+        }
+    }
+    if operation == "import" {
+        let decoded = backup_archive_from_pairs(pairs)
+        return match decoded {
+            .Err(error) => render_message(backup_error_status(error), context, "Backup import failed", std.text.show(error)),
+            .Ok(bytes) => {
+                let database_path = form_value(pairs, "database_path")
+                if database_path.is_empty() {
+                    return render_message(400, context, "Invalid destination", "Enter an absolute destination database path.")
+                }
+                let outcome: Result<radyard.app.api.v1.BackupImportResult, radyard.app.api.v1.BackupError> =
+                    try radyard.app.api.v1.AppApi.import_backup(radyard.app.api.v1.BackupImportRequest {
+                        bytes
+                        expected_checksum: optional_form_value(pairs, "expected_checksum")
+                        database_path
+                    })
+                match outcome {
+                    .Ok(result) => render_message(
+                        200,
+                        context,
+                        "Backup imported and snapshot registered",
+                        "snapshot_id=${result.snapshot.id}; status=${std.text.show(result.snapshot.status)}; checksum=${result.checksum}; database_path=${result.metadata.database_path}; persistence=${std.text.show(radyard.app.api.v1.AppApi.backup_persistence())}; note=restore separately from Restore points",
+                    ),
+                    .Err(error) => render_message(backup_error_status(error), context, "Backup import failed", std.text.show(error)),
+                }
+            },
+        }
+    }
+    render_message(404, context, "Not found", "The requested backup operation does not exist.")
+}
+
 priv fn dispatch(req: http.Request) -> http.Response
     needs { radyard.app.api.v1.AppApi, std.sys.Random }
     fails { radyard.app.api.v1.AuthError, std.os.Errno }
@@ -1489,6 +1709,17 @@ priv fn dispatch(req: http.Request) -> http.Response
         59u32 => handle_harness_mutation(req, .ManageHarnesses, "snapshot")?,
         60u32 => handle_harness_mutation(req, .ManageHarnesses, "restore")?,
         61u32 => handle_harness_mutation(req, .UseHarnesses, "data")?,
+        // Phase 8 playground routes are appended; IDs 0-61 are unchanged.
+        62u32 => handle_workspace(req, .Playground, .ReadDashboard),
+        63u32 => handle_playground_mutation(req, "chat")?,
+        64u32 => handle_playground_mutation(req, "next")?,
+        65u32 => handle_playground_mutation(req, "cancel")?,
+        66u32 => handle_playground_mutation(req, "finish")?,
+        // Phase 8 backup routes are appended; IDs 0-66 are unchanged.
+        67u32 => handle_workspace(req, .Backups, .ManageRestores),
+        68u32 => handle_backup_mutation(req, "export"),
+        69u32 => handle_backup_mutation(req, "inspect"),
+        70u32 => handle_backup_mutation(req, "import"),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -1568,6 +1799,17 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("POST", "/harnesses/snapshot", .ManageHarnesses),
         protected_route("POST", "/harnesses/restore", .ManageHarnesses),
         protected_route("POST", "/harnesses/data", .UseHarnesses),
+        // Phase 8 playground routes are appended; existing route IDs 0-61 remain stable.
+        protected_route("GET", "/playground", .ReadDashboard),
+        protected_route("POST", "/playground/chat", .UseModels),
+        protected_route("POST", "/playground/next", .UseModels),
+        protected_route("POST", "/playground/cancel", .UseModels),
+        protected_route("POST", "/playground/finish", .UseModels),
+        // Phase 8 backup routes are appended; existing route IDs 0-66 remain stable.
+        protected_route("GET", "/backups", .ManageRestores),
+        protected_route("POST", "/backups/export", .ManageRestores),
+        protected_route("POST", "/backups/inspect", .ManageRestores),
+        protected_route("POST", "/backups/import", .ManageRestores),
     ]
 }
 

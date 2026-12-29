@@ -13,7 +13,7 @@ pub struct PageContext {
 }
 
 @derive(Copy)
-pub enum WorkspacePage { Dashboard, Models, Presets, Updates, Plugins, Restore, Connect, Benchmarks, Harnesses }
+pub enum WorkspacePage { Dashboard, Models, Presets, Updates, Plugins, Restore, Backups, Connect, Benchmarks, Harnesses, Playground }
 
 priv struct FormCopy {
     title: str
@@ -98,6 +98,8 @@ pub fn secure_response(move response: http.Response) -> http.Response {
     response
         .with_header("Content-Security-Policy", SECURITY_POLICY)
         .with_header("X-Content-Type-Options", "nosniff")
+        .with_header("X-Frame-Options", "DENY")
+        .with_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
         .with_header("Referrer-Policy", "no-referrer")
         .with_header("Cache-Control", "no-store")
 }
@@ -152,9 +154,11 @@ priv fn page_id(page: WorkspacePage) -> str {
         .Updates => "updates",
         .Plugins => "plugins",
         .Restore => "restore",
+        .Backups => "backups",
         .Connect => "connect",
         .Benchmarks => "benchmarks",
         .Harnesses => "harnesses",
+        .Playground => "playground",
     }
 }
 
@@ -166,9 +170,11 @@ priv fn page_title(page: WorkspacePage) -> str {
         .Updates => "Updates & restore",
         .Plugins => "Plugins",
         .Restore => "Restore points",
+        .Backups => "Backup export / import",
         .Connect => "Connect an app",
         .Benchmarks => "Benchmarks",
         .Harnesses => "Harnesses",
+        .Playground => "Chat playground",
     }
 }
 
@@ -208,9 +214,11 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     push_nav_link(mut b, active, "/updates", "Updates & restore")
     push_nav_link(mut b, active, "/plugins", "Plugins")
     push_nav_link(mut b, active, "/restore", "Restore points")
+    push_nav_link(mut b, active, "/backups", "Backups")
     push_nav_link(mut b, active, "/connect", "Connect an app")
     push_nav_link(mut b, active, "/benchmarks", "Benchmarks")
     push_nav_link(mut b, active, "/harnesses", "Harnesses")
+    push_nav_link(mut b, active, "/playground", "Playground")
     b.raw_trusted("</nav></header>")
     if context.authenticated {
         b.raw_trusted("<div class=\"account\"><span class=\"muted\">Signed in as ")
@@ -356,6 +364,17 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"actions\"><button type=\"submit\">Rollback</button></div></form></div>")
         },
+        .Backups => {
+            b.raw_trusted("<div class=\"panel\"><h3>Export a portable backup</h3><p class=\"muted\">Export creates a versioned JSON archive with BLAKE3 checksums. The server requires ManageRestores and CSRF; volatile or simulated state is labeled above.</p><form method=\"post\" action=\"/backups/export\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Download backup</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Inspect an archive</h3><p class=\"muted\">Paste the archive as padded standard Base64. Inspection validates format, paths, entry checksums, metadata, and the 128 MiB cap without importing it.</p><form method=\"post\" action=\"/backups/inspect\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field wide\">Base64 archive<textarea name=\"archive_base64\" required></textarea></label><div class=\"actions\"><button type=\"submit\">Inspect backup</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Import and register a snapshot</h3><p class=\"muted\">Import verifies the optional expected checksum and writes through the composed database adapter. It registers a snapshot; use Restore points to perform the separate restore operation.</p><form method=\"post\" action=\"/backups/import\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field wide\">Base64 archive<textarea name=\"archive_base64\" required></textarea></label><label class=\"field\">Expected BLAKE3 checksum (optional)<input name=\"expected_checksum\"></label><label class=\"field\">Destination database path<input name=\"database_path\" placeholder=\"/var/lib/radyard/radyard.db\" required></label></div><div class=\"actions\"><button type=\"submit\">Import backup</button></div></form></div>")
+        },
         .Connect => {
             let base_url: str = view_value(model, "Base URL")
             let api_key: str = view_value(model, "API key")
@@ -406,6 +425,18 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label></div><div class=\"actions\"><button type=\"submit\">Restore snapshot</button></div></form></div>")
         },
+        .Playground => {
+            b.raw_trusted("<div class=\"panel\"><h3>Single-turn chat playground</h3><p class=\"muted\">The server checks UseModels for the selected model and verifies that the gateway key belongs to the signed-in user. Responses are raw upstream data; no history is persisted by this page.</p><form method=\"post\" action=\"/playground/chat\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" placeholder=\"model-name\" required></label><label class=\"field\">Gateway API key<input name=\"api_key\" required></label><label class=\"field wide\">Prompt<textarea name=\"prompt\" required></textarea></label><label class=\"field\">Streaming<input name=\"streaming\" type=\"checkbox\" value=\"true\"></label></div><div class=\"actions\"><button type=\"submit\">Send through gateway</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Stream and cancel</h3><p class=\"muted\">These forms use the existing pull-based gateway contracts. Browser SSE and WebSocket delivery are not claimed by this server-rendered page.</p><form method=\"post\" action=\"/playground/next\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Request ID<input name=\"request_id\" required></label><div class=\"actions\"><button type=\"submit\">Next chunk</button></div></form><form method=\"post\" action=\"/playground/finish\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Request ID<input name=\"request_id\" required></label><div class=\"actions\"><button type=\"submit\">Finish request</button></div></form><form method=\"post\" action=\"/playground/cancel\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Request ID<input name=\"request_id\" required></label><div class=\"actions\"><button type=\"submit\">Cancel request</button></div></form></div>")
+        },
     }
 }
 
@@ -438,7 +469,7 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
     b.raw_trusted("</div><div>")
     push_workspace_forms(mut b, page, context, model)
     b.raw_trusted("</div></div></section>")
-    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else { "/connect" }
+    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Backups { "/backups" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else if page is .Playground { "/playground" } else { "/connect" }
     render_page(status, context, active, page_title(page), b.finish())
 }
 

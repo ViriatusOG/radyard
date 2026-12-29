@@ -225,6 +225,20 @@ layer ContractProbe: AppApi {
         probe_restore_result()
     }
     fn rollback() -> RestoreResult fails { RestoreError } { probe_restore_result() }
+    fn backup() -> OperationStatus { .Simulated }
+    fn backup_persistence() -> PersistenceStatus { .Volatile }
+    fn export_backup(snapshot_id: u64) -> BackupExport fails { BackupError } {
+        if snapshot_id == 0u64 { fail BackupError.NotFound }
+        fail BackupError.BackupUnsupported
+    }
+    fn inspect_backup(bytes: [u8]) -> BackupMetadata fails { BackupError } {
+        if bytes.len() == 0u64 { fail BackupError.InvalidInput }
+        fail BackupError.BackupUnsupported
+    }
+    fn import_backup(request: BackupImportRequest) -> BackupImportResult fails { BackupError } {
+        if request.database_path.is_empty() { fail BackupError.InvalidInput }
+        fail BackupError.BackupUnsupported
+    }
     fn setup_status() -> SetupState { .Required }
     fn begin_setup() -> SetupResult fails { AuthError } {
         SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
@@ -250,6 +264,7 @@ layer ContractProbe: AppApi {
     fn presets_view() -> ViewModel { probe_view("presets") }
     fn updates_view() -> ViewModel { probe_view("updates") }
     fn restore_view() -> ViewModel { probe_view("restore") }
+    fn backups_view() -> ViewModel { probe_view("backups") }
     fn connect_view() -> ViewModel { probe_view("connect") }
     fn plugins() -> OperationStatus { .Simulated }
     fn gateway_persistence() -> PersistenceStatus { .Volatile }
@@ -294,6 +309,42 @@ layer ContractProbe: AppApi {
         fail GatewayError.Unsupported
     }
     fn gateway_user_quota(user_id: u64) -> GatewayQuota fails { GatewayError } { fail GatewayError.Unsupported }
+    fn playground() -> OperationStatus { .Simulated }
+    fn playground_persistence() -> PersistenceStatus { .Volatile }
+    fn playground_chat(
+        request: PlaygroundChatRequest,
+    ) -> PlaygroundChatResponse fails { PlaygroundError } {
+        if request.session_token.is_empty() || request.api_key.is_empty() {
+            fail PlaygroundError.InvalidInput
+        }
+        PlaygroundChatResponse {
+            request_id: request.request_id.clone()
+            model: request.model.clone()
+            status: 200u16
+            content_type: "application/json".clone()
+            body: "{\"fake\":true}".clone()
+            chunks: []
+            done: true
+        }
+    }
+    fn playground_next(
+        session_token: str,
+        request_id: str,
+    ) -> Option<PlaygroundChunk> fails { PlaygroundError } {
+        if session_token.is_empty() { fail PlaygroundError.InvalidSession }
+        .Some(PlaygroundChunk { data: "fake".clone(), done: true })
+    }
+    fn playground_finish(session_token: str, request_id: str) fails { PlaygroundError } {
+        if session_token.is_empty() { fail PlaygroundError.InvalidSession }
+    }
+    fn playground_cancel(
+        session_token: str,
+        request_id: str,
+    ) -> PlaygroundCancellation fails { PlaygroundError } {
+        if session_token.is_empty() { fail PlaygroundError.InvalidSession }
+        PlaygroundCancellation { request_id: request_id.clone(), cancelled: true }
+    }
+    fn playground_view(session_token: str) -> ViewModel { probe_view("playground") }
     fn plugin_principal(session_token: str) -> PluginPrincipal fails { AuthError } {
         PluginPrincipal { subject: "admin-probe".clone(), admin: true }
     }
@@ -426,6 +477,7 @@ test "app api v1 simulated contract" {
         assert AppApi.updates() is .Simulated
         assert AppApi.plugins() is .Simulated
         assert AppApi.restore() is .Simulated
+        assert AppApi.backup() is .Simulated
         assert AppApi.benchmark() is .Simulated
         assert AppApi.harness() is .Simulated
     }
@@ -450,6 +502,7 @@ test "app api v1 restore contract keeps simulated persistence explicit" {
     provide { ContractProbe } {
         assert AppApi.restore_persistence() is .Volatile
         assert AppApi.restore_durable_status() is .Unimplemented
+        assert AppApi.backup_persistence() is .Volatile
         let point = AppApi.create_snapshot(probe_snapshot_request())?
         assert point.id == 1u64 && point.last_known_good
         assert point.database_bytes == 18u64

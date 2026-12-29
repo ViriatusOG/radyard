@@ -1,0 +1,75 @@
+namespace radyard.server
+
+// These wire-only records keep credentials and request IDs out of the
+// OpenAI-compatible upstream body while using Blood's JSON encoder.
+@derive(std.Json)
+priv struct PlaygroundWireMessage {
+    role: str
+    content: str
+}
+
+@derive(std.Json)
+priv struct PlaygroundWireCompletion {
+    model: str
+    messages: Vec<PlaygroundWireMessage>
+    stream: bool
+}
+
+pub fn playground_payload(model: str, prompt: str, streaming: bool) -> str {
+    std.json.encode(PlaygroundWireCompletion {
+        model: model.clone()
+        messages: [PlaygroundWireMessage { role: "user", content: prompt.clone() }]
+        stream: streaming
+    })
+}
+
+pub fn map_playground_auth_error(error: radyard.auth.api.v1.AuthError) -> radyard.app.api.v1.PlaygroundError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .InvalidCredentials | .InvalidSession | .SessionExpired | .SessionRevoked => .InvalidSession
+        .Forbidden => .Forbidden
+        .NotFound => .NotFound
+        .AlreadyExists | .SetupComplete => .Conflict
+        .PasswordFailed | .RandomFailed => .Transport
+        .RateLimited => .RateLimited
+    }
+}
+
+pub fn map_playground_gateway_error(error: radyard.gateway.api.v1.GatewayError) -> radyard.app.api.v1.PlaygroundError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .InvalidApiKey => .InvalidApiKey
+        .KeyExpired => .KeyExpired
+        .KeyRevoked => .KeyRevoked
+        .Forbidden => .Forbidden
+        .NotFound => .NotFound
+        .RateLimited => .RateLimited
+        .ConcurrencyLimited => .ConcurrencyLimited
+        .QuotaExceeded => .QuotaExceeded
+        .Conflict => .Conflict
+        .Unsupported => .Unsupported
+        .Transport | .HashFailed | .RandomFailed => .Transport
+        .Cancelled => .Cancelled
+    }
+}
+
+pub fn app_playground_chunk(chunk: radyard.gateway.api.v1.ProxyChunk) -> radyard.app.api.v1.PlaygroundChunk {
+    radyard.app.api.v1.PlaygroundChunk { data: chunk.data.clone(), done: chunk.done }
+}
+
+pub fn app_playground_response(
+    request: radyard.app.api.v1.PlaygroundChatRequest,
+    response: radyard.gateway.api.v1.ProxyResponse,
+) -> radyard.app.api.v1.PlaygroundChatResponse {
+    let chunks: Vec<radyard.app.api.v1.PlaygroundChunk> = []
+    for chunk in response.chunks.clone() { chunks.push(app_playground_chunk(chunk)) }
+    radyard.app.api.v1.PlaygroundChatResponse {
+        request_id: request.request_id.clone()
+        model: request.model.clone()
+        status: response.status
+        content_type: response.content_type.clone()
+        body: response.body.clone()
+        chunks
+        done: response.done
+    }
+}

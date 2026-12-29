@@ -250,6 +250,14 @@ pub service AppApi {
     fn restore_snapshot(snapshot_id: u64) -> RestoreResult fails { RestoreError }
     fn rollback() -> RestoreResult fails { RestoreError }
 
+    // Phase 8 portable backup use cases cross the façade as application-owned
+    // DTOs. BackupService remains behind the server composition root.
+    fn backup() -> OperationStatus
+    fn backup_persistence() -> PersistenceStatus
+    fn export_backup(snapshot_id: u64) -> BackupExport fails { BackupError }
+    fn inspect_backup(bytes: [u8]) -> BackupMetadata fails { BackupError }
+    fn import_backup(request: BackupImportRequest) -> BackupImportResult fails { BackupError }
+
     // Benchmark use cases cross the façade as application-owned DTOs. Operation,
     // live-adapter, durable, restore, and persistence statuses remain separate.
     fn benchmark_persistence() -> PersistenceStatus
@@ -310,6 +318,25 @@ pub service AppApi {
     fn gateway_usage_summary_for_key(key_id: u64) -> GatewayUsageSummary fails { GatewayError }
     fn set_gateway_user_quota(user_id: u64, quota: GatewayQuota) -> GatewayQuota fails { GatewayError }
     fn gateway_user_quota(user_id: u64) -> GatewayQuota fails { GatewayError }
+
+    // Phase 8 playground use cases reuse the public gateway proxy contract.
+    // The server resolves the session and checks UseModels for the selected
+    // model before any upstream request is sent.
+    fn playground() -> OperationStatus
+    fn playground_persistence() -> PersistenceStatus
+    fn playground_chat(
+        request: PlaygroundChatRequest,
+    ) -> PlaygroundChatResponse fails { PlaygroundError }
+    fn playground_next(
+        session_token: str,
+        request_id: str,
+    ) -> Option<PlaygroundChunk> fails { PlaygroundError }
+    fn playground_finish(session_token: str, request_id: str) fails { PlaygroundError }
+    fn playground_cancel(
+        session_token: str,
+        request_id: str,
+    ) -> PlaygroundCancellation fails { PlaygroundError }
+    fn playground_view(session_token: str) -> ViewModel
 
     // Plugin mutations accept a principal resolved by the server from the session,
     // rather than trusting an admin flag supplied by a browser form.
@@ -429,6 +456,7 @@ pub service AppApi {
     fn updates_view() -> ViewModel
     fn plugins_view() -> ViewModel
     fn restore_view() -> ViewModel
+    fn backups_view() -> ViewModel
     fn connect_view() -> ViewModel
     fn benchmark_view() -> ViewModel
     fn harness_view() -> ViewModel
