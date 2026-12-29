@@ -1,6 +1,6 @@
 namespace radyard.core.api.v1
 
-/// Phase 1 contract status. Implementations must not report Ready until their operation exists.
+/// Lifecycle of an operation, kept separate from the api/v1 contract version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus {
     Ready
@@ -8,7 +8,136 @@ pub enum OperationStatus {
     Simulated
 }
 
-/// Version 1 core contract probe; the full core services are added with their implementations.
+/// Errors shared by the core services. Durable host operations use Unsupported explicitly.
+@derive(Copy, Eq, Show)
+pub enum CoreError {
+    InvalidConfig
+    MissingConfig
+    InvalidEvent
+    InvalidJob
+    JobNotFound
+    Unsupported
+}
+
+/// A typed configuration value; strings are owned values at the API boundary.
+@derive(Eq, Show)
+pub enum ConfigValue {
+    Text(str)
+    Number(u64)
+    Boolean(bool)
+}
+
+@derive(Eq, Show)
+pub struct ConfigEntry {
+    pub key: str
+    pub value: ConfigValue
+}
+
+/// Version 1 configuration contract. Implementations may be memory-backed, but must not
+/// silently claim that a host file or database was updated.
+pub service Config {
+    fn get(key: str) -> ConfigValue fails { CoreError }
+    fn set(key: str, value: ConfigValue) fails { CoreError }
+    fn entries() -> Vec<ConfigEntry>
+    fn clear_config()
+}
+
+@derive(Copy, Eq, Show)
+pub enum LogLevel {
+    Debug
+    Info
+    Warn
+    Error
+}
+
+@derive(Eq, Show)
+pub struct LogRecord {
+    pub level: LogLevel
+    pub message: str
+}
+
+/// Version 1 logging contract. The supplied layers are deterministic in-memory loggers;
+/// a host sink can be added later without changing this interface.
+pub service Logger {
+    fn log(level: LogLevel, message: str)
+    fn records() -> Vec<LogRecord>
+    fn clear_logs()
+}
+
+/// Core-owned event variants. Other modules extend this versioned contract rather than
+/// importing another module's runtime or exposing an untyped browser event API.
+@derive(Eq, Show)
+pub enum EventPayload {
+    ConfigChanged { key: str, value: str },
+    JobQueued { job_id: u64 },
+    JobSucceeded { job_id: u64 },
+    JobFailed { job_id: u64 },
+    Custom { type_name: str, body: str },
+}
+
+/// Version 1 internal event envelope. Sequence numbers are per aggregate, not global.
+@derive(Eq, Show)
+pub struct EventEnvelope {
+    pub schema_version: u64
+    pub topic: str
+    pub payload: EventPayload
+    pub event_id: str
+    pub timestamp: u64
+    pub trace_id: str
+    pub causation_id: str
+    pub aggregate_id: str
+    pub sequence: u64
+}
+
+@derive(Eq, Show)
+pub struct EventReceipt {
+    pub event_id: str
+    pub duplicate: bool
+    pub sequence: u64
+}
+
+/// Version 1 typed event bus. Publish is idempotent by event_id and rejects sequence
+/// regression within an aggregate. Drain removes only the selected topic's pending events.
+pub service EventBus {
+    fn publish(envelope: EventEnvelope) -> EventReceipt fails { CoreError }
+    fn drain(topic: str) -> Vec<EventEnvelope>
+    fn events(topic: str) -> Vec<EventEnvelope>
+}
+
+@derive(Copy, Eq, Show)
+pub enum JobStatus {
+    Queued
+    Running
+    Succeeded
+    Failed
+    Cancelled
+}
+
+@derive(Eq, Show)
+pub struct Job {
+    pub id: u64
+    pub kind: str
+    pub payload: str
+    pub status: JobStatus
+    pub attempts: u64
+    pub max_attempts: u64
+}
+
+/// Version 1 job queue contract. A caller claims a job, runs its module-owned handler,
+/// and then completes, fails, or cancels it through this API.
+pub service JobQueue {
+    fn enqueue(kind: str, payload: str, max_attempts: u64) -> Job fails { CoreError }
+    fn claim() -> Option<Job>
+    fn complete(job_id: u64) -> Job fails { CoreError }
+    fn fail_job(job_id: u64) -> Job fails { CoreError }
+    fn cancel(job_id: u64) -> Job fails { CoreError }
+    fn get_job(job_id: u64) -> Job fails { CoreError }
+    fn list_jobs() -> Vec<Job>
+}
+
+/// Compatibility probe plus an explicit durable-migration capability boundary.
 pub service CoreApi {
     fn status() -> OperationStatus
+    fn durable_status() -> OperationStatus
+    fn migrate() fails { CoreError }
 }

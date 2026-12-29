@@ -25,4 +25,4 @@ All phase work, commits, and pushes belong on `next`. `main` is production-ready
 
 ## Current verification
 
-Phase 0 research and the Phase 1 workspace/design checkpoint are complete. The integrated `make verify` gate passed the architecture check, `blood check`, and 31/31 tests. Server and radctl skeleton binaries build and intentionally exit 2 because their operations are not implemented yet. No application runtime, hardware, browser E2E, or production release pass is claimed yet.
+Phase 0 research and the Phase 1/Phase 2 checkpoints are complete. The integrated `make verify` gate passed the architecture check, `blood check`, and 48/48 tests. The Phase 2 server builds and its live smoke test returned health 200 and redirected the dashboard to first-run setup with 303. Other domain modules remain explicit unimplemented skeletons; no hardware, browser E2E, or production release pass is claimed yet.

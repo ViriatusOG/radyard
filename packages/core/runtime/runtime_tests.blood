@@ -1,7 +1,54 @@
-namespace radyard.core.runtime
+namespace radyard.core.api.v1
 
-test "core runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.core.api.v1.CoreApi.status() is .Unimplemented
+test "core runtime implements memory services and reports durable status" {
+    provide { radyard.core.runtime.Runtime } {
+        assert CoreApi.status() is .Ready
+        assert CoreApi.durable_status() is .Unimplemented
+        Config.set("feature.enabled", ConfigValue.Boolean(true))?
+        let enabled: ConfigValue = Config.get("feature.enabled")?
+        assert enabled == ConfigValue.Boolean(true)
+        Logger.log(LogLevel.Warn, "runtime-warning")
+        assert Logger.records().len() == 1u64
+    }
+}
+
+test "core runtime rejects sequence regression and retries failed jobs" {
+    provide { radyard.core.runtime.Runtime } {
+        let first: EventEnvelope = EventEnvelope {
+            schema_version: 1u64,
+            topic: "core.runtime",
+            payload: EventPayload.JobQueued { job_id: 1u64 },
+            event_id: "runtime-event-1",
+            timestamp: 1u64,
+            trace_id: "trace-1",
+            causation_id: "",
+            aggregate_id: "aggregate-1",
+            sequence: 2u64,
+        }
+        let _: EventReceipt = EventBus.publish(first)?
+        let regression: bool = try {
+            EventBus.publish(EventEnvelope {
+                schema_version: 1u64,
+                topic: "core.runtime",
+                payload: EventPayload.JobQueued { job_id: 2u64 },
+                event_id: "runtime-event-2",
+                timestamp: 2u64,
+                trace_id: "trace-2",
+                causation_id: "",
+                aggregate_id: "aggregate-1",
+                sequence: 1u64,
+            })?
+            false
+        } catch {
+            CoreError.InvalidEvent => true,
+            _ => ?,
+        }
+        assert regression
+
+        let job: Job = JobQueue.enqueue("download", "model", 1u64)?
+        assert JobQueue.claim() is .Some(_)
+        let failed: Job = JobQueue.fail_job(job.id)?
+        assert failed.status is .Failed
+        assert JobQueue.list_jobs().len() == 1u64
     }
 }

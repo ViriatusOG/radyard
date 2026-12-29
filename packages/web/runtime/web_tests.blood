@@ -1,7 +1,90 @@
 namespace radyard.web.runtime
 
-test "web runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.web.api.v1.WebRoutes.status() is .Unimplemented
+priv fn body_text(response: http.Response) -> str {
+    let bytes: [u8] = http.Body.as_bytes(response.body)
+    std.bytes.to_str(bytes) ?? ""
+}
+
+priv fn admin_headers() -> str {
+    "Cookie: radyard_session=session-probe; radyard_csrf=csrf-probe\r\n"
+}
+
+priv fn viewer_headers() -> str {
+    "Cookie: radyard_session=viewer-session; radyard_csrf=viewer-csrf\r\n"
+}
+
+test "web runtime exposes the complete route contract" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let routes = radyard.web.api.v1.WebRoutes.route_table()
+        assert radyard.web.api.v1.WebRoutes.status() is .Ready
+        assert routes.len() == 24u64
+        assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
+        assert routes[22].path == "/health" && routes[22].permission is .None
+    }
+}
+
+test "first run setup is gated and uses a one-time token" {
+    provide { radyard.web.fake.FakeApp(true), std.sys.Random.Fixed, Runtime } {
+        let dashboard = http.call(.Get, "/")
+        assert dashboard.status == 303u16
+        assert dashboard.header("Location") == .Some("/setup")
+        let setup = http.call(.Get, "/setup")
+        assert setup.status == 200u16
+        assert setup.headers.contains("Set-Cookie: radyard_login_csrf=")
+        assert setup.headers.contains("Secure") && setup.headers.contains("HttpOnly") && setup.headers.contains("SameSite=Lax")
+        let body = body_text(setup)
+        assert body.contains("One-time setup token") && body.contains("setup-probe")
+        assert !body.contains("https://unpkg.com")
+    }
+}
+
+test "login sets secure cookies and dashboard escapes untrusted values" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let csrf: str = new_token()?
+        let login = http.call(.Post, "/login", "Cookie: radyard_login_csrf=${csrf}\r\n", "csrf_token=${csrf}&username=admin&password=password")
+        assert login.status == 303u16
+        assert login.headers.contains("Set-Cookie: radyard_session=session-probe")
+        assert login.headers.contains("Set-Cookie: radyard_csrf=csrf-probe")
+        assert login.headers.contains("Secure") && login.headers.contains("HttpOnly") && login.headers.contains("SameSite=Lax")
+        let dashboard = http.call(.Get, "/", admin_headers())
+        assert dashboard.status == 200u16
+        let body = body_text(dashboard)
+        assert body.contains("Overview") && body.contains("&lt;unsafe&gt; &amp; unavailable")
+        assert !body.contains("<unsafe>")
+        assert body.contains("data-theme=\"light\"")
+    }
+}
+
+test "logout requires CSRF and clears authentication cookies" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let rejected = http.call(.Post, "/logout", admin_headers(), "csrf_token=wrong")
+        assert rejected.status == 403u16
+        let logout = http.call(.Post, "/logout", admin_headers(), "csrf_token=csrf-probe")
+        assert logout.status == 303u16
+        assert logout.headers.contains("radyard_session=;")
+        assert logout.headers.contains("Max-Age=0")
+    }
+}
+
+test "server permissions deny viewer API administration" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let denied = http.call(.Get, "/connect", viewer_headers())
+        assert denied.status == 403u16
+        let allowed = http.call(.Get, "/models", viewer_headers())
+        assert allowed.status == 200u16
+        let mutation = http.call(.Post, "/connect/keys", viewer_headers(), "csrf_token=viewer-csrf")
+        assert mutation.status == 403u16
+    }
+}
+
+test "theme preference is persistent and health is public" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let theme = http.call(.Get, "/theme/dark")
+        assert theme.status == 303u16
+        assert theme.headers.contains("radyard_theme=dark")
+        let dashboard = http.call(.Get, "/", "Cookie: radyard_session=session-probe; radyard_csrf=csrf-probe; radyard_theme=dark\r\n")
+        assert body_text(dashboard).contains("data-theme=\"dark\"")
+        let health = http.call(.Get, "/health")
+        assert health.status == 200u16 && body_text(health) == "ok\n"
     }
 }

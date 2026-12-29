@@ -1,5 +1,29 @@
 namespace radyard.app.api.v1
 
+priv fn probe_login() -> LoginResult {
+    LoginResult {
+        session_token: "session-probe",
+        csrf_token: "csrf-probe",
+        user: User {
+            id: 1u64,
+            username: "admin-probe",
+            role: .Admin,
+            active: true,
+            created_at_ns: 0i64,
+        },
+        expires_at_ns: 1i64,
+    }
+}
+
+priv fn probe_view(title: str) -> ViewModel {
+    ViewModel {
+        status: .Unimplemented,
+        title: title.clone(),
+        description: "explicit contract probe",
+        rows: [],
+    }
+}
+
 layer ContractProbe: AppApi {
     fn dashboard() -> OperationStatus { .Simulated }
     fn models() -> OperationStatus { .Simulated }
@@ -9,6 +33,32 @@ layer ContractProbe: AppApi {
     fn restore() -> OperationStatus { .Simulated }
     fn benchmark() -> OperationStatus { .Simulated }
     fn harness() -> OperationStatus { .Simulated }
+    fn setup_status() -> SetupState { .Required }
+    fn begin_setup() -> SetupResult fails { AuthError } {
+        SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
+    }
+    fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError } { probe_login() }
+    fn login(username: str, password: str) -> LoginResult fails { AuthError } { probe_login() }
+    fn logout(session_token: str) fails { AuthError } {}
+    fn resolve_session(session_token: str) -> SessionInfo fails { AuthError } {
+        SessionInfo {
+            user_id: 1u64,
+            username: "admin-probe",
+            role: .Admin,
+            csrf_token: "csrf-probe",
+            expires_at_ns: 1i64,
+        }
+    }
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool { true }
+    fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization {
+        Authorization { allowed: true, reason: .Allowed }
+    }
+    fn dashboard_view() -> ViewModel { probe_view("dashboard") }
+    fn models_view() -> ViewModel { probe_view("models") }
+    fn presets_view() -> ViewModel { probe_view("presets") }
+    fn updates_view() -> ViewModel { probe_view("updates") }
+    fn restore_view() -> ViewModel { probe_view("restore") }
+    fn connect_view() -> ViewModel { probe_view("connect") }
 }
 
 test "app api v1 simulated contract" {
@@ -21,5 +71,16 @@ test "app api v1 simulated contract" {
         assert AppApi.restore() is .Simulated
         assert AppApi.benchmark() is .Simulated
         assert AppApi.harness() is .Simulated
+    }
+}
+
+test "app api v1 exposes auth and explicit view contracts" {
+    provide { ContractProbe } {
+        assert AppApi.setup_status() is .Required
+        assert AppApi.verify_csrf("session-probe", "csrf-probe")
+        assert AppApi.authorize("session-probe", .ReadDashboard, Option.None).allowed
+        assert AppApi.resolve_session("session-probe")?.username == "admin-probe"
+        assert AppApi.dashboard_view().status is .Unimplemented
+        assert AppApi.connect_view().title == "connect"
     }
 }

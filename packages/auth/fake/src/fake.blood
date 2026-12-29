@@ -1,6 +1,27 @@
 namespace radyard.auth.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.auth.api.v1.AuthService {
+/// Deterministic password service for offline contract tests. It is not used by the live runtime.
+priv layer FakePasswords: radyard.auth.api.v1.PasswordService {
+    fn hash(password: str, salt: str) -> str fails { radyard.auth.api.v1.AuthError } {
+        if salt.len() < 8u64 { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        "fake:${password}"
+    }
+    fn verify(encoded: str, password: str) -> bool fails { radyard.auth.api.v1.AuthError } {
+        encoded == "fake:${password}"
+    }
+}
+
+/// Reports the fake status while forwarding every other operation to the real domain runtime.
+priv layer FakeAuth: radyard.auth.api.v1.AuthService needs { radyard.auth.api.v1.AuthService } {
     fn status() -> radyard.auth.api.v1.OperationStatus { .Simulated }
+    ..
+}
+
+/// Each `provide { radyard.auth.fake.Fake }` creates isolated state with deterministic host effects.
+pub bundle Fake = {
+    radyard.auth.runtime.Runtime,
+    FakeAuth,
+    FakePasswords,
+    std.sys.Clock.Test,
+    radyard.auth.runtime.DeterministicRandom,
 }

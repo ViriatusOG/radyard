@@ -8,6 +8,120 @@ pub enum OperationStatus {
     Simulated
 }
 
+// Web-facing authentication DTOs. The server adapter translates these to the
+// public auth API, so web never needs a direct auth package dependency.
+@derive(Copy, Eq, Show)
+pub enum AuthError {
+    InvalidInput
+    InvalidCredentials
+    InvalidSession
+    SessionExpired
+    SessionRevoked
+    Forbidden
+    NotFound
+    AlreadyExists
+    SetupComplete
+    PasswordFailed
+    RandomFailed
+    RateLimited
+}
+
+@derive(Copy, Eq, Show)
+pub enum SetupState { Required, Complete }
+
+@derive(Copy, Eq, Show)
+pub enum Role { Admin, Operator, User, Viewer }
+
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    ReadDashboard
+    ReadModels
+    ManageModels
+    ReadPresets
+    ManagePresets
+    UseModels
+    LoadModels
+    ManageUsers
+    ManageRoles
+    ManagePermissions
+    ManagePlugins
+    ManageUpdates
+    ManageRestores
+    ManageHarnesses
+    ReadAudit
+    ReadMetrics
+}
+
+@derive(Eq, Show)
+pub struct User {
+    pub id: u64
+    pub username: str
+    pub role: Role
+    pub active: bool
+    pub created_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct SetupResult {
+    pub setup_token: str
+    pub expires_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct SetupCompletion {
+    pub setup_token: str
+    pub username: str
+    pub password: str
+}
+
+@derive(Eq, Show)
+pub struct LoginResult {
+    pub session_token: str
+    pub csrf_token: str
+    pub user: User
+    pub expires_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct SessionInfo {
+    pub user_id: u64
+    pub username: str
+    pub role: Role
+    pub csrf_token: str
+    pub expires_at_ns: i64
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthorizationReason {
+    Allowed
+    NoSession
+    InactiveUser
+    ExpiredSession
+    RevokedSession
+    PermissionDenied
+}
+
+@derive(Copy, Eq, Show)
+pub struct Authorization {
+    pub allowed: bool
+    pub reason: AuthorizationReason
+}
+
+/// A small presentation-neutral row supplied by an application use case.
+pub struct ViewRow {
+    pub label: str
+    pub value: str
+}
+
+/// A view model for one server-rendered workspace page. Empty rows are valid;
+/// `status` tells the UI whether the underlying domain operation is available.
+pub struct ViewModel {
+    pub status: OperationStatus
+    pub title: str
+    pub description: str
+    pub rows: Vec<ViewRow>
+}
+
 /// Public application façade used by web; module internals stay behind this contract.
 pub service AppApi {
     fn dashboard() -> OperationStatus
@@ -18,4 +132,24 @@ pub service AppApi {
     fn restore() -> OperationStatus
     fn benchmark() -> OperationStatus
     fn harness() -> OperationStatus
+
+    // Authentication use cases use the exact public auth signatures through
+    // aliases above. The composition root supplies the corresponding services.
+    fn setup_status() -> SetupState
+    fn begin_setup() -> SetupResult fails { AuthError }
+    fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError }
+    fn login(username: str, password: str) -> LoginResult fails { AuthError }
+    fn logout(session_token: str) fails { AuthError }
+    fn resolve_session(session_token: str) -> SessionInfo fails { AuthError }
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool
+    fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
+
+    // Presentation use cases. Implementations return explicit Unimplemented
+    // models until the corresponding domain module is composed.
+    fn dashboard_view() -> ViewModel
+    fn models_view() -> ViewModel
+    fn presets_view() -> ViewModel
+    fn updates_view() -> ViewModel
+    fn restore_view() -> ViewModel
+    fn connect_view() -> ViewModel
 }

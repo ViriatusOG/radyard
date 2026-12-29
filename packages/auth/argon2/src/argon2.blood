@@ -1,9 +1,64 @@
 namespace radyard.auth.argon2
 
-/// Phase 1 boundary for the future isolated libargon2 FFI; no cryptographic operation is claimed.
-@derive(Copy, Eq, Show)
-pub enum Argon2Status {
-    Unimplemented
+/// The only libargon2 C boundary in the auth module. Parameters are fixed to conservative,
+/// test-friendly Argon2id values; production callers can replace this layer with their pinned policy.
+pub extern service Argon2C {
+    fn hash_encoded(
+        t_cost: u32,
+        m_cost: u32,
+        parallelism: u32,
+        password: [u8],
+        salt: [u8],
+        hash_length: std.ffi.CSize,
+        mut encoded: [u8],
+    ) -> i32 = "argon2id_hash_encoded"
+    fn verify(hash: std.ffi.CStr, password: [u8]) -> i32 = "argon2id_verify"
 }
 
-pub fn status() -> Argon2Status { .Unimplemented }
+priv fn password_bytes(password: str) -> Vec<u8> { std.bytes.of_str(password) }
+
+/// Hash a password with libargon2id. The caller supplies a random salt of at least 8 bytes.
+pub fn hash_password(password: str, salt: str) -> str
+    needs { std.mem.Arena, Argon2C }
+    fails { radyard.auth.api.v1.AuthError }
+{
+    let password_raw: Vec<u8> = password_bytes(password)
+    let salt_raw: Vec<u8> = password_bytes(salt)
+    if salt_raw.len() < 8u64 { fail radyard.auth.api.v1.AuthError.InvalidInput }
+    let encoded: [u8; 256] = [0; 256]
+    let rc = Argon2C.hash_encoded(
+        1u32,
+        8u32,
+        1u32,
+        password_raw.view_of(),
+        salt_raw.view_of(),
+        std.ffi.CSize.from_u64(32u64),
+        mut encoded,
+    )
+    if rc != 0 { fail radyard.auth.api.v1.AuthError.PasswordFailed }
+    let nul = std.bytes.find_byte(encoded, 0u64, encoded.len(), 0u8)
+    if nul >= encoded.len() { fail radyard.auth.api.v1.AuthError.PasswordFailed }
+    std.text.from_utf8_slice(encoded[0..nul]) ?? fail radyard.auth.api.v1.AuthError.PasswordFailed
+}
+
+/// Verify an encoded libargon2id hash. A non-zero C result is a failed verification, not a panic.
+pub fn verify_password(encoded: str, password: str) -> bool
+    needs { std.mem.Arena, Argon2C }
+    fails { radyard.auth.api.v1.AuthError }
+{
+    let hash: std.ffi.CStr = std.ffi.CStr.from_str(encoded) ??
+        fail radyard.auth.api.v1.AuthError.InvalidInput
+    let password_raw: Vec<u8> = password_bytes(password)
+    let rc = Argon2C.verify(hash, password_raw.view_of())
+    rc == 0
+}
+
+/// Live password service used by the composition root. `std.mem.Arena` is scoped by the root.
+pub layer Live: radyard.auth.api.v1.PasswordService needs { std.mem.Arena, Argon2C } {
+    fn hash(password: str, salt: str) -> str fails { radyard.auth.api.v1.AuthError } {
+        hash_password(password, salt)?
+    }
+    fn verify(encoded: str, password: str) -> bool fails { radyard.auth.api.v1.AuthError } {
+        verify_password(encoded, password)?
+    }
+}

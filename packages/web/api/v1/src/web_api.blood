@@ -4,7 +4,16 @@ namespace radyard.web.api.v1
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 server-rendered routes and optional web presentation contract probe; full operations are added with their implementations.
+/// One server route and the permission required by its handler. Public routes
+/// use `None`; protected routes name the app-façade permission checked on the server.
+pub struct Route {
+    pub method: str
+    pub path: str
+    pub permission: Option<radyard.app.api.v1.Permission>
+}
+
+/// Version 1 server-rendered route contract.
 pub service WebRoutes {
     fn status() -> OperationStatus
+    fn route_table() -> Vec<Route>
 }

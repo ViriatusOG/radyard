@@ -1,7 +1,114 @@
 namespace radyard.server
 
-/// Minimal composition root: live wiring is a skeleton and returns explicit unimplemented statuses.
-pub layer CompositionRoot: radyard.app.api.v1.AppApi, radyard.web.api.v1.WebRoutes {
+priv fn map_auth_error(error: radyard.auth.api.v1.AuthError) -> radyard.app.api.v1.AuthError {
+    match error {
+        radyard.auth.api.v1.AuthError.InvalidInput => .InvalidInput,
+        radyard.auth.api.v1.AuthError.InvalidCredentials => .InvalidCredentials,
+        radyard.auth.api.v1.AuthError.InvalidSession => .InvalidSession,
+        radyard.auth.api.v1.AuthError.SessionExpired => .SessionExpired,
+        radyard.auth.api.v1.AuthError.SessionRevoked => .SessionRevoked,
+        radyard.auth.api.v1.AuthError.Forbidden => .Forbidden,
+        radyard.auth.api.v1.AuthError.NotFound => .NotFound,
+        radyard.auth.api.v1.AuthError.AlreadyExists => .AlreadyExists,
+        radyard.auth.api.v1.AuthError.SetupComplete => .SetupComplete,
+        radyard.auth.api.v1.AuthError.PasswordFailed => .PasswordFailed,
+        radyard.auth.api.v1.AuthError.RandomFailed => .RandomFailed,
+        radyard.auth.api.v1.AuthError.RateLimited => .RateLimited,
+    }
+}
+
+priv fn map_role(role: radyard.auth.api.v1.Role) -> radyard.app.api.v1.Role {
+    match role {
+        .Admin => .Admin,
+        .Operator => .Operator,
+        .User => .User,
+        .Viewer => .Viewer,
+    }
+}
+
+priv fn auth_permission(permission: radyard.app.api.v1.Permission) -> radyard.auth.api.v1.Permission {
+    match permission {
+        .ReadDashboard => .ReadDashboard,
+        .ReadModels => .ReadModels,
+        .ManageModels => .ManageModels,
+        .ReadPresets => .ReadPresets,
+        .ManagePresets => .ManagePresets,
+        .UseModels => .UseModels,
+        .LoadModels => .LoadModels,
+        .ManageUsers => .ManageUsers,
+        .ManageRoles => .ManageRoles,
+        .ManagePermissions => .ManagePermissions,
+        .ManagePlugins => .ManagePlugins,
+        .ManageUpdates => .ManageUpdates,
+        .ManageRestores => .ManageRestores,
+        .ManageHarnesses => .ManageHarnesses,
+        .ReadAudit => .ReadAudit,
+        .ReadMetrics => .ReadMetrics,
+    }
+}
+
+priv fn map_setup_state(state: radyard.auth.api.v1.SetupState) -> radyard.app.api.v1.SetupState {
+    match state {
+        .Required => .Required,
+        .Complete => .Complete,
+    }
+}
+
+priv fn map_authorization_reason(reason: radyard.auth.api.v1.AuthorizationReason) -> radyard.app.api.v1.AuthorizationReason {
+    match reason {
+        .Allowed => .Allowed,
+        .NoSession => .NoSession,
+        .InactiveUser => .InactiveUser,
+        .ExpiredSession => .ExpiredSession,
+        .RevokedSession => .RevokedSession,
+        .PermissionDenied => .PermissionDenied,
+    }
+}
+
+priv fn app_user(user: radyard.auth.api.v1.User) -> radyard.app.api.v1.User {
+    radyard.app.api.v1.User {
+        id: user.id,
+        username: user.username.clone(),
+        role: map_role(user.role),
+        active: user.active,
+        created_at_ns: user.created_at_ns,
+    }
+}
+
+priv fn app_login(result: radyard.auth.api.v1.LoginResult) -> radyard.app.api.v1.LoginResult {
+    radyard.app.api.v1.LoginResult {
+        session_token: result.session_token.clone(),
+        csrf_token: result.csrf_token.clone(),
+        user: app_user(result.user),
+        expires_at_ns: result.expires_at_ns,
+    }
+}
+
+priv fn app_session(session: radyard.auth.api.v1.SessionInfo) -> radyard.app.api.v1.SessionInfo {
+    radyard.app.api.v1.SessionInfo {
+        user_id: session.user_id,
+        username: session.username.clone(),
+        role: map_role(session.role),
+        csrf_token: session.csrf_token.clone(),
+        expires_at_ns: session.expires_at_ns,
+    }
+}
+
+priv fn app_setup(result: radyard.auth.api.v1.SetupResult) -> radyard.app.api.v1.SetupResult {
+    radyard.app.api.v1.SetupResult {
+        setup_token: result.setup_token.clone(),
+        expires_at_ns: result.expires_at_ns,
+    }
+}
+
+/// Adapts the public auth services to the web-facing application façade.
+/// Domain status methods intentionally remain Unimplemented until their modules
+/// are composed; they are not silently reported as ready.
+pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
+    radyard.auth.api.v1.AuthService,
+    radyard.auth.api.v1.SessionService,
+    radyard.auth.api.v1.PermissionService,
+} {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
@@ -10,13 +117,119 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi, radyard.web.api.v1.WebRout
     fn restore() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn status() -> radyard.web.api.v1.OperationStatus { .Unimplemented }
+
+    fn setup_status() -> radyard.app.api.v1.SetupState {
+        map_setup_state(radyard.auth.api.v1.AuthService.setup_status())
+    }
+    fn begin_setup() -> radyard.app.api.v1.SetupResult fails { radyard.app.api.v1.AuthError } {
+        let result = radyard.auth.api.v1.AuthService.begin_setup() catch {
+            err => fail map_auth_error(err),
+        }
+        app_setup(result)
+    }
+    fn complete_setup(request: radyard.app.api.v1.SetupCompletion) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
+        let auth_request = radyard.auth.api.v1.SetupCompletion {
+            setup_token: request.setup_token.clone(),
+            username: request.username.clone(),
+            password: request.password.clone(),
+        }
+        let result = radyard.auth.api.v1.AuthService.complete_setup(auth_request) catch {
+            err => fail map_auth_error(err),
+        }
+        app_login(result)
+    }
+    fn login(username: str, password: str) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
+        let result = radyard.auth.api.v1.AuthService.login(username, password) catch {
+            err => fail map_auth_error(err),
+        }
+        app_login(result)
+    }
+    fn logout(session_token: str) fails { radyard.app.api.v1.AuthError } {
+        radyard.auth.api.v1.AuthService.logout(session_token) catch {
+            err => fail map_auth_error(err),
+        }
+    }
+    fn resolve_session(session_token: str) -> radyard.app.api.v1.SessionInfo fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(session_token) catch {
+            err => fail map_auth_error(err),
+        }
+        app_session(session)
+    }
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool {
+        radyard.auth.api.v1.SessionService.verify_csrf(session_token, csrf_token)
+    }
+    fn authorize(session_token: str, permission: radyard.app.api.v1.Permission, model: Option<str>) -> radyard.app.api.v1.Authorization {
+        let result = radyard.auth.api.v1.PermissionService.authorize(session_token, auth_permission(permission), model)
+        radyard.app.api.v1.Authorization {
+            allowed: result.allowed,
+            reason: map_authorization_reason(result.reason),
+        }
+    }
+
+    fn dashboard_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Overview",
+            description: "The engine and monitor modules are not composed yet.",
+            rows: [],
+        }
+    }
+    fn models_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Models & presets",
+            description: "The models module is not composed yet.",
+            rows: [],
+        }
+    }
+    fn presets_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Preset editor",
+            description: "The presets module is not composed yet.",
+            rows: [],
+        }
+    }
+    fn updates_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Updates & restore",
+            description: "The updates module is not composed yet.",
+            rows: [],
+        }
+    }
+    fn restore_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Restore points",
+            description: "The restore module is not composed yet.",
+            rows: [],
+        }
+    }
+    fn connect_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Connect an app",
+            description: "The gateway module is not composed yet; no API credential is fabricated.",
+            rows: [],
+        }
+    }
 }
 
 pub fn main() -> u8 {
-    provide { CompositionRoot } {
-        let app_status = radyard.app.api.v1.AppApi.dashboard()
-        let web_status = radyard.web.api.v1.WebRoutes.status()
-        if app_status is .Ready && web_status is .Ready { 0 } else { 2 }
+    provide {
+        std.sys.Net.Live,
+        std.sys.Poll.Live,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.SystemStdio,
+        std.mem.Arena,
+        radyard.auth.argon2.Argon2C,
+        radyard.auth.argon2.Live,
+        radyard.auth.runtime.Runtime,
+        CompositionRoot,
+    } {
+        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+        radyard.web.runtime.serve(8080)
     }
 }

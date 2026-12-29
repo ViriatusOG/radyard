@@ -1,0 +1,22 @@
+namespace radyard.core.api.v1
+
+test "fake configuration starts with isolated empty state" {
+    provide { radyard.core.fake.Fake } {
+        assert Config.entries().len() == 0u64
+        Config.set("fake.key", ConfigValue.Text("value"))?
+        assert Config.entries().len() == 1u64
+    }
+    provide { radyard.core.fake.Fake } {
+        assert Config.entries().len() == 0u64
+    }
+}
+
+test "fake job failure is terminal at the attempt limit" {
+    provide { radyard.core.fake.Fake } {
+        let job: Job = JobQueue.enqueue("download", "model", 1u64)?
+        assert JobQueue.claim() is .Some(_)
+        let failed: Job = JobQueue.fail_job(job.id)?
+        assert failed.status is .Failed
+        assert JobQueue.claim() is .None
+    }
+}

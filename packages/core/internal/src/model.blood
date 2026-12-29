@@ -1,0 +1,200 @@
+namespace radyard.core.internal
+
+/// Private mutable state shared by the runtime and fake service layers.
+pub struct CoreState {
+    priv config: Vec<radyard.core.api.v1.ConfigEntry> = [],
+    priv logs: Vec<radyard.core.api.v1.LogRecord> = [],
+    priv events: Vec<radyard.core.api.v1.EventEnvelope> = [],
+    priv pending: Vec<radyard.core.api.v1.EventEnvelope> = [],
+    priv jobs: Vec<radyard.core.api.v1.Job> = [],
+    priv next_job_id: u64 = 1u64,
+}
+
+pub fn core_state_new() -> CoreState {
+    CoreState {}
+}
+
+pub fn core_config_get(state: CoreState, key: str) -> Result<radyard.core.api.v1.ConfigValue, radyard.core.api.v1.CoreError> {
+    for entry in state.config {
+        if entry.key == key {
+            return .Ok(entry.value.clone())
+        }
+    }
+    .Err(.MissingConfig)
+}
+
+pub fn core_config_set(mut state: CoreState, key: str, value: radyard.core.api.v1.ConfigValue) -> Result<(), radyard.core.api.v1.CoreError> {
+    if key.is_empty() {
+        return .Err(.InvalidConfig)
+    }
+    for i in 0..state.config.len() {
+        if state.config[i].key == key {
+            state.config[i].value = value.clone()
+            return .Ok(())
+        }
+    }
+    state.config.push(radyard.core.api.v1.ConfigEntry { key: key.clone(), value: value.clone() })
+    .Ok(())
+}
+
+pub fn core_config_entries(state: CoreState) -> Vec<radyard.core.api.v1.ConfigEntry> {
+    let out: Vec<radyard.core.api.v1.ConfigEntry> = []
+    for entry in state.config {
+        out.push(entry.clone())
+    }
+    out
+}
+
+pub fn core_config_clear(mut state: CoreState) {
+    state.config.clear()
+}
+
+pub fn core_log_push(mut state: CoreState, level: radyard.core.api.v1.LogLevel, message: str) {
+    state.logs.push(radyard.core.api.v1.LogRecord { level, message: message.clone() })
+}
+
+pub fn core_log_records(state: CoreState) -> Vec<radyard.core.api.v1.LogRecord> {
+    let out: Vec<radyard.core.api.v1.LogRecord> = []
+    for record in state.logs {
+        out.push(record.clone())
+    }
+    out
+}
+
+pub fn core_log_clear(mut state: CoreState) {
+    state.logs.clear()
+}
+
+pub fn core_event_publish(mut state: CoreState, envelope: radyard.core.api.v1.EventEnvelope) -> Result<radyard.core.api.v1.EventReceipt, radyard.core.api.v1.CoreError> {
+    if envelope.schema_version != 1u64 || envelope.topic.is_empty() || envelope.event_id.is_empty() || envelope.aggregate_id.is_empty() || envelope.sequence == 0u64 {
+        return .Err(.InvalidEvent)
+    }
+    for existing in state.events {
+        if existing.event_id == envelope.event_id {
+            return .Ok(radyard.core.api.v1.EventReceipt {
+                event_id: existing.event_id.clone(),
+                duplicate: true,
+                sequence: existing.sequence,
+            })
+        }
+    }
+    let highest: u64 = 0u64
+    for existing in state.events {
+        if existing.aggregate_id == envelope.aggregate_id && existing.sequence > highest {
+            highest = existing.sequence
+        }
+    }
+    if envelope.sequence <= highest {
+        return .Err(.InvalidEvent)
+    }
+    state.events.push(envelope.clone())
+    state.pending.push(envelope.clone())
+    .Ok(radyard.core.api.v1.EventReceipt {
+        event_id: envelope.event_id.clone(),
+        duplicate: false,
+        sequence: envelope.sequence,
+    })
+}
+
+pub fn core_event_drain(mut state: CoreState, topic: str) -> Vec<radyard.core.api.v1.EventEnvelope> {
+    let pending: Vec<radyard.core.api.v1.EventEnvelope> = std.mem.take(mut state.pending)
+    let out: Vec<radyard.core.api.v1.EventEnvelope> = []
+    let kept: Vec<radyard.core.api.v1.EventEnvelope> = []
+    for envelope in move pending {
+        if envelope.topic == topic {
+            out.push(envelope)
+        } else {
+            kept.push(envelope)
+        }
+    }
+    state.pending = kept
+    out
+}
+
+pub fn core_event_list(state: CoreState, topic: str) -> Vec<radyard.core.api.v1.EventEnvelope> {
+    let out: Vec<radyard.core.api.v1.EventEnvelope> = []
+    for envelope in state.events {
+        if envelope.topic == topic {
+            out.push(envelope.clone())
+        }
+    }
+    out
+}
+
+pub fn core_job_enqueue(mut state: CoreState, kind: str, payload: str, max_attempts: u64) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> {
+    if kind.is_empty() || max_attempts == 0u64 || state.next_job_id == 0u64 || state.next_job_id == std.u64.MAX {
+        return .Err(.InvalidJob)
+    }
+    let id: u64 = state.next_job_id
+    state.next_job_id += 1u64
+    let job: radyard.core.api.v1.Job = radyard.core.api.v1.Job {
+        id,
+        kind: kind.clone(),
+        payload: payload.clone(),
+        status: .Queued,
+        attempts: 0u64,
+        max_attempts,
+    }
+    state.jobs.push(job.clone())
+    .Ok(job)
+}
+
+pub fn core_job_claim(mut state: CoreState) -> Option<radyard.core.api.v1.Job> {
+    for i in 0..state.jobs.len() {
+        if state.jobs[i].status is .Queued {
+            state.jobs[i].status = .Running
+            state.jobs[i].attempts += 1u64
+            return .Some(state.jobs[i].clone())
+        }
+    }
+    .None
+}
+
+priv fn core_job_index(state: CoreState, job_id: u64) -> Option<u64> {
+    for i in 0..state.jobs.len() {
+        if state.jobs[i].id == job_id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn core_job_complete(mut state: CoreState, job_id: u64) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> {
+    let .Some(i) = core_job_index(state, job_id) else { return .Err(.JobNotFound) }
+    if !(state.jobs[i].status is .Running) {
+        return .Err(.InvalidJob)
+    }
+    state.jobs[i].status = .Succeeded
+    .Ok(state.jobs[i].clone())
+}
+
+pub fn core_job_fail(mut state: CoreState, job_id: u64) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> {
+    let .Some(i) = core_job_index(state, job_id) else { return .Err(.JobNotFound) }
+    if !(state.jobs[i].status is .Running) {
+        return .Err(.InvalidJob)
+    }
+    state.jobs[i].status = if state.jobs[i].attempts < state.jobs[i].max_attempts { .Queued } else { .Failed }
+    .Ok(state.jobs[i].clone())
+}
+
+pub fn core_job_cancel(mut state: CoreState, job_id: u64) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> {
+    let .Some(i) = core_job_index(state, job_id) else { return .Err(.JobNotFound) }
+    if state.jobs[i].status is .Succeeded | .Failed | .Cancelled {
+        return .Err(.InvalidJob)
+    }
+    state.jobs[i].status = .Cancelled
+    .Ok(state.jobs[i].clone())
+}
+
+pub fn core_job_get(state: CoreState, job_id: u64) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> {
+    let .Some(i) = core_job_index(state, job_id) else { return .Err(.JobNotFound) }
+    .Ok(state.jobs[i].clone())
+}
+
+pub fn core_job_list(state: CoreState) -> Vec<radyard.core.api.v1.Job> {
+    let out: Vec<radyard.core.api.v1.Job> = []
+    for job in state.jobs {
+        out.push(job.clone())
+    }
+    out
+}

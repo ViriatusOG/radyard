@@ -3,5 +3,63 @@ namespace radyard.core.api.v1
 test "core api v1 simulated contract" {
     provide { radyard.core.fake.Fake } {
         assert CoreApi.status() is .Simulated
+        assert CoreApi.durable_status() is .Unimplemented
+    }
+}
+
+test "core api v1 durable migration is explicitly unsupported" {
+    provide { radyard.core.fake.Fake } {
+        let rejected: bool = try {
+            CoreApi.migrate()?
+            false
+        } catch {
+            CoreError.Unsupported => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+}
+
+test "core api v1 fake configuration and logging contract" {
+    provide { radyard.core.fake.Fake } {
+        Config.set("server.port", ConfigValue.Number(8080))?
+        let port: ConfigValue = Config.get("server.port")?
+        assert port == ConfigValue.Number(8080)
+        Logger.log(LogLevel.Info, "started")
+        assert Logger.records().len() == 1u64
+    }
+}
+
+test "core api v1 fake event idempotency and drain contract" {
+    provide { radyard.core.fake.Fake } {
+        let envelope: EventEnvelope = EventEnvelope {
+            schema_version: 1u64,
+            topic: "core.test",
+            payload: EventPayload.Custom { type_name: "probe", body: "one" },
+            event_id: "event-1",
+            timestamp: 1u64,
+            trace_id: "trace-1",
+            causation_id: "",
+            aggregate_id: "aggregate-1",
+            sequence: 1u64,
+        }
+        let first: EventReceipt = EventBus.publish(envelope)?
+        assert !first.duplicate
+        let duplicate: EventReceipt = EventBus.publish(envelope)?
+        assert duplicate.duplicate
+        assert EventBus.events("core.test").len() == 1u64
+        assert EventBus.drain("core.test").len() == 1u64
+        assert EventBus.drain("core.test").len() == 0u64
+    }
+}
+
+test "core api v1 fake job queue contract" {
+    provide { radyard.core.fake.Fake } {
+        let job: Job = JobQueue.enqueue("download", "model", 2u64)?
+        assert JobQueue.claim() is .Some(_)
+        let completed: Job = JobQueue.complete(job.id)?
+        assert completed.status is .Succeeded
+        let fetched: Job = JobQueue.get_job(job.id)?
+        assert fetched.status is .Succeeded
     }
 }

@@ -2,5 +2,5 @@ Package {
     name: "radyard.auth"
     src: "."
     deps: [Dep { name: "radyard.auth.api.v1", caps: [] }]
-    caps: []
+    caps: [.Clock, .Random]
 }

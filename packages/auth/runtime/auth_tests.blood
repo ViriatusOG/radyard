@@ -1,7 +1,211 @@
 namespace radyard.auth.runtime
 
-test "auth runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.auth.api.v1.AuthService.status() is .Unimplemented
+priv layer TestPasswords: radyard.auth.api.v1.PasswordService {
+    fn hash(password: str, salt: str) -> str fails { radyard.auth.api.v1.AuthError } {
+        if salt.len() < 8u64 { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        "fake:${password}"
+    }
+    fn verify(encoded: str, password: str) -> bool fails { radyard.auth.api.v1.AuthError } {
+        encoded == "fake:${password}"
+    }
+}
+
+priv fn setup_admin() -> radyard.auth.api.v1.LoginResult
+    needs { radyard.auth.api.v1.AuthService }
+    fails { radyard.auth.api.v1.AuthError }
+{
+    let setup = radyard.auth.api.v1.AuthService.begin_setup()?
+    radyard.auth.api.v1.AuthService.complete_setup(radyard.auth.api.v1.SetupCompletion {
+        setup_token: setup.setup_token.clone(),
+        username: "admin",
+        password: "secret",
+    })?
+}
+
+test "first run setup login CSRF authorization and logout" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        assert radyard.auth.api.v1.AuthService.setup_status() is .Required
+        let no_default = try {
+            let _ = radyard.auth.api.v1.AuthService.login("admin", "password")?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.InvalidCredentials => true,
+            err => fail err,
+        }
+        assert no_default
+        let login = setup_admin()?
+        assert login.user.role is .Admin
+        assert radyard.auth.api.v1.AuthService.setup_status() is .Complete
+        let session = radyard.auth.api.v1.SessionService.resolve(login.session_token)?
+        assert session.username == "admin"
+        assert radyard.auth.api.v1.SessionService.verify_csrf(login.session_token, login.csrf_token)
+        assert !radyard.auth.api.v1.SessionService.verify_csrf(login.session_token, "wrong")
+        let allowed = radyard.auth.api.v1.PermissionService.authorize(
+            login.session_token,
+            .ManageUsers,
+            Option.None,
+        )
+        assert allowed.allowed
+        let missing = radyard.auth.api.v1.PermissionService.authorize("missing", .ManageUsers, Option.None)
+        assert !missing.allowed && missing.reason is .NoSession
+        radyard.auth.api.v1.AuthService.logout(login.session_token)?
+        let revoked = radyard.auth.api.v1.PermissionService.authorize(
+            login.session_token,
+            .ManageUsers,
+            Option.None,
+        )
+        assert !revoked.allowed && revoked.reason is .RevokedSession
+        let second = radyard.auth.api.v1.AuthService.login("admin", "secret")?
+        radyard.auth.api.v1.SessionService.revoke(second.session_token)?
+        let explicitly_revoked = radyard.auth.api.v1.PermissionService.authorize(
+            second.session_token,
+            .ManageUsers,
+            Option.None,
+        )
+        assert !explicitly_revoked.allowed && explicitly_revoked.reason is .RevokedSession
+        let setup_again = try {
+            let _ = radyard.auth.api.v1.AuthService.begin_setup()?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.SetupComplete => true,
+            err => fail err,
+        }
+        assert setup_again
+    }
+}
+
+test "roles individual model scopes and audit records" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let admin = setup_admin()?
+        let viewer = radyard.auth.api.v1.AuthService.create_user(
+            admin.session_token,
+            radyard.auth.api.v1.CreateUserRequest {
+                username: "viewer",
+                password: "view-password",
+                role: .Viewer,
+            },
+        )?
+        let viewer_login = radyard.auth.api.v1.AuthService.login("viewer", "view-password")?
+        let users = radyard.auth.api.v1.AuthService.list_users(admin.session_token)?
+        assert users.len() == 2u64
+        let before = radyard.auth.api.v1.PermissionService.authorize(
+            viewer_login.session_token,
+            .UseModels,
+            .Some("model-a"),
+        )
+        assert !before.allowed
+        let grant = radyard.auth.api.v1.AuthService.grant_permission(
+            admin.session_token,
+            viewer.id,
+            .UseModels,
+            .Some("model-a"),
+        )?
+        let yes = radyard.auth.api.v1.PermissionService.authorize(
+            viewer_login.session_token,
+            .UseModels,
+            .Some("model-a"),
+        )
+        let no = radyard.auth.api.v1.PermissionService.authorize(
+            viewer_login.session_token,
+            .UseModels,
+            .Some("model-b"),
+        )
+        assert yes.allowed && !no.allowed
+        let effective_yes = radyard.auth.api.v1.PermissionService.effective(
+            viewer_login.session_token,
+            .Some("model-a"),
+        )?
+        let effective_no = radyard.auth.api.v1.PermissionService.effective(
+            viewer_login.session_token,
+            .Some("model-b"),
+        )?
+        assert effective_yes.contains(.UseModels) && !effective_no.contains(.UseModels)
+        let grants = radyard.auth.api.v1.AuthService.list_permissions(admin.session_token, viewer.id)?
+        assert grants.len() == 1u64 && grants[0].id == grant.id
+        radyard.auth.api.v1.AuthService.revoke_permission(admin.session_token, grant.id)?
+        let after = radyard.auth.api.v1.PermissionService.authorize(
+            viewer_login.session_token,
+            .UseModels,
+            .Some("model-a"),
+        )
+        assert !after.allowed
+        radyard.auth.api.v1.AuditService.record(
+            .Some(admin.session_token.clone()),
+            "download",
+            "model-a",
+        )?
+        let entries = radyard.auth.api.v1.AuditService.list(admin.session_token, 20u64)?
+        assert entries.len() >= 4u64
+        let promoted = radyard.auth.api.v1.AuthService.set_user_role(
+            admin.session_token,
+            viewer.id,
+            .Operator,
+        )?
+        assert promoted.role is .Operator
+        let deactivated = radyard.auth.api.v1.AuthService.set_user_active(
+            admin.session_token,
+            viewer.id,
+            false,
+        )?
+        assert !deactivated.active
+        let deactivated_session = radyard.auth.api.v1.PermissionService.authorize(
+            viewer_login.session_token,
+            .UseModels,
+            .Some("model-a"),
+        )
+        assert !deactivated_session.allowed && deactivated_session.reason is .RevokedSession
+    }
+}
+
+test "session expiry deactivation and last admin guard" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let login = setup_admin()?
+        let last_admin_change = try {
+            let _ = radyard.auth.api.v1.AuthService.set_user_active(login.session_token, login.user.id, false)?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.Forbidden => true,
+            err => fail err,
+        }
+        assert last_admin_change
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 28_800_000_000_001i64 })
+        let expired = radyard.auth.api.v1.PermissionService.authorize(
+            login.session_token,
+            .ManageUsers,
+            Option.None,
+        )
+        assert !expired.allowed && expired.reason is .ExpiredSession
+        let resolve_failed = try {
+            let _ = radyard.auth.api.v1.SessionService.resolve(login.session_token)?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.SessionExpired => true,
+            err => fail err,
+        }
+        assert resolve_failed
+    }
+}
+
+test "login rate limit is explicit" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let _ = setup_admin()?
+        for _i in 0u64..5u64 {
+            let failed = try {
+                let _ = radyard.auth.api.v1.AuthService.login("admin", "wrong")?
+                false
+            } catch {
+                radyard.auth.api.v1.AuthError.InvalidCredentials => true,
+                err => fail err,
+            }
+            assert failed
+        }
+        let limited = try {
+            let _ = radyard.auth.api.v1.AuthService.login("admin", "secret")?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.RateLimited => true,
+            err => fail err,
+        }
+        assert limited
     }
 }

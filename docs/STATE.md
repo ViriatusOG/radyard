@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Phase 1 — workspace skeleton checkpoint committed; awaiting user approval. Phase 0 checkpoint `ee25bc785a24704505e33b30493813ef9ec94e62` and Option B design are approved by the user.
+Phase 2 — core/auth/web checkpoint committed; awaiting user approval. Phase 1 checkpoint `5672d92f2579cdfa3aaac18a003e0e108a5ccb1c` and Option B design are approved by the user.
 
 ## Repository rules
 
@@ -36,11 +36,16 @@ Phase 1 — workspace skeleton checkpoint committed; awaiting user approval. Pha
 - Created the 13-module Blood workspace skeleton with versioned APIs, runtimes, fakes, migrations, composition roots, and contract tests.
 - Added CI, a Blood architecture checker, and a no-GPU `make verify` gate.
 - Passed integrated Phase 1 verification: architecture check, `blood check`, and 31/31 tests; server and radctl binaries build and intentionally exit 2 as unimplemented skeletons.
+- Approved the Phase 1 checkpoint and started Phase 2 on 2026-12-29.
+- Implemented core configuration, logging, typed events, and job queue with runtime/fake tests.
+- Implemented auth users, roles, permissions, sessions, audit, first-run setup, and isolated argon2 FFI with native tests.
+- Implemented the Option B server-rendered web shell, first-run setup, secure cookies/CSRF, route permissions, and server composition.
+- Passed integrated Phase 2 verification: architecture check, `blood check`, and 48/48 tests; server build and live smoke returned health 200 and dashboard 303 to setup.
 
 ## Next
 
-- Await user approval of the Phase 1 checkpoint.
-- After approval, start Phase 2 `core`, `auth`, and the approved `web` shell with first-run setup; do not promote to `main` without `make verify` and approval.
+- Await user approval of the Phase 2 checkpoint.
+- After approval, start Phase 3 `engine`, `monitor`, and preflight; do not promote to `main` without `make verify` and approval.
 
 ## User confirmation
 
@@ -64,4 +69,4 @@ Phase 1 — workspace skeleton checkpoint committed; awaiting user approval. Pha
 - AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
 - Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
 - GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
-- Production modules remain explicit `Unimplemented` skeletons; migrations are placeholders and have not been applied. Real Radiance/Hugging Face integration, GPU, browser E2E, portable packaging, and production feature tests remain future work.
+- Core and auth runtimes are volatile/in-memory, auth persistence is explicitly unsupported, and migrations are placeholders not applied by an adapter. Engine, models, presets, gateway, updates, restore, benchmark, harness, and monitor domains remain unimplemented. Real Radiance/Hugging Face integration, GPU, browser E2E, portable packaging, and production feature tests remain future work.

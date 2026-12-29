@@ -1,6 +1,15 @@
 Package {
     name: "radyard.web"
     src: "."
-    deps: [Dep { name: "radyard.web.api.v1", caps: [] }, Dep { name: "radyard.app.api.v1", caps: [] }]
-    caps: []
+    deps: [
+        Dep { name: "radyard.web.api.v1", caps: [] },
+        Dep { name: "radyard.app.api.v1", caps: [] },
+        Dep { name: "html", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/html" }, caps: [] },
+        Dep { name: "http", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/http" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] },
+        Dep { name: "schedule", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/schedule" }, caps: [.Clock] },
+        Dep { name: "tls", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/tls" }, caps: [.Fs] },
+        Dep { name: "tls.io", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/tls/io" }, caps: [.Fs, .Net] },
+    ]
+    test_deps: [Dep { name: "radyard.web.fake", caps: [] }]
+    caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler]
 }

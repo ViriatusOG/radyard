@@ -1,5 +1,23 @@
 namespace radyard.auth.argon2
 
-test "argon2 boundary is explicitly unimplemented" {
-    assert status() is .Unimplemented
+test "libargon2id hashes and verifies through the isolated C boundary" {
+    provide { std.mem.Arena, Argon2C, Live } {
+        let encoded = radyard.auth.api.v1.PasswordService.hash("correct horse", "somesalt")?
+        assert encoded.len() > 16u64
+        assert radyard.auth.api.v1.PasswordService.verify(encoded, "correct horse")?
+        assert !radyard.auth.api.v1.PasswordService.verify(encoded, "wrong password")?
+    }
+}
+
+test "argon2 rejects a short salt without calling the C hash" {
+    provide { std.mem.Arena, Argon2C, Live } {
+        let failed = try {
+            let _ = radyard.auth.api.v1.PasswordService.hash("password", "short")?
+            false
+        } catch {
+            radyard.auth.api.v1.AuthError.InvalidInput => true,
+            err => fail err,
+        }
+        assert failed
+    }
 }

@@ -1,6 +1,434 @@
 namespace radyard.auth.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.auth.api.v1.AuthService {
-    fn status() -> radyard.auth.api.v1.OperationStatus { .Unimplemented }
+/// Volatile, mutex-protected auth runtime. SQLite persistence is explicitly unsupported.
+/// The composition root provides PasswordService, std.sys.Clock, and std.sys.Random.
+pub layer Runtime: radyard.auth.api.v1.AuthService,
+    radyard.auth.api.v1.SessionService,
+    radyard.auth.api.v1.AuditService,
+    radyard.auth.api.v1.PermissionService
+    needs { radyard.auth.api.v1.PasswordService, std.sys.Clock, std.sys.Random } {
+    let state: std.sync.Shared<std.sync.Mutex<State>> =
+        std.sync.Shared.new_mutex<State>(empty_state())
+
+    fn status() -> radyard.auth.api.v1.OperationStatus { .Ready }
+
+    fn persistence() -> radyard.auth.api.v1.PersistenceStatus { .Unsupported }
+
+    fn setup_status() -> radyard.auth.api.v1.SetupState {
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.SetupState>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.SetupState {
+                if st.users.len() == 0u64 { .Required } else { .Complete }
+            },
+        )
+    }
+
+    fn begin_setup() -> radyard.auth.api.v1.SetupResult fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.SetupResult>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.SetupResult {
+                if st.users.len() != 0u64 { fail radyard.auth.api.v1.AuthError.SetupComplete }
+                make_setup(mut st, at_ns)?
+            },
+        )
+    }
+
+    fn complete_setup(
+        request: radyard.auth.api.v1.SetupCompletion,
+    ) -> radyard.auth.api.v1.LoginResult fails { radyard.auth.api.v1.AuthError } {
+        if request.username.len() == 0u64 || request.password.len() == 0u64 {
+            fail radyard.auth.api.v1.AuthError.InvalidInput
+        }
+        let at_ns = now_ns()
+        let salt = random_text(16u64)?
+        let password_hash = radyard.auth.api.v1.PasswordService.hash(request.password, salt)?
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.LoginResult>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.LoginResult {
+                if st.users.len() != 0u64 { fail radyard.auth.api.v1.AuthError.SetupComplete }
+                let .Some(setup_index) = find_setup_by_hash(st, token_hash(request.setup_token)) else {
+                    fail radyard.auth.api.v1.AuthError.InvalidSession
+                }
+                if st.setup_tokens[setup_index].consumed_at_ns is .Some(_)
+                    || st.setup_tokens[setup_index].expires_at_ns <= at_ns {
+                    fail radyard.auth.api.v1.AuthError.InvalidSession
+                }
+                if find_user_by_name(st, request.username).is_some() {
+                    fail radyard.auth.api.v1.AuthError.AlreadyExists
+                }
+                st.setup_tokens[setup_index].consumed_at_ns = .Some(at_ns)
+                let user_id = next_id(mut st)
+                let user_index = st.users.len()
+                st.users.push(UserRecord {
+                    id: user_id,
+                    username: request.username.clone(),
+                    password_hash,
+                    role: .Admin,
+                    active: true,
+                    created_at_ns: at_ns,
+                })
+                record_audit_locked(mut st, Option.None, "setup.complete", request.username.clone(), at_ns)
+                make_login(mut st, user_index, at_ns)?
+            },
+        )
+    }
+
+    fn login(
+        username: str,
+        password: str,
+    ) -> radyard.auth.api.v1.LoginResult fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.LoginResult>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.LoginResult {
+                if is_rate_limited(st, username, at_ns) { fail radyard.auth.api.v1.AuthError.RateLimited }
+                let .Some(user_index) = find_user_by_name(st, username) else {
+                    note_login_failure(mut st, username, at_ns)
+                    fail radyard.auth.api.v1.AuthError.InvalidCredentials
+                }
+                let user: UserRecord = st.users[user_index].clone()
+                if !user.active {
+                    note_login_failure(mut st, username, at_ns)
+                    fail radyard.auth.api.v1.AuthError.InvalidCredentials
+                }
+                let verified = radyard.auth.api.v1.PasswordService.verify(user.password_hash, password)?
+                if !verified {
+                    note_login_failure(mut st, username, at_ns)
+                    fail radyard.auth.api.v1.AuthError.InvalidCredentials
+                }
+                clear_login_failures(mut st, username, at_ns)
+                let result = make_login(mut st, user_index, at_ns)?
+                record_audit_locked(mut st, Option.Some(user.id), "login", username.clone(), at_ns)
+                result
+            },
+        )
+    }
+
+    fn logout(session_token: str) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(
+            state,
+            |mut st: State| -> () {
+                let actor = require_actor(st, session_token, at_ns)?
+                let .Some(session_index) = find_session_by_hash(st, token_hash(session_token)) else {
+                    fail radyard.auth.api.v1.AuthError.InvalidSession
+                }
+                st.sessions[session_index].revoked_at_ns = .Some(at_ns)
+                record_audit_locked(mut st, Option.Some(actor.user_id), "logout", "", at_ns)
+            },
+        )
+    }
+
+    fn create_user(
+        actor_token: str,
+        request: radyard.auth.api.v1.CreateUserRequest,
+    ) -> radyard.auth.api.v1.User fails { radyard.auth.api.v1.AuthError } {
+        if request.username.len() == 0u64 || request.password.len() == 0u64 {
+            fail radyard.auth.api.v1.AuthError.InvalidInput
+        }
+        let at_ns = now_ns()
+        let salt = random_text(16u64)?
+        let password_hash = radyard.auth.api.v1.PasswordService.hash(request.password, salt)?
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.User>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.User {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManageUsers, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                if find_user_by_name(st, request.username).is_some() {
+                    fail radyard.auth.api.v1.AuthError.AlreadyExists
+                }
+                let user_id = next_id(mut st)
+                st.users.push(UserRecord {
+                    id: user_id,
+                    username: request.username.clone(),
+                    password_hash,
+                    role: request.role,
+                    active: true,
+                    created_at_ns: at_ns,
+                })
+                record_audit_locked(
+                    mut st,
+                    Option.Some(actor.user_id),
+                    "user.create",
+                    request.username.clone(),
+                    at_ns,
+                )
+                user_dto(st.users[st.users.len() - 1u64].clone())
+            },
+        )
+    }
+
+    fn list_users(actor_token: str) -> Vec<radyard.auth.api.v1.User> fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, Vec<radyard.auth.api.v1.User>>(
+            state,
+            |mut st: State| -> Vec<radyard.auth.api.v1.User> {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManageUsers, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                let out: Vec<radyard.auth.api.v1.User> = []
+                for i in 0u64..st.users.len() { out.push(user_dto(st.users[i].clone())) }
+                out
+            },
+        )
+    }
+
+    fn set_user_role(
+        actor_token: str,
+        user_id: u64,
+        role: radyard.auth.api.v1.Role,
+    ) -> radyard.auth.api.v1.User fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.User>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.User {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManageRoles, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                let .Some(target) = find_user_by_id(st, user_id) else {
+                    fail radyard.auth.api.v1.AuthError.NotFound
+                }
+                if st.users[target].active && st.users[target].role is .Admin && !(role is .Admin)
+                    && active_admin_count(st, user_id) == 0u64 {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                st.users[target].role = role
+                record_audit_locked(mut st, Option.Some(actor.user_id), "user.role", std.text.show(user_id), at_ns)
+                user_dto(st.users[target].clone())
+            },
+        )
+    }
+
+    fn set_user_active(
+        actor_token: str,
+        user_id: u64,
+        active: bool,
+    ) -> radyard.auth.api.v1.User fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.User>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.User {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManageUsers, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                let .Some(target) = find_user_by_id(st, user_id) else {
+                    fail radyard.auth.api.v1.AuthError.NotFound
+                }
+                if st.users[target].active && !active && st.users[target].role is .Admin
+                    && active_admin_count(st, user_id) == 0u64 {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                st.users[target].active = active
+                if !active { revoke_sessions_for_user(mut st, user_id, at_ns) }
+                record_audit_locked(mut st, Option.Some(actor.user_id), "user.active", std.text.show(user_id), at_ns)
+                user_dto(st.users[target].clone())
+            },
+        )
+    }
+
+    fn grant_permission(
+        actor_token: str,
+        user_id: u64,
+        permission: radyard.auth.api.v1.Permission,
+        model: Option<str>,
+    ) -> radyard.auth.api.v1.PermissionGrant fails { radyard.auth.api.v1.AuthError } {
+        if model.is_some() && !model_permission(permission) { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        if model is .Some(scope) && scope.len() == 0u64 { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.PermissionGrant>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.PermissionGrant {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManagePermissions, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                if find_user_by_id(st, user_id).is_none() { fail radyard.auth.api.v1.AuthError.NotFound }
+                for i in 0u64..st.grants.len() {
+                    if st.grants[i].user_id == user_id && st.grants[i].permission == permission
+                        && st.grants[i].model == model.clone() {
+                        fail radyard.auth.api.v1.AuthError.AlreadyExists
+                    }
+                }
+                let grant_id = next_id(mut st)
+                st.grants.push(GrantRecord { id: grant_id, user_id, permission, model: model.clone() })
+                record_audit_locked(
+                    mut st,
+                    Option.Some(actor.user_id),
+                    "permission.grant",
+                    std.text.show(user_id),
+                    at_ns,
+                )
+                grant_dto(st.grants[st.grants.len() - 1u64].clone())
+            },
+        )
+    }
+
+    fn revoke_permission(actor_token: str, grant_id: u64) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(
+            state,
+            |mut st: State| -> () {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManagePermissions, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                let .Some(index) = find_grant_by_id(st, grant_id) else {
+                    fail radyard.auth.api.v1.AuthError.NotFound
+                }
+                let _removed = st.grants.remove(index) ?? fail radyard.auth.api.v1.AuthError.NotFound
+                record_audit_locked(mut st, Option.Some(actor.user_id), "permission.revoke", std.text.show(grant_id), at_ns)
+            },
+        )
+    }
+
+    fn list_permissions(
+        actor_token: str,
+        user_id: u64,
+    ) -> Vec<radyard.auth.api.v1.PermissionGrant> fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, Vec<radyard.auth.api.v1.PermissionGrant>>(
+            state,
+            |mut st: State| -> Vec<radyard.auth.api.v1.PermissionGrant> {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ManagePermissions, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                if find_user_by_id(st, user_id).is_none() { fail radyard.auth.api.v1.AuthError.NotFound }
+                let out: Vec<radyard.auth.api.v1.PermissionGrant> = []
+                for i in 0u64..st.grants.len() {
+                    if st.grants[i].user_id == user_id { out.push(grant_dto(st.grants[i].clone())) }
+                }
+                out
+            },
+        )
+    }
+
+    fn resolve(session_token: str) -> radyard.auth.api.v1.SessionInfo fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.SessionInfo>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.SessionInfo {
+                let resolved: Result<ResolvedSession, radyard.auth.api.v1.AuthorizationReason> =
+                    resolve_session_result(st, session_token, at_ns)
+                let session: ResolvedSession = match resolved {
+                    Result.Ok(value) => value,
+                    Result.Err(reason) => fail auth_error_for(reason),
+                }
+                let .Some(user_index) = find_user_by_id(st, session.actor.user_id) else {
+                    fail radyard.auth.api.v1.AuthError.InvalidSession
+                }
+                let user: UserRecord = st.users[user_index].clone()
+                radyard.auth.api.v1.SessionInfo {
+                    user_id: user.id,
+                    username: user.username,
+                    role: user.role,
+                    csrf_token: session.csrf_token,
+                    expires_at_ns: session.expires_at_ns,
+                }
+            },
+        )
+    }
+
+    fn revoke(session_token: str) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(
+            state,
+            |mut st: State| -> () {
+                let actor = require_actor(st, session_token, at_ns)?
+                let .Some(session_index) = find_session_by_hash(st, token_hash(session_token)) else {
+                    fail radyard.auth.api.v1.AuthError.InvalidSession
+                }
+                st.sessions[session_index].revoked_at_ns = .Some(at_ns)
+                record_audit_locked(mut st, Option.Some(actor.user_id), "session.revoke", "", at_ns)
+            },
+        )
+    }
+
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, bool>(
+            state,
+            |mut st: State| -> bool {
+                let resolved: Result<ResolvedSession, radyard.auth.api.v1.AuthorizationReason> =
+                    resolve_session_result(st, session_token, at_ns)
+                match resolved {
+                    Result.Ok(value) => value.csrf_token == csrf_token,
+                    Result.Err(_) => false,
+                }
+            },
+        )
+    }
+
+    fn record(
+        actor_token: Option<str>,
+        action: str,
+        detail: str,
+    ) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(
+            state,
+            |mut st: State| -> () {
+                let actor_id: Option<u64> = Option.None
+                match actor_token {
+                    .Some(token) => {
+                        let actor = require_actor(st, token, at_ns)?
+                        actor_id = .Some(actor.user_id)
+                    }
+                    .None => (),
+                }
+                record_audit_locked(mut st, actor_id, action, detail, at_ns)
+            },
+        )
+    }
+
+    fn list(actor_token: str, limit: u64) -> Vec<radyard.auth.api.v1.AuditEntry> fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, Vec<radyard.auth.api.v1.AuditEntry>>(
+            state,
+            |mut st: State| -> Vec<radyard.auth.api.v1.AuditEntry> {
+                let actor = require_actor(st, actor_token, at_ns)?
+                if !permission_allowed(st, actor, .ReadAudit, Option.None) {
+                    fail radyard.auth.api.v1.AuthError.Forbidden
+                }
+                let start = if st.audit.len() > limit { st.audit.len() - limit } else { 0u64 }
+                let out: Vec<radyard.auth.api.v1.AuditEntry> = []
+                for i in start..st.audit.len() { out.push(audit_dto(st.audit[i].clone())) }
+                out
+            },
+        )
+    }
+
+    fn authorize(
+        session_token: str,
+        permission: radyard.auth.api.v1.Permission,
+        model: Option<str>,
+    ) -> radyard.auth.api.v1.Authorization {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.Authorization>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.Authorization {
+                authorize_locked(st, session_token, permission, model, at_ns)
+            },
+        )
+    }
+
+    fn effective(
+        session_token: str,
+        model: Option<str>,
+    ) -> Vec<radyard.auth.api.v1.Permission> fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, Vec<radyard.auth.api.v1.Permission>>(
+            state,
+            |mut st: State| -> Vec<radyard.auth.api.v1.Permission> {
+                let actor = require_actor(st, session_token, at_ns)?
+                effective_permissions_locked(st, actor, model)
+            },
+        )
+    }
 }

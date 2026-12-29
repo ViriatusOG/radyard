@@ -1,0 +1,438 @@
+namespace radyard.auth.runtime
+
+priv const SESSION_TTL_NS: i64 = 28_800_000_000_000i64
+priv const SETUP_TTL_NS: i64 = 900_000_000_000i64
+priv const LOGIN_WINDOW_NS: i64 = 900_000_000_000i64
+priv const MAX_LOGIN_FAILURES: u64 = 5u64
+
+priv struct UserRecord {
+    id: u64,
+    username: str,
+    password_hash: str,
+    role: radyard.auth.api.v1.Role,
+    active: bool,
+    created_at_ns: i64,
+}
+
+priv struct GrantRecord {
+    id: u64,
+    user_id: u64,
+    permission: radyard.auth.api.v1.Permission,
+    model: Option<str>,
+}
+
+priv struct SessionRecord {
+    id: u64,
+    user_id: u64,
+    token_hash: str,
+    csrf_token: str,
+    created_at_ns: i64,
+    expires_at_ns: i64,
+    revoked_at_ns: Option<i64>,
+}
+
+priv struct SetupRecord {
+    id: u64,
+    token_hash: str,
+    created_at_ns: i64,
+    expires_at_ns: i64,
+    consumed_at_ns: Option<i64>,
+}
+
+priv struct AuditRecord {
+    id: u64,
+    at_ns: i64,
+    actor_user_id: Option<u64>,
+    action: str,
+    detail: str,
+}
+
+priv struct LoginAttempt {
+    username: str,
+    failures: u64,
+    window_started_ns: i64,
+}
+
+priv struct State {
+    users: Vec<UserRecord>,
+    grants: Vec<GrantRecord>,
+    sessions: Vec<SessionRecord>,
+    setup_tokens: Vec<SetupRecord>,
+    audit: Vec<AuditRecord>,
+    login_attempts: Vec<LoginAttempt>,
+    next_id: u64,
+}
+
+@derive(Copy)
+priv struct Actor {
+    user_id: u64,
+    user_index: u64,
+    role: radyard.auth.api.v1.Role,
+}
+
+priv struct ResolvedSession {
+    actor: Actor,
+    csrf_token: str,
+    expires_at_ns: i64,
+}
+
+priv fn empty_state() -> State {
+    State {
+        users: [],
+        grants: [],
+        sessions: [],
+        setup_tokens: [],
+        audit: [],
+        login_attempts: [],
+        next_id: 1u64,
+    }
+}
+
+priv fn next_id(mut state: State) -> u64 {
+    let id = state.next_id
+    state.next_id += 1u64
+    id
+}
+
+priv fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+priv fn random_text(n: u64) -> str needs { std.sys.Random } fails { radyard.auth.api.v1.AuthError } {
+    let raw: Vec<u8> = std.sys.Random.bytes(n) ?? fail radyard.auth.api.v1.AuthError.RandomFailed
+    if raw.len() != n { fail radyard.auth.api.v1.AuthError.RandomFailed }
+    std.enc.base64_str(raw.view_of(), std.enc.Base64.UrlNoPad)
+}
+
+/// BLAKE3 is used only as a token digest, never as the password hash or an authorization decision.
+priv fn token_hash(token: str) -> str {
+    let raw: Vec<u8> = std.bytes.of_str(token)
+    let digest: [u8; 32] = std.hash.blake3(raw.view_of())
+    std.enc.hex_str(digest)
+}
+
+priv fn user_dto(record: UserRecord) -> radyard.auth.api.v1.User {
+    radyard.auth.api.v1.User {
+        id: record.id,
+        username: record.username.clone(),
+        role: record.role,
+        active: record.active,
+        created_at_ns: record.created_at_ns,
+    }
+}
+
+priv fn grant_dto(record: GrantRecord) -> radyard.auth.api.v1.PermissionGrant {
+    radyard.auth.api.v1.PermissionGrant {
+        id: record.id,
+        user_id: record.user_id,
+        permission: record.permission,
+        model: record.model.clone(),
+    }
+}
+
+priv fn audit_dto(record: AuditRecord) -> radyard.auth.api.v1.AuditEntry {
+    radyard.auth.api.v1.AuditEntry {
+        id: record.id,
+        at_ns: record.at_ns,
+        actor_user_id: record.actor_user_id,
+        action: record.action.clone(),
+        detail: record.detail.clone(),
+    }
+}
+
+priv fn find_user_by_name(state: State, username: str) -> Option<u64> {
+    for i in 0u64..state.users.len() {
+        if state.users[i].username == username { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_user_by_id(state: State, user_id: u64) -> Option<u64> {
+    for i in 0u64..state.users.len() {
+        if state.users[i].id == user_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_session_by_hash(state: State, hash: str) -> Option<u64> {
+    for i in 0u64..state.sessions.len() {
+        if state.sessions[i].token_hash == hash { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_setup_by_hash(state: State, hash: str) -> Option<u64> {
+    for i in 0u64..state.setup_tokens.len() {
+        if state.setup_tokens[i].token_hash == hash { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_grant_by_id(state: State, grant_id: u64) -> Option<u64> {
+    for i in 0u64..state.grants.len() {
+        if state.grants[i].id == grant_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_login_attempt(state: State, username: str) -> Option<u64> {
+    for i in 0u64..state.login_attempts.len() {
+        if state.login_attempts[i].username == username { return .Some(i) }
+    }
+    .None
+}
+
+priv fn resolve_session_result(
+    state: State,
+    session_token: str,
+    at_ns: i64,
+) -> Result<ResolvedSession, radyard.auth.api.v1.AuthorizationReason> {
+    let .Some(session_index) = find_session_by_hash(state, token_hash(session_token)) else {
+        return Result.Err(radyard.auth.api.v1.AuthorizationReason.NoSession)
+    }
+    let session: SessionRecord = state.sessions[session_index].clone()
+    if session.revoked_at_ns is .Some(_) {
+        return Result.Err(radyard.auth.api.v1.AuthorizationReason.RevokedSession)
+    }
+    if session.expires_at_ns <= at_ns {
+        return Result.Err(radyard.auth.api.v1.AuthorizationReason.ExpiredSession)
+    }
+    let .Some(user_index) = find_user_by_id(state, session.user_id) else {
+        return Result.Err(radyard.auth.api.v1.AuthorizationReason.NoSession)
+    }
+    let user: UserRecord = state.users[user_index].clone()
+    if !user.active { return Result.Err(radyard.auth.api.v1.AuthorizationReason.InactiveUser) }
+    let actor: Actor = Actor { user_id: user.id, user_index, role: user.role }
+    Result.Ok(ResolvedSession {
+        actor,
+        csrf_token: session.csrf_token,
+        expires_at_ns: session.expires_at_ns,
+    })
+}
+
+priv fn auth_error_for(reason: radyard.auth.api.v1.AuthorizationReason) -> radyard.auth.api.v1.AuthError {
+    match reason {
+        radyard.auth.api.v1.AuthorizationReason.NoSession => radyard.auth.api.v1.AuthError.InvalidSession,
+        radyard.auth.api.v1.AuthorizationReason.InactiveUser => radyard.auth.api.v1.AuthError.Forbidden,
+        radyard.auth.api.v1.AuthorizationReason.ExpiredSession => radyard.auth.api.v1.AuthError.SessionExpired,
+        radyard.auth.api.v1.AuthorizationReason.RevokedSession => radyard.auth.api.v1.AuthError.SessionRevoked,
+        radyard.auth.api.v1.AuthorizationReason.PermissionDenied => radyard.auth.api.v1.AuthError.Forbidden,
+        radyard.auth.api.v1.AuthorizationReason.Allowed => radyard.auth.api.v1.AuthError.Forbidden,
+    }
+}
+
+priv fn require_actor(state: State, session_token: str, at_ns: i64) -> Actor fails { radyard.auth.api.v1.AuthError } {
+    let resolved: Result<ResolvedSession, radyard.auth.api.v1.AuthorizationReason> =
+        resolve_session_result(state, session_token, at_ns)
+    match resolved {
+        Result.Ok(value) => value.actor,
+        Result.Err(reason) => fail auth_error_for(reason),
+    }
+}
+
+priv fn model_permission(permission: radyard.auth.api.v1.Permission) -> bool {
+    match permission {
+        .ReadModels | .ManageModels | .ReadPresets | .ManagePresets | .UseModels | .LoadModels => true,
+        _ => false,
+    }
+}
+
+priv fn grant_matches(
+    grant: GrantRecord,
+    permission: radyard.auth.api.v1.Permission,
+    model: Option<str>,
+) -> bool {
+    if grant.permission != permission { return false }
+    match grant.model {
+        .None => true,
+        .Some(scope) => {
+            match model {
+                .Some(requested) => scope == requested,
+                .None => false,
+            }
+        }
+    }
+}
+
+priv fn permission_allowed(
+    state: State,
+    actor: Actor,
+    permission: radyard.auth.api.v1.Permission,
+    model: Option<str>,
+) -> bool {
+    if radyard.auth.api.v1.role_permissions(actor.role).contains(permission) { return true }
+    for i in 0u64..state.grants.len() {
+        let grant: GrantRecord = state.grants[i].clone()
+        if grant.user_id == actor.user_id && grant_matches(grant, permission, model) { return true }
+    }
+    false
+}
+
+priv fn push_permission(mut out: Vec<radyard.auth.api.v1.Permission>, permission: radyard.auth.api.v1.Permission) {
+    if !out.contains(permission) { out.push(permission) }
+}
+
+priv fn effective_permissions_locked(
+    state: State,
+    actor: Actor,
+    model: Option<str>,
+) -> Vec<radyard.auth.api.v1.Permission> {
+    let out: Vec<radyard.auth.api.v1.Permission> = radyard.auth.api.v1.role_permissions(actor.role)
+    for i in 0u64..state.grants.len() {
+        let grant: GrantRecord = state.grants[i].clone()
+        if grant.user_id == actor.user_id && grant_matches(grant, grant.permission, model) {
+            push_permission(mut out, grant.permission)
+        }
+    }
+    out
+}
+
+priv fn denied(reason: radyard.auth.api.v1.AuthorizationReason) -> radyard.auth.api.v1.Authorization {
+    radyard.auth.api.v1.Authorization { allowed: false, reason }
+}
+
+priv fn authorize_locked(
+    state: State,
+    session_token: str,
+    permission: radyard.auth.api.v1.Permission,
+    model: Option<str>,
+    at_ns: i64,
+) -> radyard.auth.api.v1.Authorization {
+    let resolved: Result<ResolvedSession, radyard.auth.api.v1.AuthorizationReason> =
+        resolve_session_result(state, session_token, at_ns)
+    let actor: Actor = match resolved {
+        Result.Ok(value) => value.actor,
+        Result.Err(reason) => return denied(reason),
+    }
+    if permission_allowed(state, actor, permission, model) {
+        radyard.auth.api.v1.Authorization {
+            allowed: true,
+            reason: radyard.auth.api.v1.AuthorizationReason.Allowed,
+        }
+    } else {
+        denied(radyard.auth.api.v1.AuthorizationReason.PermissionDenied)
+    }
+}
+
+priv fn record_audit_locked(
+    mut state: State,
+    actor_user_id: Option<u64>,
+    action: str,
+    detail: str,
+    at_ns: i64,
+) {
+    let id = next_id(mut state)
+    state.audit.push(AuditRecord {
+        id,
+        at_ns,
+        actor_user_id,
+        action: action.clone(),
+        detail: detail.clone(),
+    })
+}
+
+priv fn make_login(
+    mut state: State,
+    user_index: u64,
+    at_ns: i64,
+) -> radyard.auth.api.v1.LoginResult needs { std.sys.Random } fails { radyard.auth.api.v1.AuthError } {
+    let session_token = random_text(32u64)?
+    let csrf_token = random_text(32u64)?
+    let id = next_id(mut state)
+    let expires_at_ns = at_ns + SESSION_TTL_NS
+    state.sessions.push(SessionRecord {
+        id,
+        user_id: state.users[user_index].id,
+        token_hash: token_hash(session_token),
+        csrf_token: csrf_token.clone(),
+        created_at_ns: at_ns,
+        expires_at_ns,
+        revoked_at_ns: Option.None,
+    })
+    radyard.auth.api.v1.LoginResult {
+        session_token,
+        csrf_token,
+        user: user_dto(state.users[user_index].clone()),
+        expires_at_ns,
+    }
+}
+
+priv fn is_rate_limited(state: State, username: str, at_ns: i64) -> bool {
+    let .Some(index) = find_login_attempt(state, username) else { return false }
+    let attempt: LoginAttempt = state.login_attempts[index].clone()
+    if at_ns - attempt.window_started_ns >= LOGIN_WINDOW_NS { return false }
+    attempt.failures >= MAX_LOGIN_FAILURES
+}
+
+priv fn note_login_failure(mut state: State, username: str, at_ns: i64) {
+    let .Some(index) = find_login_attempt(state, username) else {
+        state.login_attempts.push(LoginAttempt {
+            username: username.clone(),
+            failures: 1u64,
+            window_started_ns: at_ns,
+        })
+        return
+    }
+    if at_ns - state.login_attempts[index].window_started_ns >= LOGIN_WINDOW_NS {
+        state.login_attempts[index].failures = 1u64
+        state.login_attempts[index].window_started_ns = at_ns
+    } else {
+        state.login_attempts[index].failures += 1u64
+    }
+}
+
+priv fn clear_login_failures(mut state: State, username: str, at_ns: i64) {
+    let .Some(index) = find_login_attempt(state, username) else { return }
+    state.login_attempts[index].failures = 0u64
+    state.login_attempts[index].window_started_ns = at_ns
+}
+
+priv fn revoke_sessions_for_user(mut state: State, user_id: u64, at_ns: i64) {
+    for i in 0u64..state.sessions.len() {
+        if state.sessions[i].user_id == user_id && state.sessions[i].revoked_at_ns is .None {
+            state.sessions[i].revoked_at_ns = .Some(at_ns)
+        }
+    }
+}
+
+priv fn active_admin_count(state: State, exclude_user_id: u64) -> u64 {
+    let count: u64 = 0u64
+    for i in 0u64..state.users.len() {
+        if state.users[i].active && state.users[i].role is radyard.auth.api.v1.Role.Admin
+            && state.users[i].id != exclude_user_id {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn make_setup(
+    mut state: State,
+    at_ns: i64,
+) -> radyard.auth.api.v1.SetupResult needs { std.sys.Random } fails { radyard.auth.api.v1.AuthError } {
+    let setup_token = random_text(32u64)?
+    let id = next_id(mut state)
+    let expires_at_ns = at_ns + SETUP_TTL_NS
+    state.setup_tokens.push(SetupRecord {
+        id,
+        token_hash: token_hash(setup_token),
+        created_at_ns: at_ns,
+        expires_at_ns,
+        consumed_at_ns: Option.None,
+    })
+    radyard.auth.api.v1.SetupResult { setup_token, expires_at_ns }
+}
+
+/// Deterministic OS-random stand-in for tests. Each call advances a counter and returns distinct bytes.
+/// Live composition must provide std.sys.Random.Live instead; this layer is never a security default.
+pub layer DeterministicRandom: std.sys.Random {
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let current = std.sync.Shared.with_mutex<u64, u64>(counter, |mut value: u64| -> u64 {
+            let current = value
+            value += 1u64
+            current
+        })
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        for i in 0u64..n { out.push(((current + i) & 255u64).to_u8()) }
+        out
+    }
+}

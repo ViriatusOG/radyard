@@ -1,10 +1,230 @@
 namespace radyard.auth.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// The four built-in local account roles. Individual grants can add narrower capabilities.
+@derive(Copy, Eq, Show)
+pub enum Role { Admin, Operator, User, Viewer }
+
+/// Server-side capabilities. Routes must check these explicitly; the UI is not an authority.
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    ReadDashboard
+    ReadModels
+    ManageModels
+    ReadPresets
+    ManagePresets
+    UseModels
+    LoadModels
+    ManageUsers
+    ManageRoles
+    ManagePermissions
+    ManagePlugins
+    ManageUpdates
+    ManageRestores
+    ManageHarnesses
+    ReadAudit
+    ReadMetrics
+}
+
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 authentication, sessions, permissions, and audit contract probe; full operations are added with their implementations.
+/// SQLite persistence is deliberately not claimed by the current runtime.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile }
+
+@derive(Copy, Eq, Show)
+pub enum SetupState { Required, Complete }
+
+@derive(Copy, Eq, Show)
+pub enum AuthError {
+    InvalidInput
+    InvalidCredentials
+    InvalidSession
+    SessionExpired
+    SessionRevoked
+    Forbidden
+    NotFound
+    AlreadyExists
+    SetupComplete
+    PasswordFailed
+    RandomFailed
+    RateLimited
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthorizationReason {
+    Allowed
+    NoSession
+    InactiveUser
+    ExpiredSession
+    RevokedSession
+    PermissionDenied
+}
+
+@derive(Copy, Eq, Show)
+pub struct Authorization {
+    pub allowed: bool,
+    pub reason: AuthorizationReason,
+}
+
+/// Public user DTO. Password hashes and raw session tokens never appear here.
+@derive(Eq, Show)
+pub struct User {
+    pub id: u64,
+    pub username: str,
+    pub role: Role,
+    pub active: bool,
+    pub created_at_ns: i64,
+}
+
+/// An individual grant. `model == None` is global; `Some(name)` is an exact model scope.
+@derive(Eq, Show)
+pub struct PermissionGrant {
+    pub id: u64,
+    pub user_id: u64,
+    pub permission: Permission,
+    pub model: Option<str>,
+}
+
+@derive(Eq, Show)
+pub struct SessionInfo {
+    pub user_id: u64,
+    pub username: str,
+    pub role: Role,
+    pub csrf_token: str,
+    pub expires_at_ns: i64,
+}
+
+/// Both tokens are returned once by login/setup. The web root sets them in secure cookies.
+@derive(Eq, Show)
+pub struct LoginResult {
+    pub session_token: str,
+    pub csrf_token: str,
+    pub user: User,
+    pub expires_at_ns: i64,
+}
+
+@derive(Eq, Show)
+pub struct SetupResult {
+    pub setup_token: str,
+    pub expires_at_ns: i64,
+}
+
+@derive(Eq, Show)
+pub struct SetupCompletion {
+    pub setup_token: str,
+    pub username: str,
+    pub password: str,
+}
+
+@derive(Eq, Show)
+pub struct CreateUserRequest {
+    pub username: str,
+    pub password: str,
+    pub role: Role,
+}
+
+@derive(Eq, Show)
+pub struct AuditEntry {
+    pub id: u64,
+    pub at_ns: i64,
+    pub actor_user_id: Option<u64>,
+    pub action: str,
+    pub detail: str,
+}
+
+/// Default role capabilities. Individual grants are unioned with these at authorization time.
+pub fn role_permissions(role: Role) -> Vec<Permission> {
+    let out: Vec<Permission> = []
+    match role {
+        Role.Admin => {
+            out.push(.ReadDashboard)
+            out.push(.ReadModels)
+            out.push(.ManageModels)
+            out.push(.ReadPresets)
+            out.push(.ManagePresets)
+            out.push(.UseModels)
+            out.push(.LoadModels)
+            out.push(.ManageUsers)
+            out.push(.ManageRoles)
+            out.push(.ManagePermissions)
+            out.push(.ManagePlugins)
+            out.push(.ManageUpdates)
+            out.push(.ManageRestores)
+            out.push(.ManageHarnesses)
+            out.push(.ReadAudit)
+            out.push(.ReadMetrics)
+        }
+        Role.Operator => {
+            out.push(.ReadDashboard)
+            out.push(.ReadModels)
+            out.push(.ManageModels)
+            out.push(.ReadPresets)
+            out.push(.ManagePresets)
+            out.push(.UseModels)
+            out.push(.LoadModels)
+            out.push(.ReadMetrics)
+        }
+        Role.User => {
+            out.push(.ReadDashboard)
+            out.push(.ReadModels)
+            out.push(.ReadPresets)
+            out.push(.UseModels)
+        }
+        Role.Viewer => {
+            out.push(.ReadDashboard)
+            out.push(.ReadModels)
+            out.push(.ReadPresets)
+            out.push(.ReadMetrics)
+        }
+    }
+    out
+}
+
+/// Password hashing is a separate narrow service so the runtime and fakes do not import C FFI.
+pub service PasswordService {
+    fn hash(password: str, salt: str) -> str fails { AuthError }
+    fn verify(encoded: str, password: str) -> bool fails { AuthError }
+}
+
+/// Local account, first-run setup, and account-administration use cases.
 pub service AuthService {
     fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn setup_status() -> SetupState
+    fn begin_setup() -> SetupResult fails { AuthError }
+    fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError }
+    fn login(username: str, password: str) -> LoginResult fails { AuthError }
+    fn logout(session_token: str) fails { AuthError }
+    fn create_user(actor_token: str, request: CreateUserRequest) -> User fails { AuthError }
+    fn list_users(actor_token: str) -> Vec<User> fails { AuthError }
+    fn set_user_role(actor_token: str, user_id: u64, role: Role) -> User fails { AuthError }
+    fn set_user_active(actor_token: str, user_id: u64, active: bool) -> User fails { AuthError }
+    fn grant_permission(
+        actor_token: str,
+        user_id: u64,
+        permission: Permission,
+        model: Option<str>,
+    ) -> PermissionGrant fails { AuthError }
+    fn revoke_permission(actor_token: str, grant_id: u64) fails { AuthError }
+    fn list_permissions(actor_token: str, user_id: u64) -> Vec<PermissionGrant> fails { AuthError }
+}
+
+/// Session tokens are bearer credentials; CSRF tokens are checked separately by the web root.
+pub service SessionService {
+    fn resolve(session_token: str) -> SessionInfo fails { AuthError }
+    fn revoke(session_token: str) fails { AuthError }
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool
+}
+
+/// Audit records are owned by auth; other modules call `record` with their own action/detail.
+pub service AuditService {
+    fn record(actor_token: Option<str>, action: str, detail: str) fails { AuthError }
+    fn list(actor_token: str, limit: u64) -> Vec<AuditEntry> fails { AuthError }
+}
+
+/// Deny-by-default authorization for every server route.
+pub service PermissionService {
+    fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
+    fn effective(session_token: str, model: Option<str>) -> Vec<Permission> fails { AuthError }
 }

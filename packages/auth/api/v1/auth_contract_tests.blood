@@ -1,7 +1,22 @@
 namespace radyard.auth.api.v1
 
-test "auth api v1 simulated contract" {
+test "auth api v1 fake contract covers setup session permission and audit" {
     provide { radyard.auth.fake.Fake } {
         assert AuthService.status() is .Simulated
+        assert AuthService.persistence() is .Unsupported
+        let setup = AuthService.begin_setup()?
+        let login = AuthService.complete_setup(SetupCompletion {
+            setup_token: setup.setup_token.clone(),
+            username: "admin",
+            password: "secret",
+        })?
+        assert SessionService.resolve(login.session_token)?.username == "admin"
+        assert SessionService.verify_csrf(login.session_token, login.csrf_token)
+        assert PermissionService.authorize(login.session_token, .ManageUsers, Option.None).allowed
+        AuditService.record(Option.None, "contract", "api-v1")?
+        let entries = AuditService.list(login.session_token, 10u64)?
+        assert entries.len() >= 2u64
+        AuthService.logout(login.session_token)?
+        assert !PermissionService.authorize(login.session_token, .ManageUsers, Option.None).allowed
     }
 }

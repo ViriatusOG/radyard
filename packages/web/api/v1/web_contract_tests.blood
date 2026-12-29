@@ -3,5 +3,6 @@ namespace radyard.web.api.v1
 test "web api v1 simulated contract" {
     provide { radyard.web.fake.Fake } {
         assert WebRoutes.status() is .Simulated
+        assert WebRoutes.route_table().len() > 0u64
     }
 }

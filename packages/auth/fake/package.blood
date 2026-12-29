@@ -1,6 +1,9 @@
 Package {
     name: "radyard.auth.fake"
     src: "."
-    deps: [Dep { name: "radyard.auth.api.v1", caps: [] }]
-    caps: []
+    deps: [
+        Dep { name: "radyard.auth.api.v1", caps: [] },
+        Dep { name: "radyard.auth", caps: [.Clock, .Random] },
+    ]
+    caps: [.Clock, .Random]
 }

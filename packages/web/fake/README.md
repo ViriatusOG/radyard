@@ -1,3 +1,6 @@
 # `radyard.web.fake`
 
-In-memory/simulated Phase 1 layer for contract tests. `Simulated` is deliberately not `Ready`.
+Deterministic in-memory layers for contract and route tests. `Fake` implements the web API contract;
+`FakeApp(setup_required)` implements the app façade with setup, admin/viewer sessions, CSRF tokens, and
+an explicit `ManageUsers` denial for the viewer. These layers are test-only and do not claim persistence
+or live domain readiness.

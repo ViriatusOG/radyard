@@ -3,4 +3,100 @@ namespace radyard.web.fake
 /// Deterministic in-memory contract layer; no host or persistent state is required.
 pub layer Fake: radyard.web.api.v1.WebRoutes {
     fn status() -> radyard.web.api.v1.OperationStatus { .Simulated }
+    fn route_table() -> Vec<radyard.web.api.v1.Route> {
+        [radyard.web.api.v1.Route { method: "GET", path: "/", permission: .Some(.ReadDashboard) }]
+    }
+}
+
+priv fn fake_login() -> radyard.app.api.v1.LoginResult {
+    radyard.app.api.v1.LoginResult {
+        session_token: "session-probe",
+        csrf_token: "csrf-probe",
+        user: radyard.app.api.v1.User {
+            id: 1u64,
+            username: "admin",
+            role: .Admin,
+            active: true,
+            created_at_ns: 0i64,
+        },
+        expires_at_ns: 1i64,
+    }
+}
+
+priv fn fake_view(title: str) -> radyard.app.api.v1.ViewModel {
+    radyard.app.api.v1.ViewModel {
+        status: .Unimplemented,
+        title: title.clone(),
+        description: "Explicit fake domain state",
+        rows: [radyard.app.api.v1.ViewRow { label: "Runtime state", value: "<unsafe> & unavailable" }],
+    }
+}
+
+/// Configurable app fake for route tests. `setup_required` selects the first-run
+/// flow; the viewer session is denied ManageUsers to exercise server authorization.
+pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
+    fn dashboard() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn restore() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn setup_status() -> radyard.app.api.v1.SetupState {
+        if setup_required { .Required } else { .Complete }
+    }
+    fn begin_setup() -> radyard.app.api.v1.SetupResult fails { radyard.app.api.v1.AuthError } {
+        if !setup_required { fail radyard.app.api.v1.AuthError.SetupComplete }
+        radyard.app.api.v1.SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
+    }
+    fn complete_setup(request: radyard.app.api.v1.SetupCompletion) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
+        if !setup_required { fail radyard.app.api.v1.AuthError.SetupComplete }
+        if request.setup_token != "setup-probe" { fail radyard.app.api.v1.AuthError.InvalidInput }
+        fake_login()
+    }
+    fn login(username: str, password: str) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
+        if username != "admin" || password != "password" { fail radyard.app.api.v1.AuthError.InvalidCredentials }
+        fake_login()
+    }
+    fn logout(session_token: str) fails { radyard.app.api.v1.AuthError } {
+        if session_token.is_empty() { fail radyard.app.api.v1.AuthError.InvalidSession }
+    }
+    fn resolve_session(session_token: str) -> radyard.app.api.v1.SessionInfo fails { radyard.app.api.v1.AuthError } {
+        if session_token == "session-probe" {
+            radyard.app.api.v1.SessionInfo { user_id: 1u64, username: "admin", role: .Admin, csrf_token: "csrf-probe", expires_at_ns: 1i64 }
+        } else if session_token == "viewer-session" {
+            radyard.app.api.v1.SessionInfo { user_id: 2u64, username: "viewer", role: .Viewer, csrf_token: "viewer-csrf", expires_at_ns: 1i64 }
+        } else {
+            fail radyard.app.api.v1.AuthError.InvalidSession
+        }
+    }
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool {
+        if session_token == "session-probe" { csrf_token == "csrf-probe" } else if session_token == "viewer-session" { csrf_token == "viewer-csrf" } else { false }
+    }
+    fn authorize(session_token: str, permission: radyard.app.api.v1.Permission, model: Option<str>) -> radyard.app.api.v1.Authorization {
+        if session_token != "session-probe" && session_token != "viewer-session" {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .NoSession }
+        } else if session_token == "viewer-session" && permission is .ManageUsers {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else {
+            radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
+        }
+    }
+    fn dashboard_view() -> radyard.app.api.v1.ViewModel { fake_view("Overview") }
+    fn models_view() -> radyard.app.api.v1.ViewModel { fake_view("Models & presets") }
+    fn presets_view() -> radyard.app.api.v1.ViewModel { fake_view("Preset editor") }
+    fn updates_view() -> radyard.app.api.v1.ViewModel { fake_view("Updates & restore") }
+    fn restore_view() -> radyard.app.api.v1.ViewModel { fake_view("Restore points") }
+    fn connect_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Unimplemented,
+            title: "Connect an app",
+            description: "Explicit fake gateway state",
+            rows: [
+                radyard.app.api.v1.ViewRow { label: "Base URL", value: "http://127.0.0.1:8080/v1" },
+                radyard.app.api.v1.ViewRow { label: "API key", value: "rd_probe" },
+            ],
+        }
+    }
 }

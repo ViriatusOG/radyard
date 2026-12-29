@@ -1,6 +1,124 @@
 namespace radyard.core.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.core.api.v1.CoreApi {
-    fn status() -> radyard.core.api.v1.OperationStatus { .Unimplemented }
+/// In-memory core runtime. It implements the version 1 services without host capabilities;
+/// durable migration remains explicitly unsupported until a database layer is composed.
+pub layer Runtime: radyard.core.api.v1.CoreApi, radyard.core.api.v1.Config, radyard.core.api.v1.Logger, radyard.core.api.v1.EventBus, radyard.core.api.v1.JobQueue {
+    let state: std.sync.Mutex<radyard.core.internal.CoreState> =
+        std.sync.Mutex.new(radyard.core.internal.core_state_new())
+
+    fn status() -> radyard.core.api.v1.OperationStatus { .Ready }
+    fn durable_status() -> radyard.core.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.core.api.v1.CoreError } {
+        fail radyard.core.api.v1.CoreError.Unsupported
+    }
+
+    fn get(key: str) -> radyard.core.api.v1.ConfigValue fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.ConfigValue, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.ConfigValue, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_config_get(st, key)
+        })
+        result?
+    }
+
+    fn set(key: str, value: radyard.core.api.v1.ConfigValue) fails { radyard.core.api.v1.CoreError } {
+        let result: Result<(), radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<(), radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_config_set(mut st, key, value)
+        })
+        result?
+    }
+
+    fn entries() -> Vec<radyard.core.api.v1.ConfigEntry> {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> Vec<radyard.core.api.v1.ConfigEntry> =>
+            radyard.core.internal.core_config_entries(st)
+        })
+    }
+
+    fn clear_config() {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> () =>
+            radyard.core.internal.core_config_clear(mut st)
+        })
+    }
+
+    fn log(level: radyard.core.api.v1.LogLevel, message: str) {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> () =>
+            radyard.core.internal.core_log_push(mut st, level, message)
+        })
+    }
+
+    fn records() -> Vec<radyard.core.api.v1.LogRecord> {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> Vec<radyard.core.api.v1.LogRecord> =>
+            radyard.core.internal.core_log_records(st)
+        })
+    }
+
+    fn clear_logs() {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> () =>
+            radyard.core.internal.core_log_clear(mut st)
+        })
+    }
+
+    fn publish(envelope: radyard.core.api.v1.EventEnvelope) -> radyard.core.api.v1.EventReceipt fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.EventReceipt, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.EventReceipt, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_event_publish(mut st, envelope)
+        })
+        result?
+    }
+
+    fn drain(topic: str) -> Vec<radyard.core.api.v1.EventEnvelope> {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> Vec<radyard.core.api.v1.EventEnvelope> =>
+            radyard.core.internal.core_event_drain(mut st, topic)
+        })
+    }
+
+    fn events(topic: str) -> Vec<radyard.core.api.v1.EventEnvelope> {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> Vec<radyard.core.api.v1.EventEnvelope> =>
+            radyard.core.internal.core_event_list(st, topic)
+        })
+    }
+
+    fn enqueue(kind: str, payload: str, max_attempts: u64) -> radyard.core.api.v1.Job fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_job_enqueue(mut st, kind, payload, max_attempts)
+        })
+        result?
+    }
+
+    fn claim() -> Option<radyard.core.api.v1.Job> {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> Option<radyard.core.api.v1.Job> =>
+            radyard.core.internal.core_job_claim(mut st)
+        })
+    }
+
+    fn complete(job_id: u64) -> radyard.core.api.v1.Job fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_job_complete(mut st, job_id)
+        })
+        result?
+    }
+
+    fn fail_job(job_id: u64) -> radyard.core.api.v1.Job fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_job_fail(mut st, job_id)
+        })
+        result?
+    }
+
+    fn cancel(job_id: u64) -> radyard.core.api.v1.Job fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_job_cancel(mut st, job_id)
+        })
+        result?
+    }
+
+    fn get_job(job_id: u64) -> radyard.core.api.v1.Job fails { radyard.core.api.v1.CoreError } {
+        let result: Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> = state.with({ (mut st: radyard.core.internal.CoreState) -> Result<radyard.core.api.v1.Job, radyard.core.api.v1.CoreError> =>
+            radyard.core.internal.core_job_get(st, job_id)
+        })
+        result?
+    }
+
+    fn list_jobs() -> Vec<radyard.core.api.v1.Job> {
+        state.with({ (mut st: radyard.core.internal.CoreState) -> Vec<radyard.core.api.v1.Job> =>
+            radyard.core.internal.core_job_list(st)
+        })
+    }
 }
