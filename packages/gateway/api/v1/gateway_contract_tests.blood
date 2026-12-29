@@ -1,7 +1,43 @@
 namespace radyard.gateway.api.v1
 
-test "gateway api v1 simulated contract" {
+priv fn test_policy() -> ApiKeyPolicy {
+    ApiKeyPolicy {
+        expires_at_ns: .None,
+        allow_all_models: true,
+        allowed_models: [],
+        requests_per_minute: 20u64,
+        max_concurrent: 2u64,
+        quota: Quota { requests_per_day: 0u64, tokens_per_day: 0u64 },
+    }
+}
+
+test "gateway api v1 fake contract covers keys connect-app and unsupported migration" {
     provide { radyard.gateway.fake.Fake } {
         assert GatewayService.status() is .Simulated
+        assert GatewayService.persistence() is .Unsupported
+        let rejected: bool = try {
+            GatewayService.migrate()?
+            false
+        } catch {
+            GatewayError.Unsupported => true,
+            _ => ?,
+        }
+        assert rejected
+        let issued = ApiKeyService.create(CreateApiKeyRequest {
+            app_name: "contract-app",
+            user_id: 7u64,
+            policy: test_policy(),
+        })?
+        assert !issued.raw_key.is_empty()
+        assert ApiKeyService.list(7u64)?.len() == 1u64
+        assert ApiKeyService.resolve(issued.raw_key.clone())?.id == issued.key.id
+        let connected = ApiKeyService.connect_app(ConnectAppRequest {
+            app_name: "connected-app",
+            user_id: 7u64,
+            base_url: "http://localhost:8080",
+            policy: test_policy(),
+        })?
+        assert connected.examples.len() == 6u64
+        assert connected.issued.raw_key != issued.raw_key
     }
 }

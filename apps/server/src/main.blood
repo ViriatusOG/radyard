@@ -662,9 +662,9 @@ pub layer UnsupportedModelAdapters: radyard.models.api.v1.ModelTransport,
     }
 }
 
-/// Adapts the public auth and restore services to the web-facing application façade.
-/// Domain status methods intentionally remain Unimplemented until their modules
-/// are composed; they are not silently reported as ready.
+/// Adapts the public domain services to the web-facing application façade.
+/// Phase 6 gateway, plugin, and update services are composed explicitly; unsupported
+/// host adapters and simulated statuses are never silently reported as live readiness.
 pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.auth.api.v1.AuthService,
     radyard.auth.api.v1.SessionService,
@@ -677,6 +677,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.models.api.v1.ModelTokenService,
     radyard.models.api.v1.ModelLibrary,
     radyard.presets.api.v1.PresetService,
+    radyard.gateway.api.v1.GatewayService,
+    radyard.gateway.api.v1.ApiKeyService,
+    radyard.gateway.api.v1.UsageService,
+    radyard.plugins.api.v1.PluginService,
+    radyard.updates.api.v1.UpdateService,
 } {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { combined_dashboard_status() }
     fn models() -> radyard.app.api.v1.OperationStatus {
@@ -685,13 +690,51 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     fn presets() -> radyard.app.api.v1.OperationStatus {
         map_preset_operation_status(radyard.presets.api.v1.PresetService.status())
     }
-    fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn keys() -> radyard.app.api.v1.OperationStatus {
+        map_gateway_operation_status(radyard.gateway.api.v1.GatewayService.status())
+    }
+    fn updates() -> radyard.app.api.v1.OperationStatus {
+        map_update_operation_status(radyard.updates.api.v1.UpdateService.status())
+    }
+    fn plugins() -> radyard.app.api.v1.OperationStatus {
+        map_plugin_operation_status(radyard.plugins.api.v1.PluginService.status())
+    }
     fn restore() -> radyard.app.api.v1.OperationStatus {
         map_restore_operation_status(radyard.restore.api.v1.RestoreService.status())
     }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+
+    fn gateway_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        gateway_persistence_for_view()
+    }
+    fn migrate_gateway() fails { radyard.app.api.v1.GatewayError } {
+        radyard.gateway.api.v1.GatewayService.migrate() catch {
+            err => fail map_gateway_error(err),
+        }
+    }
+    fn plugin_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_plugin_persistence(radyard.plugins.api.v1.PluginService.persistence())
+    }
+    fn plugin_durable_status() -> radyard.app.api.v1.OperationStatus {
+        map_plugin_operation_status(radyard.plugins.api.v1.PluginService.durable_status())
+    }
+    fn migrate_plugins() fails { radyard.app.api.v1.PluginError } {
+        radyard.plugins.api.v1.PluginService.migrate() catch {
+            err => fail map_plugin_error(err),
+        }
+    }
+    fn update_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_update_persistence(radyard.updates.api.v1.UpdateService.persistence())
+    }
+    fn update_durable_status() -> radyard.app.api.v1.OperationStatus {
+        map_update_operation_status(radyard.updates.api.v1.UpdateService.durable_status())
+    }
+    fn migrate_updates() fails { radyard.app.api.v1.UpdateError } {
+        radyard.updates.api.v1.UpdateService.migrate() catch {
+            err => fail map_update_error(err),
+        }
+    }
 
     fn model_persistence() -> radyard.app.api.v1.PersistenceStatus { model_persistence_for_view() }
     fn model_network_status() -> radyard.app.api.v1.OperationStatus {
@@ -1053,6 +1096,313 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         app_restore_result(result)
     }
 
+    fn create_gateway_key(
+        request: radyard.app.api.v1.GatewayCreateApiKeyRequest,
+    ) -> radyard.app.api.v1.GatewayIssuedApiKey fails { radyard.app.api.v1.GatewayError } {
+        let issued = radyard.gateway.api.v1.ApiKeyService.create(domain_gateway_create_request(request)) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_issued(issued)
+    }
+    fn list_gateway_keys(user_id: u64) -> Vec<radyard.app.api.v1.GatewayApiKey> fails { radyard.app.api.v1.GatewayError } {
+        let keys = radyard.gateway.api.v1.ApiKeyService.list(user_id) catch {
+            err => fail map_gateway_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.GatewayApiKey> = []
+        for key in keys { out.push(app_gateway_key(key)) }
+        out
+    }
+    fn resolve_gateway_key(raw_key: str) -> radyard.app.api.v1.GatewayApiKey fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.resolve(raw_key) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_key(key)
+    }
+    fn revoke_gateway_key(key_id: u64, user_id: u64) -> radyard.app.api.v1.GatewayApiKey fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.revoke(key_id, user_id) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_key(key)
+    }
+    fn update_gateway_key_policy(
+        key_id: u64,
+        user_id: u64,
+        policy: radyard.app.api.v1.GatewayApiKeyPolicy,
+    ) -> radyard.app.api.v1.GatewayApiKey fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.update_policy(key_id, user_id, domain_gateway_policy(policy)) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_key(key)
+    }
+    fn connect_gateway_app(
+        request: radyard.app.api.v1.GatewayConnectAppRequest,
+    ) -> radyard.app.api.v1.GatewayConnectAppResult fails { radyard.app.api.v1.GatewayError } {
+        let result = radyard.gateway.api.v1.ApiKeyService.connect_app(domain_gateway_connect_request(request)) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_connect_result(result)
+    }
+    fn proxy_gateway(
+        request: radyard.app.api.v1.GatewayProxyRequest,
+    ) -> radyard.app.api.v1.GatewayProxyResponse fails { radyard.app.api.v1.GatewayError } {
+        let response = radyard.gateway.api.v1.GatewayService.proxy(domain_gateway_proxy_request(request)) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_response(response)
+    }
+    fn next_gateway_chunk(request_id: str) -> Option<radyard.app.api.v1.GatewayProxyChunk> fails { radyard.app.api.v1.GatewayError } {
+        let chunk = radyard.gateway.api.v1.GatewayService.next(request_id) catch {
+            err => fail map_gateway_error(err),
+        }
+        match chunk {
+            .Some(value) => .Some(app_gateway_chunk(value))
+            .None => .None
+        }
+    }
+    fn finish_gateway(request_id: str) fails { radyard.app.api.v1.GatewayError } {
+        radyard.gateway.api.v1.GatewayService.finish(request_id) catch {
+            err => fail map_gateway_error(err),
+        }
+    }
+    fn cancel_gateway(request_id: str) fails { radyard.app.api.v1.GatewayError } {
+        radyard.gateway.api.v1.GatewayService.cancel(request_id) catch {
+            err => fail map_gateway_error(err),
+        }
+    }
+    fn set_gateway_content_storage(enabled: bool) {
+        radyard.gateway.api.v1.UsageService.set_content_storage(enabled)
+    }
+    fn gateway_content_storage() -> bool {
+        radyard.gateway.api.v1.UsageService.content_storage()
+    }
+    fn list_gateway_usage_for_user(
+        user_id: u64,
+        limit: u64,
+    ) -> Vec<radyard.app.api.v1.GatewayUsageRecord> fails { radyard.app.api.v1.GatewayError } {
+        let records = radyard.gateway.api.v1.UsageService.list_for_user(user_id, limit) catch {
+            err => fail map_gateway_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.GatewayUsageRecord> = []
+        for record in records { out.push(app_gateway_usage(record)) }
+        out
+    }
+    fn list_gateway_usage_for_key(
+        key_id: u64,
+        limit: u64,
+    ) -> Vec<radyard.app.api.v1.GatewayUsageRecord> fails { radyard.app.api.v1.GatewayError } {
+        let records = radyard.gateway.api.v1.UsageService.list_for_key(key_id, limit) catch {
+            err => fail map_gateway_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.GatewayUsageRecord> = []
+        for record in records { out.push(app_gateway_usage(record)) }
+        out
+    }
+    fn gateway_usage_summary_for_user(user_id: u64) -> radyard.app.api.v1.GatewayUsageSummary fails { radyard.app.api.v1.GatewayError } {
+        let summary = radyard.gateway.api.v1.UsageService.summary_for_user(user_id) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_summary(summary)
+    }
+    fn gateway_usage_summary_for_key(key_id: u64) -> radyard.app.api.v1.GatewayUsageSummary fails { radyard.app.api.v1.GatewayError } {
+        let summary = radyard.gateway.api.v1.UsageService.summary_for_key(key_id) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_summary(summary)
+    }
+    fn set_gateway_user_quota(
+        user_id: u64,
+        quota: radyard.app.api.v1.GatewayQuota,
+    ) -> radyard.app.api.v1.GatewayQuota fails { radyard.app.api.v1.GatewayError } {
+        let result = radyard.gateway.api.v1.UsageService.set_user_quota(user_id, domain_gateway_quota(quota)) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_quota(result)
+    }
+    fn gateway_user_quota(user_id: u64) -> radyard.app.api.v1.GatewayQuota fails { radyard.app.api.v1.GatewayError } {
+        let quota = radyard.gateway.api.v1.UsageService.user_quota(user_id) catch {
+            err => fail map_gateway_error(err),
+        }
+        app_gateway_quota(quota)
+    }
+
+    fn plugin_principal(session_token: str) -> radyard.app.api.v1.PluginPrincipal fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(session_token) catch {
+            err => fail map_auth_error(err),
+        }
+        let authorization = radyard.auth.api.v1.PermissionService.authorize(
+            session_token,
+            radyard.auth.api.v1.Permission.ManagePlugins,
+            Option.None,
+        )
+        radyard.app.api.v1.PluginPrincipal {
+            subject: session.username.clone()
+            admin: authorization.allowed
+        }
+    }
+    fn add_plugin_source(
+        principal: radyard.app.api.v1.PluginPrincipal,
+        source: radyard.app.api.v1.PluginSource,
+    ) -> radyard.app.api.v1.PluginSource fails { radyard.app.api.v1.PluginError } {
+        let result = radyard.plugins.api.v1.PluginService.add_source(
+            domain_plugin_principal(principal),
+            domain_plugin_source(source),
+        ) catch {
+            err => fail map_plugin_error(err),
+        }
+        app_plugin_source(result)
+    }
+    fn trust_plugin_source(
+        principal: radyard.app.api.v1.PluginPrincipal,
+        source_id: str,
+    ) -> radyard.app.api.v1.PluginSource fails { radyard.app.api.v1.PluginError } {
+        let result = radyard.plugins.api.v1.PluginService.trust_source(
+            domain_plugin_principal(principal),
+            source_id,
+        ) catch {
+            err => fail map_plugin_error(err),
+        }
+        app_plugin_source(result)
+    }
+    fn list_plugin_sources() -> Vec<radyard.app.api.v1.PluginSource> {
+        let out: Vec<radyard.app.api.v1.PluginSource> = []
+        for source in radyard.plugins.api.v1.PluginService.list_sources() {
+            out.push(app_plugin_source(source))
+        }
+        out
+    }
+    fn plan_plugin_install(
+        request: radyard.app.api.v1.PluginInstallRequest,
+    ) -> radyard.app.api.v1.PluginInstallPlan fails { radyard.app.api.v1.PluginError } {
+        let plan = radyard.plugins.api.v1.PluginService.plan_install(domain_plugin_install_request(request)) catch {
+            err => fail map_plugin_error(err),
+        }
+        app_plugin_install_plan(plan)
+    }
+    fn install_plugin(
+        principal: radyard.app.api.v1.PluginPrincipal,
+        request: radyard.app.api.v1.PluginInstallRequest,
+    ) -> radyard.app.api.v1.PluginInstallation fails { radyard.app.api.v1.PluginError } {
+        let installation = radyard.plugins.api.v1.PluginService.install(
+            domain_plugin_principal(principal),
+            domain_plugin_install_request(request),
+        ) catch {
+            err => fail map_plugin_error(err),
+        }
+        app_plugin_installation(installation)
+    }
+    fn list_plugin_installations() -> Vec<radyard.app.api.v1.PluginInstallation> {
+        let out: Vec<radyard.app.api.v1.PluginInstallation> = []
+        for installation in radyard.plugins.api.v1.PluginService.list_installations() {
+            out.push(app_plugin_installation(installation))
+        }
+        out
+    }
+    fn active_plugin_installation() -> Option<radyard.app.api.v1.PluginInstallation> {
+        let installation = radyard.plugins.api.v1.PluginService.active_installation()
+        match installation {
+            .Some(value) => .Some(app_plugin_installation(value))
+            .None => .None
+        }
+    }
+    fn check_plugin_compatibility(
+        installation_id: u64,
+        request: radyard.app.api.v1.PluginActivationRequest,
+    ) -> radyard.app.api.v1.PluginCompatibility fails { radyard.app.api.v1.PluginError } {
+        let compatibility = radyard.plugins.api.v1.PluginService.check_compatibility(
+            installation_id,
+            domain_plugin_activation_request(request),
+        ) catch {
+            err => fail map_plugin_error(err),
+        }
+        app_plugin_compatibility(compatibility)
+    }
+    fn activate_plugin(
+        principal: radyard.app.api.v1.PluginPrincipal,
+        installation_id: u64,
+        request: radyard.app.api.v1.PluginActivationRequest,
+    ) -> radyard.app.api.v1.PluginActivationResult fails { radyard.app.api.v1.PluginError } {
+        let result = radyard.plugins.api.v1.PluginService.activate(
+            domain_plugin_principal(principal),
+            installation_id,
+            domain_plugin_activation_request(request),
+        ) catch {
+            err => fail map_plugin_error(err),
+        }
+        app_plugin_activation_result(result)
+    }
+
+    fn configure_update_channel(
+        config: radyard.app.api.v1.UpdateSourceConfig,
+    ) -> radyard.app.api.v1.UpdateChannel fails { radyard.app.api.v1.UpdateError } {
+        let channel = radyard.updates.api.v1.UpdateService.configure_channel(domain_update_source_config(config)) catch {
+            err => fail map_update_error(err),
+        }
+        app_update_channel(channel)
+    }
+    fn set_update_schedule(
+        channel_id: str,
+        schedule: radyard.app.api.v1.UpdateSchedule,
+    ) -> radyard.app.api.v1.UpdateChannel fails { radyard.app.api.v1.UpdateError } {
+        let channel = radyard.updates.api.v1.UpdateService.set_schedule(channel_id, domain_update_schedule(schedule)) catch {
+            err => fail map_update_error(err),
+        }
+        app_update_channel(channel)
+    }
+    fn check_updates(channel_id: str) -> Vec<radyard.app.api.v1.UpdateCandidate> fails { radyard.app.api.v1.UpdateError } {
+        let candidates = radyard.updates.api.v1.UpdateService.check(channel_id) catch {
+            err => fail map_update_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.UpdateCandidate> = []
+        for candidate in candidates { out.push(app_update_candidate(candidate)) }
+        out
+    }
+    fn check_scheduled_updates() -> Vec<radyard.app.api.v1.UpdateCandidate> fails { radyard.app.api.v1.UpdateError } {
+        let candidates = radyard.updates.api.v1.UpdateService.check_scheduled() catch {
+            err => fail map_update_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.UpdateCandidate> = []
+        for candidate in candidates { out.push(app_update_candidate(candidate)) }
+        out
+    }
+    fn list_update_candidates() -> Vec<radyard.app.api.v1.UpdateCandidate> {
+        let out: Vec<radyard.app.api.v1.UpdateCandidate> = []
+        for candidate in radyard.updates.api.v1.UpdateService.list_candidates() {
+            out.push(app_update_candidate(candidate))
+        }
+        out
+    }
+    fn approve_update(candidate_id: u64) -> radyard.app.api.v1.UpdateCandidate fails { radyard.app.api.v1.UpdateError } {
+        let candidate = radyard.updates.api.v1.UpdateService.approve(candidate_id) catch {
+            err => fail map_update_error(err),
+        }
+        app_update_candidate(candidate)
+    }
+    fn run_update(candidate_id: u64) -> radyard.app.api.v1.UpdateRun fails { radyard.app.api.v1.UpdateError } {
+        let run = radyard.updates.api.v1.UpdateService.run(candidate_id) catch {
+            err => fail map_update_error(err),
+        }
+        app_update_run(run)
+    }
+    fn get_update_run(run_id: u64) -> radyard.app.api.v1.UpdateRun fails { radyard.app.api.v1.UpdateError } {
+        let run = radyard.updates.api.v1.UpdateService.get_run(run_id) catch {
+            err => fail map_update_error(err),
+        }
+        app_update_run(run)
+    }
+    fn list_update_runs() -> Vec<radyard.app.api.v1.UpdateRun> {
+        let out: Vec<radyard.app.api.v1.UpdateRun> = []
+        for run in radyard.updates.api.v1.UpdateService.list_runs() {
+            out.push(app_update_run(run))
+        }
+        out
+    }
+    fn active_update_set() -> radyard.app.api.v1.UpdateActiveComponentSet fails { radyard.app.api.v1.UpdateError } {
+        let active = radyard.updates.api.v1.UpdateService.active_set() catch {
+            err => fail map_update_error(err),
+        }
+        app_update_active_set(active)
+    }
+
     fn setup_status() -> radyard.app.api.v1.SetupState {
         map_setup_state(radyard.auth.api.v1.AuthService.setup_status())
     }
@@ -1164,11 +1514,43 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
     }
     fn updates_view() -> radyard.app.api.v1.ViewModel {
+        let status = update_view_status()
+        let persistence = map_update_persistence(radyard.updates.api.v1.UpdateService.persistence())
+        let durable = map_update_operation_status(radyard.updates.api.v1.UpdateService.durable_status())
+        let description: str = if status is .Simulated {
+            "Simulated update channels and runs; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. Fake releases and host effects are not live data.".clone()
+        } else if status is .Unimplemented {
+            "The updates module is explicitly unimplemented; no release or apply result is claimed.".clone()
+        } else {
+            "Composed update services; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. Unsupported release adapters fail explicitly.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_update_rows(mut rows)
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status,
             title: "Updates & restore",
-            description: "The updates module is not composed yet.",
-            rows: [],
+            description,
+            rows,
+        }
+    }
+    fn plugins_view() -> radyard.app.api.v1.ViewModel {
+        let status = plugin_view_status()
+        let persistence = map_plugin_persistence(radyard.plugins.api.v1.PluginService.persistence())
+        let durable = map_plugin_operation_status(radyard.plugins.api.v1.PluginService.durable_status())
+        let description: str = if status is .Simulated {
+            "Simulated plugin sources and native host effects; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. This is not a live Radiance installation.".clone()
+        } else if status is .Unimplemented {
+            "The plugins module or its native host adapters are explicitly unimplemented.".clone()
+        } else {
+            "Composed plugin services; persistence=${std.text.show(persistence)}; durable=${std.text.show(durable)}. Native installation and rad-info remain adapter-dependent.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_plugin_rows(mut rows)
+        radyard.app.api.v1.ViewModel {
+            status,
+            title: "Plugins",
+            description,
+            rows,
         }
     }
     fn restore_view() -> radyard.app.api.v1.ViewModel {
@@ -1192,11 +1574,24 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
     }
     fn connect_view() -> radyard.app.api.v1.ViewModel {
+        let status = gateway_view_status()
+        let persistence = gateway_persistence_for_view()
+        let description: str = if status is .Simulated {
+            "Simulated gateway keys and transport; persistence=${std.text.show(persistence)}. No live upstream response or durable key is claimed.".clone()
+        } else if status is .Unimplemented {
+            "The gateway module is explicitly unimplemented; no API credential is fabricated.".clone()
+        } else {
+            "Composed gateway services; persistence=${std.text.show(persistence)}. Live transport and hashing adapters are required for proxy and key operations.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_gateway_rows(mut rows)
+        rows.push(view_row("Base URL", "".clone()))
+        rows.push(view_row("API key", "".clone()))
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status,
             title: "Connect an app",
-            description: "The gateway module is not composed yet; no API credential is fabricated.",
-            rows: [],
+            description,
+            rows,
         }
     }
 }
@@ -1237,6 +1632,11 @@ pub fn main() -> u8 {
         UnsupportedModelAdapters,
         radyard.presets.runtime.RuntimeWithoutEngine,
         UnsupportedRestoreAdapters,
+        radyard.gateway.runtime.Runtime,
+        radyard.gateway.runtime.UnsupportedAdapters,
+        radyard.plugins.runtime.UnsupportedLive,
+        radyard.updates.runtime.Runtime,
+        UnsupportedUpdateAdapters,
         HttpRadianceTransport,
         SysfsPciInventory,
         CompositionRoot,

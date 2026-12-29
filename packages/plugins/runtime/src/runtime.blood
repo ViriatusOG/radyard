@@ -1,6 +1,176 @@
 namespace radyard.plugins.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.plugins.api.v1.PluginService {
+/// Volatile domain runtime. Native file and rad-info operations are injected; no host operation is
+/// silently simulated. The unsupported live bundle below makes that limitation explicit.
+pub layer Runtime: radyard.plugins.api.v1.PluginService
+    needs { radyard.plugins.api.v1.NativePluginHost, radyard.plugins.api.v1.RadInfoPlugins } {
+    let state: std.sync.Mutex<radyard.plugins.internal.PluginsState> =
+        std.sync.Mutex.new(radyard.plugins.internal.plugins_state_new())
+
     fn status() -> radyard.plugins.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.plugins.api.v1.PersistenceStatus { .Volatile }
+    fn durable_status() -> radyard.plugins.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.plugins.api.v1.PluginError } {
+        fail radyard.plugins.api.v1.PluginError.PersistenceUnsupported
+    }
+
+    fn add_source(
+        principal: radyard.plugins.api.v1.Principal,
+        source: radyard.plugins.api.v1.PluginSource,
+    ) -> radyard.plugins.api.v1.PluginSource fails { radyard.plugins.api.v1.PluginError } {
+        let result: Result<radyard.plugins.api.v1.PluginSource, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.api.v1.PluginSource, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_source_add(mut st, principal, source)
+            })
+        result?
+    }
+
+    fn trust_source(
+        principal: radyard.plugins.api.v1.Principal,
+        source_id: str,
+    ) -> radyard.plugins.api.v1.PluginSource fails { radyard.plugins.api.v1.PluginError } {
+        let result: Result<radyard.plugins.api.v1.PluginSource, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.api.v1.PluginSource, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_source_trust(mut st, principal, source_id)
+            })
+        result?
+    }
+
+    fn list_sources() -> Vec<radyard.plugins.api.v1.PluginSource> {
+        state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Vec<radyard.plugins.api.v1.PluginSource> =>
+            radyard.plugins.internal.plugin_source_list(st)
+        })
+    }
+
+    fn plan_install(
+        request: radyard.plugins.api.v1.InstallRequest,
+    ) -> radyard.plugins.api.v1.InstallPlan fails { radyard.plugins.api.v1.PluginError } {
+        let result: Result<radyard.plugins.api.v1.InstallPlan, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.api.v1.InstallPlan, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_plan_install(st, request)
+            })
+        result?
+    }
+
+    fn install(
+        principal: radyard.plugins.api.v1.Principal,
+        request: radyard.plugins.api.v1.InstallRequest,
+    ) -> radyard.plugins.api.v1.PluginInstallation fails { radyard.plugins.api.v1.PluginError } {
+        let prepared_result: Result<radyard.plugins.internal.PreparedInstall, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.internal.PreparedInstall, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_prepare_install(st, principal, request)
+            })
+        let prepared = prepared_result?
+        let receipt = radyard.plugins.api.v1.NativePluginHost.install(radyard.plugins.api.v1.NativeInstallRequest {
+            plan: prepared.plan.clone(),
+            payload: prepared.payload.clone(),
+        })?
+        let result: Result<radyard.plugins.api.v1.PluginInstallation, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.api.v1.PluginInstallation, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_install_complete(mut st, prepared.plan.clone(), receipt.clone())
+            })
+        result?
+    }
+
+    fn list_installations() -> Vec<radyard.plugins.api.v1.PluginInstallation> {
+        state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Vec<radyard.plugins.api.v1.PluginInstallation> =>
+            radyard.plugins.internal.plugin_installation_list(st)
+        })
+    }
+
+    fn active_installation() -> Option<radyard.plugins.api.v1.PluginInstallation> {
+        state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Option<radyard.plugins.api.v1.PluginInstallation> =>
+            radyard.plugins.internal.plugin_active_installation(st)
+        })
+    }
+
+    fn check_compatibility(
+        installation_id: u64,
+        request: radyard.plugins.api.v1.ActivationRequest,
+    ) -> radyard.plugins.api.v1.PluginCompatibility fails { radyard.plugins.api.v1.PluginError } {
+        let candidate_result: Result<radyard.plugins.internal.ActivationCandidate, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.internal.ActivationCandidate, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_activation_candidate(st, installation_id, request)
+            })
+        let candidate = candidate_result?
+        let report = radyard.plugins.api.v1.RadInfoPlugins.inspect(radyard.plugins.api.v1.RadInfoRequest {
+            rad_info_path: request.engine.rad_info_path.clone(),
+            home: candidate.radiance_home.clone(),
+        })?
+        radyard.plugins.internal.plugin_evaluate_compatibility(candidate, request.engine, report)
+    }
+
+    fn activate(
+        principal: radyard.plugins.api.v1.Principal,
+        installation_id: u64,
+        request: radyard.plugins.api.v1.ActivationRequest,
+    ) -> radyard.plugins.api.v1.ActivationResult fails { radyard.plugins.api.v1.PluginError } {
+        if !principal.admin { fail radyard.plugins.api.v1.PluginError.NotAdmin }
+        let candidate_result: Result<radyard.plugins.internal.ActivationCandidate, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<radyard.plugins.internal.ActivationCandidate, radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_activation_candidate(st, installation_id, request)
+            })
+        let candidate = candidate_result?
+        let report = radyard.plugins.api.v1.RadInfoPlugins.inspect(radyard.plugins.api.v1.RadInfoRequest {
+            rad_info_path: request.engine.rad_info_path.clone(),
+            home: candidate.radiance_home.clone(),
+        })?
+        let compatibility = radyard.plugins.internal.plugin_evaluate_compatibility(
+            radyard.plugins.internal.ActivationCandidate {
+                installation: candidate.installation.clone(),
+                previous_radiance_home: candidate.previous_radiance_home.clone(),
+                radiance_home: candidate.radiance_home.clone(),
+            },
+            request.engine,
+            report,
+        )
+        if !compatibility.compatible {
+            return radyard.plugins.api.v1.ActivationResult {
+                installation_id,
+                activated: false,
+                radiance_home: candidate.radiance_home.clone(),
+                previous_radiance_home: candidate.previous_radiance_home.clone(),
+                compatibility,
+            }
+        }
+        let activation = radyard.plugins.api.v1.NativePluginHost.activate(radyard.plugins.api.v1.NativeActivationRequest {
+            installation: candidate.installation.clone(),
+            radiance_home: candidate.radiance_home.clone(),
+        })?
+        if activation.radiance_home != candidate.radiance_home { fail radyard.plugins.api.v1.PluginError.HostFailed }
+        let complete_result: Result<(), radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: radyard.plugins.internal.PluginsState) -> Result<(), radyard.plugins.api.v1.PluginError> =>
+                radyard.plugins.internal.plugin_activation_complete(mut st, installation_id, candidate.radiance_home.clone())
+            })
+        complete_result?
+        radyard.plugins.api.v1.ActivationResult {
+            installation_id,
+            activated: true,
+            radiance_home: candidate.radiance_home.clone(),
+            previous_radiance_home: candidate.previous_radiance_home.clone(),
+            compatibility,
+        }
+    }
+}
+
+/// Explicit unsupported live adapters. Compose these with Runtime to get fail-closed host behavior.
+pub layer UnsupportedNativePluginHost: radyard.plugins.api.v1.NativePluginHost {
+    fn install(_request: radyard.plugins.api.v1.NativeInstallRequest) -> radyard.plugins.api.v1.NativeInstallResult fails { radyard.plugins.api.v1.PluginError } {
+        fail radyard.plugins.api.v1.PluginError.Unsupported
+    }
+    fn activate(_request: radyard.plugins.api.v1.NativeActivationRequest) -> radyard.plugins.api.v1.NativeActivationResult fails { radyard.plugins.api.v1.PluginError } {
+        fail radyard.plugins.api.v1.PluginError.Unsupported
+    }
+}
+
+pub layer UnsupportedRadInfoPlugins: radyard.plugins.api.v1.RadInfoPlugins {
+    fn inspect(_request: radyard.plugins.api.v1.RadInfoRequest) -> radyard.plugins.api.v1.RadInfoReport fails { radyard.plugins.api.v1.PluginError } {
+        fail radyard.plugins.api.v1.PluginError.Unsupported
+    }
+}
+
+pub bundle UnsupportedLive = {
+    Runtime,
+    UnsupportedNativePluginHost,
+    UnsupportedRadInfoPlugins,
 }

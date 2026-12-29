@@ -251,6 +251,88 @@ layer ContractProbe: AppApi {
     fn updates_view() -> ViewModel { probe_view("updates") }
     fn restore_view() -> ViewModel { probe_view("restore") }
     fn connect_view() -> ViewModel { probe_view("connect") }
+    fn plugins() -> OperationStatus { .Simulated }
+    fn gateway_persistence() -> PersistenceStatus { .Volatile }
+    fn migrate_gateway() fails { GatewayError } { fail GatewayError.Unsupported }
+    fn plugin_persistence() -> PersistenceStatus { .Volatile }
+    fn plugin_durable_status() -> OperationStatus { .Unimplemented }
+    fn migrate_plugins() fails { PluginError } { fail PluginError.PersistenceUnsupported }
+    fn update_persistence() -> PersistenceStatus { .Volatile }
+    fn update_durable_status() -> OperationStatus { .Unimplemented }
+    fn migrate_updates() fails { UpdateError } { fail UpdateError.PersistenceUnsupported }
+    fn create_gateway_key(request: GatewayCreateApiKeyRequest) -> GatewayIssuedApiKey fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn list_gateway_keys(user_id: u64) -> Vec<GatewayApiKey> fails { GatewayError } { fail GatewayError.Unsupported }
+    fn resolve_gateway_key(raw_key: str) -> GatewayApiKey fails { GatewayError } { fail GatewayError.Unsupported }
+    fn revoke_gateway_key(key_id: u64, user_id: u64) -> GatewayApiKey fails { GatewayError } { fail GatewayError.Unsupported }
+    fn update_gateway_key_policy(key_id: u64, user_id: u64, policy: GatewayApiKeyPolicy) -> GatewayApiKey fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn connect_gateway_app(request: GatewayConnectAppRequest) -> GatewayConnectAppResult fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn proxy_gateway(request: GatewayProxyRequest) -> GatewayProxyResponse fails { GatewayError } { fail GatewayError.Unsupported }
+    fn next_gateway_chunk(request_id: str) -> Option<GatewayProxyChunk> fails { GatewayError } { fail GatewayError.Unsupported }
+    fn finish_gateway(request_id: str) fails { GatewayError } { fail GatewayError.Unsupported }
+    fn cancel_gateway(request_id: str) fails { GatewayError } { fail GatewayError.Unsupported }
+    fn set_gateway_content_storage(enabled: bool) {}
+    fn gateway_content_storage() -> bool { false }
+    fn list_gateway_usage_for_user(user_id: u64, limit: u64) -> Vec<GatewayUsageRecord> fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn list_gateway_usage_for_key(key_id: u64, limit: u64) -> Vec<GatewayUsageRecord> fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn gateway_usage_summary_for_user(user_id: u64) -> GatewayUsageSummary fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn gateway_usage_summary_for_key(key_id: u64) -> GatewayUsageSummary fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn set_gateway_user_quota(user_id: u64, quota: GatewayQuota) -> GatewayQuota fails { GatewayError } {
+        fail GatewayError.Unsupported
+    }
+    fn gateway_user_quota(user_id: u64) -> GatewayQuota fails { GatewayError } { fail GatewayError.Unsupported }
+    fn plugin_principal(session_token: str) -> PluginPrincipal fails { AuthError } {
+        PluginPrincipal { subject: "admin-probe".clone(), admin: true }
+    }
+    fn add_plugin_source(principal: PluginPrincipal, source: PluginSource) -> PluginSource fails { PluginError } {
+        fail PluginError.Unsupported
+    }
+    fn trust_plugin_source(principal: PluginPrincipal, source_id: str) -> PluginSource fails { PluginError } {
+        fail PluginError.Unsupported
+    }
+    fn list_plugin_sources() -> Vec<PluginSource> { [] }
+    fn plan_plugin_install(request: PluginInstallRequest) -> PluginInstallPlan fails { PluginError } {
+        fail PluginError.Unsupported
+    }
+    fn install_plugin(principal: PluginPrincipal, request: PluginInstallRequest) -> PluginInstallation fails { PluginError } {
+        fail PluginError.Unsupported
+    }
+    fn list_plugin_installations() -> Vec<PluginInstallation> { [] }
+    fn active_plugin_installation() -> Option<PluginInstallation> { .None }
+    fn check_plugin_compatibility(installation_id: u64, request: PluginActivationRequest) -> PluginCompatibility fails { PluginError } {
+        fail PluginError.Unsupported
+    }
+    fn activate_plugin(principal: PluginPrincipal, installation_id: u64, request: PluginActivationRequest) -> PluginActivationResult fails { PluginError } {
+        fail PluginError.Unsupported
+    }
+    fn configure_update_channel(config: UpdateSourceConfig) -> UpdateChannel fails { UpdateError } {
+        fail UpdateError.Unsupported
+    }
+    fn set_update_schedule(channel_id: str, schedule: UpdateSchedule) -> UpdateChannel fails { UpdateError } {
+        fail UpdateError.Unsupported
+    }
+    fn check_updates(channel_id: str) -> Vec<UpdateCandidate> fails { UpdateError } { fail UpdateError.Unsupported }
+    fn check_scheduled_updates() -> Vec<UpdateCandidate> fails { UpdateError } { fail UpdateError.Unsupported }
+    fn list_update_candidates() -> Vec<UpdateCandidate> { [] }
+    fn approve_update(candidate_id: u64) -> UpdateCandidate fails { UpdateError } { fail UpdateError.Unsupported }
+    fn run_update(candidate_id: u64) -> UpdateRun fails { UpdateError } { fail UpdateError.Unsupported }
+    fn get_update_run(run_id: u64) -> UpdateRun fails { UpdateError } { fail UpdateError.Unsupported }
+    fn list_update_runs() -> Vec<UpdateRun> { [] }
+    fn active_update_set() -> UpdateActiveComponentSet fails { UpdateError } { fail UpdateError.Unsupported }
+    fn plugins_view() -> ViewModel { probe_view("plugins") }
 }
 
 test "app api v1 simulated contract" {
@@ -260,6 +342,7 @@ test "app api v1 simulated contract" {
         assert AppApi.presets() is .Simulated
         assert AppApi.keys() is .Simulated
         assert AppApi.updates() is .Simulated
+        assert AppApi.plugins() is .Simulated
         assert AppApi.restore() is .Simulated
         assert AppApi.benchmark() is .Simulated
         assert AppApi.harness() is .Simulated
@@ -274,6 +357,10 @@ test "app api v1 exposes auth and explicit view contracts" {
         assert AppApi.resolve_session("session-probe")?.username == "admin-probe"
         assert AppApi.dashboard_view().status is .Unimplemented
         assert AppApi.connect_view().title == "connect"
+        assert AppApi.plugins_view().title == "plugins"
+        assert AppApi.gateway_persistence() is .Volatile
+        assert AppApi.plugin_persistence() is .Volatile
+        assert AppApi.update_persistence() is .Volatile
     }
 }
 

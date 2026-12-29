@@ -4,6 +4,7 @@ namespace radyard.web.runtime
 /// referenced here; the HTTP layer obtains these values through AppApi.
 pub struct PageContext {
     pub session_token: str
+    pub user_id: u64
     pub username: str
     pub role: str
     pub csrf_token: str
@@ -12,7 +13,7 @@ pub struct PageContext {
 }
 
 @derive(Copy)
-pub enum WorkspacePage { Dashboard, Models, Presets, Updates, Restore, Connect }
+pub enum WorkspacePage { Dashboard, Models, Presets, Updates, Plugins, Restore, Connect }
 
 priv struct FormCopy {
     title: str
@@ -104,6 +105,7 @@ pub fn secure_response(move response: http.Response) -> http.Response {
 pub fn anonymous_context(theme: str) -> PageContext {
     PageContext {
         session_token: "",
+        user_id: 0u64,
         username: "",
         role: "",
         csrf_token: "",
@@ -115,6 +117,7 @@ pub fn anonymous_context(theme: str) -> PageContext {
 pub fn context_from_session(session_token: str, session: radyard.app.api.v1.SessionInfo, theme: str) -> PageContext {
     PageContext {
         session_token: session_token.clone(),
+        user_id: session.user_id,
         username: session.username.clone(),
         role: std.text.show(session.role),
         csrf_token: session.csrf_token.clone(),
@@ -147,6 +150,7 @@ priv fn page_id(page: WorkspacePage) -> str {
         .Models => "models",
         .Presets => "presets",
         .Updates => "updates",
+        .Plugins => "plugins",
         .Restore => "restore",
         .Connect => "connect",
     }
@@ -158,6 +162,7 @@ priv fn page_title(page: WorkspacePage) -> str {
         .Models => "Models & presets",
         .Presets => "Models & presets",
         .Updates => "Updates & restore",
+        .Plugins => "Plugins",
         .Restore => "Restore points",
         .Connect => "Connect an app",
     }
@@ -197,6 +202,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     push_nav_link(mut b, active, "/", "Overview")
     push_nav_link(mut b, active, "/models", "Models & presets")
     push_nav_link(mut b, active, "/updates", "Updates & restore")
+    push_nav_link(mut b, active, "/plugins", "Plugins")
     push_nav_link(mut b, active, "/restore", "Restore points")
     push_nav_link(mut b, active, "/connect", "Connect an app")
     b.raw_trusted("</nav></header>")
@@ -307,11 +313,32 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<label class=\"field wide\">Candidate YAML<textarea name=\"yaml\" placeholder=\"models: {}\"></textarea></label><div class=\"actions\"><button type=\"submit\">Validate</button></div></form></div>")
         },
         .Updates => {
-            b.raw_trusted("<div class=\"panel\"><h3>Compatible update set</h3><p class=\"muted\">Engine and plugin updates remain inactive until the updates module is composed.</p><form method=\"post\" action=\"/updates/check\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Update channels and approved runs</h3><p class=\"muted\">Checks, approval, and execution use the composed update service; unsupported release adapters return typed errors.</p><form method=\"post\" action=\"/updates/configure\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<button type=\"submit\">Check for updates</button></form><form method=\"post\" action=\"/updates/apply\">")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Channel ID<input name=\"channel_id\" value=\"engine\" required></label><label class=\"field\">Kind<select name=\"kind\"><option value=\"engine\">Engine</option><option value=\"app\">App</option><option value=\"plugin\">Plugin</option></select></label><label class=\"field\">Name<input name=\"name\" value=\"radiance\" required></label><label class=\"field wide\">Repository<input name=\"repository_url\" value=\"https://git.stilldeadco.de/radiance/radiance-ro.git\" required></label><label class=\"field\">Configured<input name=\"configured\" type=\"checkbox\" value=\"true\" checked></label><label class=\"field\">Scheduled<input name=\"schedule_enabled\" type=\"checkbox\" value=\"true\"></label><label class=\"field\">Interval seconds<input name=\"interval_seconds\" inputmode=\"numeric\" value=\"3600\"></label></div><div class=\"actions\"><button type=\"submit\">Configure channel</button></div></form>")
+            b.raw_trusted("<form method=\"post\" action=\"/updates/schedule\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<button type=\"submit\">Apply compatible set</button></form></div>")
+            b.raw_trusted("<label class=\"field\">Channel ID<input name=\"channel_id\" value=\"engine\" required></label><label class=\"field\">Scheduled<input name=\"schedule_enabled\" type=\"checkbox\" value=\"true\"></label><label class=\"field\">Interval seconds<input name=\"interval_seconds\" inputmode=\"numeric\" value=\"3600\"></label><div class=\"actions\"><button type=\"submit\">Set schedule</button></div></form><form method=\"post\" action=\"/updates/check\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Channel ID<input name=\"channel_id\" value=\"engine\" required></label><div class=\"actions\"><button type=\"submit\">Check for updates</button></div></form><form method=\"post\" action=\"/updates/approve\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Candidate ID<input name=\"candidate_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Approve candidate</button></div></form><form method=\"post\" action=\"/updates/run\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Candidate ID<input name=\"candidate_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Run approved candidate</button></div></form></div>")
+        },
+        .Plugins => {
+            b.raw_trusted("<div class=\"panel\"><h3>Trusted plugin sources</h3><p class=\"muted\">Adding and trusting a source requires an authenticated administrator principal.</p><form method=\"post\" action=\"/plugins/sources\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Source ID<input name=\"source_id\" value=\"radiance-ktq\" required></label><label class=\"field\">Name<input name=\"name\" value=\"radiance-ktq\" required></label><label class=\"field wide\">Repository URL<input name=\"url\" value=\"https://git.stilldeadco.de/ktquant/radiance-ktq.git\" required></label><label class=\"field\">Kind<select name=\"kind\"><option value=\"forgejo\">Forgejo</option><option value=\"git\">Git</option></select></label><label class=\"field\">Revision<input name=\"revision\" value=\"ktq-2.14.0-r0.7.16\" required></label></div><div class=\"actions\"><button type=\"submit\">Add source</button></div></form><form method=\"post\" action=\"/plugins/trust\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Source ID<input name=\"source_id\" value=\"radiance-ktq\" required></label><div class=\"actions\"><button type=\"submit\">Trust source</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Install and activate</h3><p class=\"muted\">The native host and rad-info adapters must verify artifacts and Radiance ABI before activation.</p><form method=\"post\" action=\"/plugins/install\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Source ID<input name=\"source_id\" value=\"radiance-ktq\" required></label><label class=\"field\">Version<input name=\"version\" value=\"ktq-2.14.0-r0.7.16\" required></label><label class=\"field\">Revision<input name=\"revision\" value=\"ktq-2.14.0-r0.7.16\" required></label><label class=\"field\">Radiance version<input name=\"radiance_version\" value=\"2.14.0\" required></label><label class=\"field\">Radiance ABI<input name=\"radiance_abi\" inputmode=\"numeric\" value=\"54\" required></label><label class=\"field wide\">Source URI<input name=\"source_uri\" required></label><label class=\"field wide\">Source SHA-256<input name=\"source_sha256\" required></label><label class=\"field\">Engine install dir<input name=\"engine_install_dir\" required></label><label class=\"field\">Engine RADIANCE_HOME<input name=\"engine_radiance_home\" required></label><label class=\"field\">rad-info path<input name=\"rad_info_path\" required></label><label class=\"field\">Cache dir<input name=\"cache_dir\" required></label><label class=\"field\">Install root<input name=\"install_root\" required></label><label class=\"field\">Database path<input name=\"database_path\" required></label><label class=\"field\">Payload URI<input name=\"payload_uri\"></label><label class=\"field\">Payload SHA-256<input name=\"payload_sha256\"></label></div><div class=\"actions\"><button type=\"submit\">Install plugin</button></div></form><form method=\"post\" action=\"/plugins/compatibility\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Installation ID<input name=\"installation_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Check compatibility</button></div></form><form method=\"post\" action=\"/plugins/activate\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Installation ID<input name=\"installation_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Activate plugin</button></div></form></div>")
         },
         .Restore => {
             b.raw_trusted("<div class=\"panel\"><h3>Create a restore point</h3><p class=\"muted\">The application façade reports simulated, volatile, and durable status explicitly. Empty optional references are not fabricated.</p><form method=\"post\" action=\"/restore/create\">")
@@ -328,7 +355,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             let api_key: str = view_value(model, "API key")
             b.raw_trusted("<div class=\"panel\"><h3>Connect an application</h3><p class=\"muted\">API keys are shown once and stored hashed. No credential is fabricated while the gateway module is unimplemented.</p><form method=\"post\" action=\"/connect/keys\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Application name<input name=\"app_name\" required></label><label class=\"field\">Allowed models<input name=\"models\"></label></div><div class=\"actions\"><button type=\"submit\">Create API key</button></div></form></div>")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Application name<input name=\"app_name\" required></label><label class=\"field\">Base URL<input name=\"base_url\" placeholder=\"http://127.0.0.1:8080/v1\"></label><label class=\"field wide\">Allowed models (comma separated; empty allows all)<input name=\"models\"></label></div><div class=\"actions\"><button type=\"submit\">Connect application</button></div></form></div>")
             b.raw_trusted("<label class=\"copy-field\">Base URL<input readonly aria-label=\"Copyable base URL\"")
             let _ = b.attr("value", base_url)
             b.raw_trusted("></label><label class=\"copy-field\">API key<input readonly aria-label=\"Copyable API key\"")
@@ -367,7 +394,7 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
     b.raw_trusted("</div><div>")
     push_workspace_forms(mut b, page, context, model)
     b.raw_trusted("</div></div></section>")
-    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else { "/connect" }
+    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else { "/connect" }
     render_page(status, context, active, page_title(page), b.finish())
 }
 

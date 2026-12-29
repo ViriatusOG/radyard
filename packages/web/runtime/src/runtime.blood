@@ -181,6 +181,7 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
         .Models => radyard.app.api.v1.AppApi.models_view(),
         .Presets => radyard.app.api.v1.AppApi.presets_view(),
         .Updates => radyard.app.api.v1.AppApi.updates_view(),
+        .Plugins => radyard.app.api.v1.AppApi.plugins_view(),
         .Restore => radyard.app.api.v1.AppApi.restore_view(),
         .Connect => radyard.app.api.v1.AppApi.connect_view(),
     }
@@ -571,9 +572,462 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
     render_message(404, context, "Not found", "The requested preset operation does not exist.")
 }
 
+priv fn gateway_error_status(error: radyard.app.api.v1.GatewayError) -> u16 {
+    match error {
+        .InvalidInput | .InvalidApiKey => 400u16
+        .KeyExpired | .KeyRevoked | .Forbidden => 403u16
+        .NotFound => 404u16
+        .RateLimited => 429u16
+        .ConcurrencyLimited | .QuotaExceeded | .Conflict => 409u16
+        .Unsupported | .Transport | .HashFailed | .RandomFailed | .Cancelled => 503u16
+    }
+}
+
+priv fn plugin_error_status(error: radyard.app.api.v1.PluginError) -> u16 {
+    match error {
+        .InvalidInput | .UntrustedSource | .ChecksumMismatch | .CompatibilityFailed => 400u16
+        .NotAdmin => 403u16
+        .NotFound => 404u16
+        .Conflict | .InvalidTransition => 409u16
+        .Unsupported | .PersistenceUnsupported | .HostFailed => 503u16
+    }
+}
+
+priv fn update_error_status(error: radyard.app.api.v1.UpdateError) -> u16 {
+    match error {
+        .InvalidInput | .ChannelDisabled | .ChecksumMissing | .SignatureMissing | .MissingArtifact => 400u16
+        .NotFound => 404u16
+        .ApprovalRequired | .CompatibilityBlocked | .ChecksumMismatch | .SignatureInvalid |
+        .SnapshotFailed | .ApplyFailed | .HealthFailed | .RollbackFailed | .InvalidTransition => 409u16
+        .Unsupported | .PersistenceUnsupported | .EffectFailed => 503u16
+    }
+}
+
+priv fn form_i64(pairs: [(str, str)], key: str, default: i64) -> i64 {
+    let text = form_value(pairs, key)
+    if text.is_empty() { return default }
+    let parsed: Option<i64> = try {
+        .Some(std.num.parse_i64(text)?)
+    } catch {
+        _ => .None,
+    }
+    parsed ?? default
+}
+
+priv fn form_string_list(pairs: [(str, str)], key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let text = form_value(pairs, key)
+    if text.is_empty() { return out }
+    for item in text.split(",") {
+        let value = item.trim()
+        if !value.is_empty() { out.push(value.clone()) }
+    }
+    out
+}
+
+priv fn optional_form_value(pairs: [(str, str)], key: str) -> Option<str> {
+    let value = form_value(pairs, key)
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn plugin_engine_from_pairs(pairs: [(str, str)]) -> radyard.app.api.v1.PluginEngineIdentity {
+    let radiance_version = form_value(pairs, "radiance_version")
+    let engine_version = form_value(pairs, "engine_version")
+    radyard.app.api.v1.PluginEngineIdentity {
+        radiance_version: if engine_version.is_empty() { radiance_version } else { engine_version },
+        radiance_abi: form_u64(pairs, "engine_abi", form_u64(pairs, "radiance_abi", 54u64)),
+        install_dir: form_value(pairs, "engine_install_dir"),
+        radiance_home: form_value(pairs, "engine_radiance_home"),
+        rad_info_path: form_value(pairs, "rad_info_path"),
+    }
+}
+
+priv fn plugin_paths_from_pairs(pairs: [(str, str)]) -> radyard.app.api.v1.PluginPaths {
+    radyard.app.api.v1.PluginPaths {
+        cache_dir: form_value(pairs, "cache_dir"),
+        install_root: form_value(pairs, "install_root"),
+        database_path: form_value(pairs, "database_path"),
+    }
+}
+
+priv fn plugin_activation_request_from_pairs(pairs: [(str, str)]) -> radyard.app.api.v1.PluginActivationRequest {
+    radyard.app.api.v1.PluginActivationRequest {
+        engine: plugin_engine_from_pairs(pairs)
+        paths: plugin_paths_from_pairs(pairs)
+    }
+}
+
+priv fn plugin_install_request_from_pairs(
+    pairs: [(str, str)],
+) -> radyard.app.api.v1.PluginInstallRequest {
+    let tarball_uri = form_value(pairs, "tarball_uri")
+    let tarball: Option<radyard.app.api.v1.PluginReleaseTarball> = if tarball_uri.is_empty() {
+        .None
+    } else {
+        .Some(radyard.app.api.v1.PluginReleaseTarball {
+            uri: tarball_uri
+            sha256: form_value(pairs, "tarball_sha256")
+            gpu_targets: form_string_list(pairs, "gpu_targets")
+            rocm_version: optional_form_value(pairs, "tarball_rocm_version")
+            glibc_version: optional_form_value(pairs, "tarball_glibc_version")
+        })
+    }
+    let payloads: Vec<radyard.app.api.v1.PluginArtifactPayload> = []
+    let payload_uri = form_value(pairs, "payload_uri")
+    if !payload_uri.is_empty() {
+        payloads.push(radyard.app.api.v1.PluginArtifactPayload {
+            uri: payload_uri
+            actual_sha256: form_value(pairs, "payload_sha256")
+        })
+    }
+    radyard.app.api.v1.PluginInstallRequest {
+        source_id: form_value(pairs, "source_id")
+        release: radyard.app.api.v1.PluginRelease {
+            source_id: form_value(pairs, "source_id")
+            version: form_value(pairs, "version")
+            revision: form_value(pairs, "revision")
+            radiance_version: form_value(pairs, "radiance_version")
+            radiance_abi: form_u64(pairs, "radiance_abi", 54u64)
+            tarball
+            source: radyard.app.api.v1.PluginSourceArchive {
+                uri: form_value(pairs, "source_uri")
+                sha256: form_value(pairs, "source_sha256")
+            }
+        }
+        target: radyard.app.api.v1.PluginTargetPlatform {
+            gpu_targets: form_string_list(pairs, "gpu_targets")
+            rocm_version: form_value(pairs, "target_rocm_version")
+            glibc_version: form_value(pairs, "target_glibc_version")
+        }
+        engine: plugin_engine_from_pairs(pairs)
+        paths: plugin_paths_from_pairs(pairs)
+        payloads
+    }
+}
+
 priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
     let response = redirect("/")
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
+}
+
+priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageUsers) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The gateway request did not pass its CSRF check.")
+    }
+    if operation == "connect" {
+        let requested_base_url = form_value(pairs, "base_url")
+        let base_url: str = if requested_base_url.is_empty() {
+            "http://127.0.0.1:8080/v1".clone()
+        } else {
+            requested_base_url
+        }
+        let models = form_string_list(pairs, "models")
+        let policy = radyard.app.api.v1.default_gateway_api_key_policy()
+        policy.allow_all_models = models.is_empty()
+        policy.allowed_models = models
+        let request = radyard.app.api.v1.GatewayConnectAppRequest {
+            app_name: form_value(pairs, "app_name")
+            user_id: context.user_id
+            base_url
+            policy
+        }
+        let outcome: Result<radyard.app.api.v1.GatewayConnectAppResult, radyard.app.api.v1.GatewayError> =
+            try radyard.app.api.v1.AppApi.connect_gateway_app(request)
+        return match outcome {
+            .Ok(result) => render_message(
+                200,
+                context,
+                "Application connected",
+                "api_key=${result.issued.raw_key}; base_url=${result.base_url}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}; status=${std.text.show(radyard.app.api.v1.AppApi.keys())}; examples=${std.text.join(result.examples.clone(), " | ")}",
+            ),
+            .Err(error) => render_message(gateway_error_status(error), context, "Gateway connection failed", std.text.show(error)),
+        }
+    }
+    if operation == "revoke" {
+        let outcome: Result<radyard.app.api.v1.GatewayApiKey, radyard.app.api.v1.GatewayError> = try radyard.app.api.v1.AppApi.revoke_gateway_key(form_u64(pairs, "key_id", 0u64), context.user_id)
+        return match outcome {
+            .Ok(key) => render_message(
+                200,
+                context,
+                "API key revoked",
+                "key_id=${key.id}; revoked_at_ns=${key.revoked_at_ns}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}",
+            ),
+            .Err(error) => render_message(gateway_error_status(error), context, "API key revocation failed", std.text.show(error)),
+        }
+    }
+    if operation == "policy" {
+        let models = form_string_list(pairs, "models")
+        let policy = radyard.app.api.v1.default_gateway_api_key_policy()
+        policy.allow_all_models = models.is_empty()
+        policy.allowed_models = models
+        let outcome: Result<radyard.app.api.v1.GatewayApiKey, radyard.app.api.v1.GatewayError> = try radyard.app.api.v1.AppApi.update_gateway_key_policy(
+                form_u64(pairs, "key_id", 0u64),
+                context.user_id,
+                policy,
+            )
+        return match outcome {
+            .Ok(key) => render_message(
+                200,
+                context,
+                "API key policy updated",
+                "key_id=${key.id}; allow_all_models=${key.policy.allow_all_models}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}",
+            ),
+            .Err(error) => render_message(gateway_error_status(error), context, "API key policy update failed", std.text.show(error)),
+        }
+    }
+    if operation == "usage" {
+        let outcome: Result<Vec<radyard.app.api.v1.GatewayUsageRecord>, radyard.app.api.v1.GatewayError> = try radyard.app.api.v1.AppApi.list_gateway_usage_for_user(context.user_id, form_u64(pairs, "limit", 20u64))
+        return match outcome {
+            .Ok(records) => render_message(
+                200,
+                context,
+                "Gateway usage",
+                "records=${records.len()}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}; content_storage=${radyard.app.api.v1.AppApi.gateway_content_storage()}",
+            ),
+            .Err(error) => render_message(gateway_error_status(error), context, "Gateway usage failed", std.text.show(error)),
+        }
+    }
+    if operation == "proxy" {
+        let route: radyard.app.api.v1.GatewayProxyRoute = if form_value(pairs, "route") == "anthropic" {
+            .Anthropic
+        } else if form_value(pairs, "route") == "rerank" {
+            .Rerank
+        } else if form_value(pairs, "route") == "embeddings" {
+            .Embeddings
+        } else if form_value(pairs, "route") == "audio" {
+            .Audio
+        } else if form_value(pairs, "route") == "image" {
+            .Image
+        } else {
+            .OpenAi
+        }
+        let protocol: radyard.app.api.v1.GatewayProxyProtocol = if form_value(pairs, "protocol") == "sse" {
+            .Sse
+        } else if form_value(pairs, "protocol") == "websocket" {
+            .WebSocket
+        } else {
+            .Http
+        }
+        let method: radyard.app.api.v1.GatewayHttpMethod = if form_value(pairs, "method") == "get" { .Get } else { .Post }
+        let request = radyard.app.api.v1.GatewayProxyRequest {
+            request_id: form_value(pairs, "request_id")
+            api_key: form_value(pairs, "api_key")
+            route
+            protocol
+            method
+            path: form_value(pairs, "path")
+            query: form_value(pairs, "query")
+            body: form_value(pairs, "body")
+            headers: []
+            model: optional_form_value(pairs, "model")
+            streaming: form_bool(pairs, "streaming")
+        }
+        let outcome: Result<radyard.app.api.v1.GatewayProxyResponse, radyard.app.api.v1.GatewayError> = try radyard.app.api.v1.AppApi.proxy_gateway(request)
+        return match outcome {
+            .Ok(response) => render_message(
+                200,
+                context,
+                "Gateway proxy response",
+                "status=${response.status}; done=${response.done}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}; body=${response.body}",
+            ),
+            .Err(error) => render_message(gateway_error_status(error), context, "Gateway proxy failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested gateway operation does not exist.")
+}
+
+priv fn handle_update_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageUpdates) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The update request did not pass its CSRF check.")
+    }
+    if operation == "configure" {
+        let kind: radyard.app.api.v1.UpdateChannelKind = if form_value(pairs, "kind") == "app" {
+            .App
+        } else if form_value(pairs, "kind") == "plugin" {
+            .Plugin
+        } else {
+            .Engine
+        }
+        let schedule = radyard.app.api.v1.UpdateSchedule {
+            enabled: form_bool(pairs, "schedule_enabled")
+            interval_seconds: form_i64(pairs, "interval_seconds", 3600i64)
+        }
+        let outcome: Result<radyard.app.api.v1.UpdateChannel, radyard.app.api.v1.UpdateError> = try radyard.app.api.v1.AppApi.configure_update_channel(radyard.app.api.v1.UpdateSourceConfig {
+                channel_id: form_value(pairs, "channel_id")
+                kind
+                name: form_value(pairs, "name")
+                repository_url: form_value(pairs, "repository_url")
+                configured: form_bool(pairs, "configured")
+                schedule
+            })
+        return match outcome {
+            .Ok(channel) => render_message(
+                200,
+                context,
+                "Update channel configured",
+                "channel=${channel.id}; configured=${channel.configured}; enabled=${channel.enabled}; persistence=${std.text.show(radyard.app.api.v1.AppApi.update_persistence())}",
+            ),
+            .Err(error) => render_message(update_error_status(error), context, "Update configuration failed", std.text.show(error)),
+        }
+    }
+    if operation == "schedule" {
+        let schedule = radyard.app.api.v1.UpdateSchedule {
+            enabled: form_bool(pairs, "schedule_enabled")
+            interval_seconds: form_i64(pairs, "interval_seconds", 3600i64)
+        }
+        let outcome: Result<radyard.app.api.v1.UpdateChannel, radyard.app.api.v1.UpdateError> = try radyard.app.api.v1.AppApi.set_update_schedule(form_value(pairs, "channel_id"), schedule)
+        return match outcome {
+            .Ok(channel) => render_message(
+                200,
+                context,
+                "Update schedule updated",
+                "channel=${channel.id}; schedule_enabled=${channel.schedule.enabled}; persistence=${std.text.show(radyard.app.api.v1.AppApi.update_persistence())}",
+            ),
+            .Err(error) => render_message(update_error_status(error), context, "Update schedule failed", std.text.show(error)),
+        }
+    }
+    if operation == "check" {
+        let outcome: Result<Vec<radyard.app.api.v1.UpdateCandidate>, radyard.app.api.v1.UpdateError> = try radyard.app.api.v1.AppApi.check_updates(form_value(pairs, "channel_id"))
+        return match outcome {
+            .Ok(candidates) => render_message(
+                200,
+                context,
+                "Update check completed",
+                "candidates=${candidates.len()}; status=${std.text.show(radyard.app.api.v1.AppApi.updates())}; persistence=${std.text.show(radyard.app.api.v1.AppApi.update_persistence())}",
+            ),
+            .Err(error) => render_message(update_error_status(error), context, "Update check failed", std.text.show(error)),
+        }
+    }
+    if operation == "approve" {
+        let outcome: Result<radyard.app.api.v1.UpdateCandidate, radyard.app.api.v1.UpdateError> = try radyard.app.api.v1.AppApi.approve_update(form_u64(pairs, "candidate_id", 0u64))
+        return match outcome {
+            .Ok(candidate) => render_message(
+                200,
+                context,
+                "Update candidate approved",
+                "candidate_id=${candidate.id}; approved=${candidate.approved}; status=${std.text.show(candidate.status)}; persistence=${std.text.show(radyard.app.api.v1.AppApi.update_persistence())}",
+            ),
+            .Err(error) => render_message(update_error_status(error), context, "Update approval failed", std.text.show(error)),
+        }
+    }
+    if operation == "run" || operation == "apply" {
+        let outcome: Result<radyard.app.api.v1.UpdateRun, radyard.app.api.v1.UpdateError> = try radyard.app.api.v1.AppApi.run_update(form_u64(pairs, "candidate_id", 0u64))
+        return match outcome {
+            .Ok(run) => render_message(
+                200,
+                context,
+                "Update run finished",
+                "run_id=${run.id}; candidate_id=${run.candidate_id}; status=${std.text.show(run.status)}; error=${std.text.show(run.error)}; persistence=${std.text.show(radyard.app.api.v1.AppApi.update_persistence())}",
+            ),
+            .Err(error) => render_message(update_error_status(error), context, "Update run failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested update operation does not exist.")
+}
+
+priv fn handle_plugin_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+    fails { radyard.app.api.v1.AuthError }
+{
+    let context = match authorize_request(req, .ManagePlugins) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The plugin request did not pass its CSRF check.")
+    }
+    let principal = radyard.app.api.v1.AppApi.plugin_principal(context.session_token)?
+    if operation == "add" {
+        let kind: radyard.app.api.v1.PluginSourceKind = if form_value(pairs, "kind") == "git" { .Git } else { .Forgejo }
+        let outcome: Result<radyard.app.api.v1.PluginSource, radyard.app.api.v1.PluginError> = try radyard.app.api.v1.AppApi.add_plugin_source(principal, radyard.app.api.v1.PluginSource {
+                source_id: form_value(pairs, "source_id")
+                name: form_value(pairs, "name")
+                url: form_value(pairs, "url")
+                kind
+                revision: form_value(pairs, "revision")
+                trusted: false
+            })
+        return match outcome {
+            .Ok(source) => render_message(
+                200,
+                context,
+                "Plugin source added",
+                "source=${source.source_id}; trusted=${source.trusted}; persistence=${std.text.show(radyard.app.api.v1.AppApi.plugin_persistence())}",
+            ),
+            .Err(error) => render_message(plugin_error_status(error), context, "Plugin source failed", std.text.show(error)),
+        }
+    }
+    if operation == "trust" {
+        let outcome: Result<radyard.app.api.v1.PluginSource, radyard.app.api.v1.PluginError> = try radyard.app.api.v1.AppApi.trust_plugin_source(principal, form_value(pairs, "source_id"))
+        return match outcome {
+            .Ok(source) => render_message(
+                200,
+                context,
+                "Plugin source trusted",
+                "source=${source.source_id}; trusted=${source.trusted}; persistence=${std.text.show(radyard.app.api.v1.AppApi.plugin_persistence())}",
+            ),
+            .Err(error) => render_message(plugin_error_status(error), context, "Plugin trust failed", std.text.show(error)),
+        }
+    }
+    if operation == "install" {
+        let outcome: Result<radyard.app.api.v1.PluginInstallation, radyard.app.api.v1.PluginError> = try radyard.app.api.v1.AppApi.install_plugin(principal, plugin_install_request_from_pairs(pairs))
+        return match outcome {
+            .Ok(installation) => render_message(
+                200,
+                context,
+                "Plugin installed",
+                "installation_id=${installation.id}; status=${std.text.show(installation.status)}; persistence=${std.text.show(radyard.app.api.v1.AppApi.plugin_persistence())}",
+            ),
+            .Err(error) => render_message(plugin_error_status(error), context, "Plugin installation failed", std.text.show(error)),
+        }
+    }
+    if operation == "compatibility" {
+        let outcome: Result<radyard.app.api.v1.PluginCompatibility, radyard.app.api.v1.PluginError> = try radyard.app.api.v1.AppApi.check_plugin_compatibility(
+                form_u64(pairs, "installation_id", 0u64),
+                plugin_activation_request_from_pairs(pairs),
+            )
+        return match outcome {
+            .Ok(report) => render_message(
+                200,
+                context,
+                "Plugin compatibility checked",
+                "installation_id=${report.installation_id}; compatible=${report.compatible}; reasons=${std.text.join(report.reasons.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.plugin_persistence())}",
+            ),
+            .Err(error) => render_message(plugin_error_status(error), context, "Plugin compatibility failed", std.text.show(error)),
+        }
+    }
+    if operation == "activate" {
+        let outcome: Result<radyard.app.api.v1.PluginActivationResult, radyard.app.api.v1.PluginError> = try radyard.app.api.v1.AppApi.activate_plugin(
+                principal,
+                form_u64(pairs, "installation_id", 0u64),
+                plugin_activation_request_from_pairs(pairs),
+            )
+        return match outcome {
+            .Ok(result) => render_message(
+                200,
+                context,
+                "Plugin activation finished",
+                "installation_id=${result.installation_id}; activated=${result.activated}; compatible=${result.compatibility.compatible}; persistence=${std.text.show(radyard.app.api.v1.AppApi.plugin_persistence())}",
+            ),
+            .Err(error) => render_message(plugin_error_status(error), context, "Plugin activation failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested plugin operation does not exist.")
 }
 
 priv fn dispatch(req: http.Request) -> http.Response
@@ -602,10 +1056,11 @@ priv fn dispatch(req: http.Request) -> http.Response
         12u32 => handle_mutation(req, .LoadModels, "Model load"),
         13u32 => handle_mutation(req, .ManageModels, "Model unload"),
         14u32 => handle_preset_mutation(req, "apply"),
-        15u32 | 16u32 => handle_mutation(req, .ManageUpdates, "Update operation"),
+        15u32 => handle_update_mutation(req, "check"),
+        16u32 => handle_update_mutation(req, "apply"),
         17u32 => handle_restore_create(req),
         18u32 => handle_restore_restore(req),
-        19u32 => handle_mutation(req, .ManageUsers, "API key creation"),
+        19u32 => handle_gateway_mutation(req, "connect"),
         20u32 => handle_theme(req, false),
         21u32 => handle_theme(req, true),
         22u32 => secure_response(http.Response.text(200, "ok\n")),
@@ -614,6 +1069,20 @@ priv fn dispatch(req: http.Request) -> http.Response
         26u32 => handle_preset_mutation(req, "create"),
         27u32 => handle_preset_mutation(req, "update"),
         28u32 => handle_preset_mutation(req, "validate"),
+        29u32 => handle_workspace(req, .Plugins, .ReadDashboard),
+        30u32 => handle_plugin_mutation(req, "add")?,
+        31u32 => handle_plugin_mutation(req, "trust")?,
+        32u32 => handle_plugin_mutation(req, "install")?,
+        33u32 => handle_plugin_mutation(req, "compatibility")?,
+        34u32 => handle_plugin_mutation(req, "activate")?,
+        35u32 => handle_update_mutation(req, "configure"),
+        36u32 => handle_update_mutation(req, "schedule"),
+        37u32 => handle_update_mutation(req, "approve"),
+        38u32 => handle_update_mutation(req, "run"),
+        39u32 => handle_gateway_mutation(req, "revoke"),
+        40u32 => handle_gateway_mutation(req, "policy"),
+        41u32 => handle_gateway_mutation(req, "usage"),
+        42u32 => handle_gateway_mutation(req, "proxy"),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -658,6 +1127,21 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("POST", "/presets/create", .ManagePresets),
         protected_route("POST", "/presets/update", .ManagePresets),
         protected_route("POST", "/presets/validate", .ManagePresets),
+        // Phase 6 routes are appended; IDs 0-28 above are unchanged.
+        protected_route("GET", "/plugins", .ReadDashboard),
+        protected_route("POST", "/plugins/sources", .ManagePlugins),
+        protected_route("POST", "/plugins/trust", .ManagePlugins),
+        protected_route("POST", "/plugins/install", .ManagePlugins),
+        protected_route("POST", "/plugins/compatibility", .ManagePlugins),
+        protected_route("POST", "/plugins/activate", .ManagePlugins),
+        protected_route("POST", "/updates/configure", .ManageUpdates),
+        protected_route("POST", "/updates/schedule", .ManageUpdates),
+        protected_route("POST", "/updates/approve", .ManageUpdates),
+        protected_route("POST", "/updates/run", .ManageUpdates),
+        protected_route("POST", "/connect/revoke", .ManageUsers),
+        protected_route("POST", "/connect/policy", .ManageUsers),
+        protected_route("POST", "/connect/usage", .ManageUsers),
+        protected_route("POST", "/gateway/proxy", .ManageUsers),
     ]
 }
 

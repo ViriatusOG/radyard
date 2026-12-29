@@ -1,0 +1,262 @@
+namespace radyard.gateway.fake
+
+priv fn policy() -> radyard.gateway.api.v1.ApiKeyPolicy {
+    radyard.gateway.api.v1.ApiKeyPolicy {
+        expires_at_ns: .None,
+        allow_all_models: true,
+        allowed_models: [],
+        requests_per_minute: 0u64,
+        max_concurrent: 0u64,
+        quota: radyard.gateway.api.v1.Quota { requests_per_day: 0u64, tokens_per_day: 0u64 },
+    }
+}
+
+priv fn scoped_policy() -> radyard.gateway.api.v1.ApiKeyPolicy {
+    radyard.gateway.api.v1.ApiKeyPolicy {
+        expires_at_ns: .None,
+        allow_all_models: false,
+        allowed_models: ["model-a".clone()],
+        requests_per_minute: 0u64,
+        max_concurrent: 0u64,
+        quota: radyard.gateway.api.v1.Quota { requests_per_day: 0u64, tokens_per_day: 0u64 },
+    }
+}
+
+priv fn issue(
+    user_id: u64,
+    key_policy: radyard.gateway.api.v1.ApiKeyPolicy,
+) -> radyard.gateway.api.v1.IssuedApiKey
+    needs { radyard.gateway.api.v1.ApiKeyService }
+    fails { radyard.gateway.api.v1.GatewayError }
+{
+    radyard.gateway.api.v1.ApiKeyService.create(radyard.gateway.api.v1.CreateApiKeyRequest {
+        app_name: "fake-app",
+        user_id,
+        policy: key_policy.clone(),
+    })?
+}
+
+priv fn request(
+    raw_key: str,
+    request_id: str,
+    model: Option<str>,
+) -> radyard.gateway.api.v1.ProxyRequest {
+    radyard.gateway.api.v1.ProxyRequest {
+        request_id: request_id.clone(),
+        api_key: raw_key.clone(),
+        route: .OpenAi,
+        protocol: .Http,
+        method: .Post,
+        path: "/v1/chat/completions".clone(),
+        query: "".clone(),
+        body: "{\"model\":\"model-a\"}".clone(),
+        headers: [
+            radyard.gateway.api.v1.HttpHeader { name: "Authorization".clone(), value: raw_key.clone() },
+            radyard.gateway.api.v1.HttpHeader { name: "Content-Type".clone(), value: "application/json".clone() },
+        ],
+        model: model.clone(),
+        streaming: false,
+    }
+}
+
+priv fn route_request(
+    raw_key: str,
+    request_id: str,
+    route: radyard.gateway.api.v1.ProxyRoute,
+    path: str,
+) -> radyard.gateway.api.v1.ProxyRequest {
+    radyard.gateway.api.v1.ProxyRequest {
+        request_id: request_id.clone(),
+        api_key: raw_key.clone(),
+        route,
+        protocol: .Http,
+        method: .Post,
+        path: path.clone(),
+        query: "".clone(),
+        body: "{}".clone(),
+        headers: [],
+        model: .Some("model-a".clone()),
+        streaming: false,
+    }
+}
+
+test "fake gateway enforces revocation and model scopes" {
+    provide { Fake } {
+        let issued = issue(1u64, scoped_policy())?
+        let allowed = radyard.gateway.api.v1.GatewayService.proxy(request(issued.raw_key, "allowed", .Some("model-a".clone())))?
+        assert allowed.status == 200u16
+        let denied = try {
+            let _ = radyard.gateway.api.v1.GatewayService.proxy(request(issued.raw_key, "denied", .Some("model-b".clone())))?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.Forbidden => true,
+            err => fail err,
+        }
+        assert denied
+        let revoked = radyard.gateway.api.v1.ApiKeyService.revoke(issued.key.id, 1u64)?
+        assert revoked.revoked_at_ns is .Some(_)
+        let revoked_resolve = try {
+            let _ = radyard.gateway.api.v1.ApiKeyService.resolve(issued.raw_key.clone())?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.KeyRevoked => true,
+            err => fail err,
+        }
+        assert revoked_resolve
+    }
+}
+
+test "fake gateway enforces rate concurrency and cancellation" {
+    provide { Fake } {
+        let rate_policy = radyard.gateway.api.v1.ApiKeyPolicy {
+            requests_per_minute: 1u64,
+            ..policy()
+        }
+        let rate_key = issue(2u64, rate_policy)?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(request(rate_key.raw_key, "rate-one", .Some("model-a".clone())))?
+        let rate_limited = try {
+            let _ = radyard.gateway.api.v1.GatewayService.proxy(request(rate_key.raw_key, "rate-two", .Some("model-a".clone())))?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.RateLimited => true,
+            err => fail err,
+        }
+        assert rate_limited
+
+        let concurrency_policy = radyard.gateway.api.v1.ApiKeyPolicy {
+            max_concurrent: 1u64,
+            ..policy()
+        }
+        let concurrency_key = issue(3u64, concurrency_policy)?
+        FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16,
+            content_type: "text/event-stream".clone(),
+            body: "".clone(),
+            chunks: [],
+            done: false,
+        })
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(request(concurrency_key.raw_key, "active-one", .Some("model-a".clone())))?
+        let concurrency_limited = try {
+            let _ = radyard.gateway.api.v1.GatewayService.proxy(request(concurrency_key.raw_key, "active-two", .Some("model-a".clone())))?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.ConcurrencyLimited => true,
+            err => fail err,
+        }
+        assert concurrency_limited
+        radyard.gateway.api.v1.GatewayService.cancel("active-one")?
+        assert FakeGatewayControl.cancellations().len() == 1u64
+    }
+}
+
+test "fake gateway streams and stores usage content only when enabled" {
+    provide { Fake } {
+        let issued = issue(4u64, policy())?
+        FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16,
+            content_type: "text/event-stream".clone(),
+            body: "".clone(),
+            chunks: [radyard.gateway.api.v1.ProxyChunk { data: "data: initial\\n\\n".clone(), done: false }],
+            done: false,
+        })
+        FakeGatewayControl.set_next([
+            radyard.gateway.api.v1.ProxyChunk { data: "data: next\\n\\n".clone(), done: false },
+            radyard.gateway.api.v1.ProxyChunk { data: "data: done\\n\\n".clone(), done: true },
+        ])
+        let response = radyard.gateway.api.v1.GatewayService.proxy(request(issued.raw_key, "stream", .Some("model-a".clone())))?
+        assert !response.done
+        let .Some(first) = radyard.gateway.api.v1.GatewayService.next("stream")? else { fail radyard.gateway.api.v1.GatewayError.NotFound }
+        assert first.data == "data: next\\n\\n"
+        let .Some(last) = radyard.gateway.api.v1.GatewayService.next("stream")? else { fail radyard.gateway.api.v1.GatewayError.NotFound }
+        assert last.done
+        let records = radyard.gateway.api.v1.UsageService.list_for_key(issued.key.id, 10u64)?
+        assert records.len() == 1u64
+        assert records[0].prompt is .None && records[0].response is .None
+
+        FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16,
+            content_type: "application/json".clone(),
+            body: "stored-response".clone(),
+            chunks: [],
+            done: true,
+        })
+        radyard.gateway.api.v1.UsageService.set_content_storage(true)
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(request(issued.raw_key, "stored", .Some("model-a".clone())))?
+        let stored = radyard.gateway.api.v1.UsageService.list_for_key(issued.key.id, 10u64)?
+        assert stored.len() == 2u64
+        assert stored[0].prompt is .None
+        assert stored[1].prompt is .Some(_) && stored[1].response is .Some(_)
+    }
+}
+
+test "fake gateway enforces key and user daily quotas" {
+    provide { Fake } {
+        let key_quota_policy = radyard.gateway.api.v1.ApiKeyPolicy {
+            quota: radyard.gateway.api.v1.Quota { requests_per_day: 1u64, tokens_per_day: 0u64 },
+            ..policy()
+        }
+        let key_limited = issue(5u64, key_quota_policy)?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(request(key_limited.raw_key, "key-quota-one", .Some("model-a".clone())))?
+        let key_rejected = try {
+            let _ = radyard.gateway.api.v1.GatewayService.proxy(request(key_limited.raw_key, "key-quota-two", .Some("model-a".clone())))?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.QuotaExceeded => true,
+            err => fail err,
+        }
+        assert key_rejected
+
+        let user_key = issue(6u64, policy())?
+        radyard.gateway.api.v1.UsageService.set_user_quota(6u64, radyard.gateway.api.v1.Quota { requests_per_day: 1u64, tokens_per_day: 0u64 })?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(request(user_key.raw_key, "user-quota-one", .Some("model-a".clone())))?
+        let user_rejected = try {
+            let _ = radyard.gateway.api.v1.GatewayService.proxy(request(user_key.raw_key, "user-quota-two", .Some("model-a".clone())))?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.QuotaExceeded => true,
+            err => fail err,
+        }
+        assert user_rejected
+    }
+}
+
+test "fake gateway rejects expired keys" {
+    provide { Fake } {
+        let now = std.sys.Clock.wall().ns
+        let expiring_policy = radyard.gateway.api.v1.ApiKeyPolicy {
+            expires_at_ns: .Some(now + 1000i64),
+            ..policy()
+        }
+        let issued = issue(8u64, expiring_policy)?
+        std.sys.Clock.Test.advance(std.time.Duration { ns: 1001i64 })
+        let expired = try {
+            let _ = radyard.gateway.api.v1.ApiKeyService.resolve(issued.raw_key.clone())?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.KeyExpired => true,
+            err => fail err,
+        }
+        assert expired
+    }
+}
+
+test "fake gateway proxies all route families without forwarding gateway credentials" {
+    provide { Fake } {
+        let issued = issue(7u64, policy())?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "openai", .OpenAi, "/v1/chat/completions"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "anthropic", .Anthropic, "/v1/messages"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "anthropic-models", .Anthropic, "/v1/models"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "rerank", .Rerank, "/v1/rerank"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "rerank-2", .Rerank, "/v1/rerank"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "embeddings", .Embeddings, "/v1/embeddings"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "audio", .Audio, "/v1/audio/transcriptions"))?
+        let _ = radyard.gateway.api.v1.GatewayService.proxy(route_request(issued.raw_key, "image", .Image, "/v1/images/generations"))?
+        let upstream = FakeGatewayControl.requests()
+        assert upstream.len() == 8u64
+        for outgoing in upstream {
+            for header in outgoing.headers {
+                assert header.name != "Authorization" && header.name != "X-Api-Key"
+            }
+        }
+    }
+}

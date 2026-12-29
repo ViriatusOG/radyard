@@ -1,10 +1,339 @@
 namespace radyard.plugins.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Lifecycle of a plugin operation, separate from the api/v1 contract version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 plugin sources, installation, activation, and compatibility contract probe; full operations are added with their implementations.
+/// Persistence is reported explicitly; volatile state is never presented as durable.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+/// Errors crossing the plugins boundary. Host adapters use the same typed error.
+@derive(Copy, Eq, Show)
+pub enum PluginError {
+    InvalidInput
+    NotAdmin
+    NotFound
+    Conflict
+    UntrustedSource
+    ChecksumMismatch
+    CompatibilityFailed
+    Unsupported
+    PersistenceUnsupported
+    HostFailed
+    InvalidTransition
+}
+
+/// The composition root supplies an authenticated principal; callers cannot elevate themselves
+/// by supplying a UI role alone.
+@derive(Eq, Show)
+pub struct Principal {
+    pub subject: str,
+    pub admin: bool,
+}
+
+pub fn admin_principal(subject: str) -> Principal {
+    Principal { subject: subject.clone(), admin: true }
+}
+
+pub fn operator_principal(subject: str) -> Principal {
+    Principal { subject: subject.clone(), admin: false }
+}
+
+@derive(Copy, Eq, Show)
+pub enum SourceKind { Git, Forgejo }
+
+/// A trusted source is an explicit administrator decision, not an implicit property of a URL.
+@derive(Eq, Show)
+pub struct PluginSource {
+    pub source_id: str,
+    pub name: str,
+    pub url: str,
+    pub kind: SourceKind,
+    pub revision: str,
+    pub trusted: bool,
+}
+
+/// Preconfigured radiance-ktq coordinates. The administrator must add and trust this source.
+pub fn radiance_ktq_source() -> PluginSource {
+    PluginSource {
+        source_id: "radiance-ktq".clone(),
+        name: "radiance-ktq".clone(),
+        url: "https://git.stilldeadco.de/ktquant/radiance-ktq.git".clone(),
+        kind: .Forgejo,
+        revision: "ktq-2.14.0-r0.7.16".clone(),
+        trusted: false,
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ArtifactKind { ReleaseTarball, SourceBuild }
+
+/// Binary release metadata supplied by the source adapter. Missing platform metadata never
+/// makes a tarball eligible: an unverified tarball cannot be preferred over a source build.
+@derive(Eq, Show)
+pub struct ReleaseTarball {
+    pub uri: str,
+    pub sha256: str,
+    pub gpu_targets: Vec<str>,
+    pub rocm_version: Option<str>,
+    pub glibc_version: Option<str>,
+}
+
+/// Source archives are always a native-build fallback. Their digest is verified independently.
+@derive(Eq, Show)
+pub struct SourceArchive {
+    pub uri: str,
+    pub sha256: str,
+}
+
+/// A source release and the Radiance target declared by its manifest.
+@derive(Eq, Show)
+pub struct PluginRelease {
+    pub source_id: str,
+    pub version: str,
+    pub revision: str,
+    pub radiance_version: str,
+    pub radiance_abi: u64,
+    pub tarball: Option<ReleaseTarball>,
+    pub source: SourceArchive,
+}
+
+/// Facts about the host target, normally obtained from engine/host adapters.
+@derive(Eq, Show)
+pub struct TargetPlatform {
+    pub gpu_targets: Vec<str>,
+    pub rocm_version: str,
+    pub glibc_version: str,
+}
+
+/// The artifact selected by the deterministic release-policy function.
+@derive(Eq, Show)
+pub struct SelectedArtifact {
+    pub kind: ArtifactKind,
+    pub uri: str,
+    pub sha256: str,
+    pub reason: str,
+}
+
+priv fn gpu_targets_match(artifact: Vec<str>, target: Vec<str>) -> bool {
+    if artifact.len() == 0u64 || target.len() == 0u64 { return false }
+    for wanted in target {
+        if !artifact.contains(wanted) { return false }
+    }
+    true
+}
+
+priv fn platform_value_matches(expected: Option<str>, actual: str) -> bool {
+    let .Some(value) = expected else { return false }
+    value == actual
+}
+
+/// Select a release tarball only when every requested GPU and both platform versions match.
+/// Otherwise select the source archive for a native build against the installed Radiance SDK.
+pub fn select_artifact(
+    release: PluginRelease,
+    target: TargetPlatform,
+) -> Result<SelectedArtifact, PluginError> {
+    if release.source.uri.is_empty() || release.source.sha256.is_empty() {
+        return .Err(.InvalidInput)
+    }
+    if target.gpu_targets.len() == 0u64 || target.rocm_version.is_empty() || target.glibc_version.is_empty() {
+        return .Err(.InvalidInput)
+    }
+    let source_selection = SelectedArtifact {
+        kind: .SourceBuild,
+        uri: release.source.uri.clone(),
+        sha256: release.source.sha256.clone(),
+        reason: "native source build against the installed Radiance SDK".clone(),
+    }
+    let .Some(tarball) = release.tarball else { return .Ok(source_selection) }
+    let matches = gpu_targets_match(tarball.gpu_targets.clone(), target.gpu_targets.clone())
+        && platform_value_matches(tarball.rocm_version.clone(), target.rocm_version.clone())
+        && platform_value_matches(tarball.glibc_version.clone(), target.glibc_version.clone())
+    if !matches {
+        source_selection.reason = "release tarball does not match GPU/ROCm/glibc; using a native source build".clone()
+        return .Ok(source_selection)
+    }
+    if tarball.uri.is_empty() || tarball.sha256.is_empty() { return .Err(.InvalidInput) }
+    .Ok(SelectedArtifact {
+        kind: .ReleaseTarball,
+        uri: tarball.uri.clone(),
+        sha256: tarball.sha256.clone(),
+        reason: "release tarball matches every requested GPU, ROCm, and glibc".clone(),
+    })
+}
+
+/// The installed engine identity is supplied by the composition root, not inferred from a URL.
+@derive(Eq, Show)
+pub struct EngineIdentity {
+    pub radiance_version: str,
+    pub radiance_abi: u64,
+    pub install_dir: str,
+    pub radiance_home: str,
+    pub rad_info_path: str,
+}
+
+/// External state locations. None of these paths may be inside the installed engine prefix.
+@derive(Eq, Show)
+pub struct PluginPaths {
+    pub cache_dir: str,
+    pub install_root: str,
+    pub database_path: str,
+}
+
+/// A downloaded artifact digest. The host adapter computes actual_sha256 over the bytes it read.
+@derive(Eq, Show)
+pub struct ArtifactPayload {
+    pub uri: str,
+    pub actual_sha256: str,
+}
+
+/// Input to planning and installation. Payloads are matched to the selected artifact by URI.
+@derive(Eq, Show)
+pub struct InstallRequest {
+    pub source_id: str,
+    pub release: PluginRelease,
+    pub target: TargetPlatform,
+    pub engine: EngineIdentity,
+    pub paths: PluginPaths,
+    pub payloads: Vec<ArtifactPayload>,
+}
+
+/// Validated, versioned installation coordinates passed to the native host boundary.
+@derive(Eq, Show)
+pub struct InstallPlan {
+    pub source_id: str,
+    pub version: str,
+    pub revision: str,
+    pub artifact: SelectedArtifact,
+    pub install_dir: str,
+    pub engine: EngineIdentity,
+    pub paths: PluginPaths,
+}
+
+@derive(Eq, Show)
+pub struct NativeInstallRequest {
+    pub plan: InstallPlan,
+    pub payload: ArtifactPayload,
+}
+
+/// The host reports what it installed; the runtime validates the receipt before recording it.
+@derive(Eq, Show)
+pub struct NativeInstallResult {
+    pub install_dir: str,
+    pub native_libraries: Vec<str>,
+    pub checksum_verified: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub enum InstallationStatus { Installed, Active }
+
+/// A retained installation. Activation never writes into engine.install_dir.
+@derive(Eq, Show)
+pub struct PluginInstallation {
+    pub id: u64,
+    pub source_id: str,
+    pub version: str,
+    pub revision: str,
+    pub artifact: SelectedArtifact,
+    pub install_dir: str,
+    pub native_libraries: Vec<str>,
+    pub engine: EngineIdentity,
+    pub paths: PluginPaths,
+    pub status: InstallationStatus,
+}
+
+/// Request equivalent to `rad-info --plugins --home HOME` through an injected boundary.
+@derive(Eq, Show)
+pub struct RadInfoRequest {
+    pub rad_info_path: str,
+    pub home: str,
+}
+
+/// Typed adapter view of rad-info output. Unknown or mismatched metadata is not compatible.
+@derive(Eq, Show)
+pub struct RadPluginInfo {
+    pub name: str,
+    pub version: str,
+    pub radiance_version: str,
+    pub radiance_abi: u64,
+    pub path: str,
+}
+
+@derive(Eq, Show)
+pub struct RadInfoReport {
+    pub engine_version: str,
+    pub engine_abi: u64,
+    pub plugins: Vec<RadPluginInfo>,
+    pub failures: Vec<str>,
+}
+
+/// Compatibility is a report, including when it is false, so a UI can show the refusal reason.
+@derive(Eq, Show)
+pub struct PluginCompatibility {
+    pub installation_id: u64,
+    pub compatible: bool,
+    pub reasons: Vec<str>,
+    pub radiance_version: str,
+    pub radiance_abi: u64,
+    pub radiance_home: str,
+}
+
+/// Current engine and external paths used for candidate inspection and activation.
+@derive(Eq, Show)
+pub struct ActivationRequest {
+    pub engine: EngineIdentity,
+    pub paths: PluginPaths,
+}
+
+@derive(Eq, Show)
+pub struct NativeActivationRequest {
+    pub installation: PluginInstallation,
+    pub radiance_home: str,
+}
+
+@derive(Eq, Show)
+pub struct NativeActivationResult {
+    pub radiance_home: str,
+}
+
+/// A blocked activation is a successful inspection with activated=false; host failures are errors.
+@derive(Eq, Show)
+pub struct ActivationResult {
+    pub installation_id: u64,
+    pub activated: bool,
+    pub radiance_home: str,
+    pub previous_radiance_home: str,
+    pub compatibility: PluginCompatibility,
+}
+
+/// Narrow host boundary. Live implementations must perform native file installation and must
+/// never modify the installed Radiance prefix. Unsupported implementations fail explicitly.
+pub service NativePluginHost {
+    fn install(request: NativeInstallRequest) -> NativeInstallResult fails { PluginError }
+    fn activate(request: NativeActivationRequest) -> NativeActivationResult fails { PluginError }
+}
+
+/// Narrow rad-info/plugins boundary. Implementations run the candidate engine's rad-info with
+/// the candidate RADIANCE_HOME and return typed metadata rather than trusting release notes.
+pub service RadInfoPlugins {
+    fn inspect(request: RadInfoRequest) -> RadInfoReport fails { PluginError }
+}
+
+/// Version 1 plugin domain contract. All mutations require an authenticated admin principal.
 pub service PluginService {
     fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn durable_status() -> OperationStatus
+    fn migrate() fails { PluginError }
+    fn add_source(principal: Principal, source: PluginSource) -> PluginSource fails { PluginError }
+    fn trust_source(principal: Principal, source_id: str) -> PluginSource fails { PluginError }
+    fn list_sources() -> Vec<PluginSource>
+    fn plan_install(request: InstallRequest) -> InstallPlan fails { PluginError }
+    fn install(principal: Principal, request: InstallRequest) -> PluginInstallation fails { PluginError }
+    fn list_installations() -> Vec<PluginInstallation>
+    fn active_installation() -> Option<PluginInstallation>
+    fn check_compatibility(installation_id: u64, request: ActivationRequest) -> PluginCompatibility fails { PluginError }
+    fn activate(principal: Principal, installation_id: u64, request: ActivationRequest) -> ActivationResult fails { PluginError }
 }

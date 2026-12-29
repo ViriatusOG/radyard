@@ -1,7 +1,10 @@
 namespace radyard.updates.runtime
 
-test "updates runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.updates.api.v1.UpdateService.status() is .Unimplemented
-    }
+test "updates runtime default channels require manual approval" {
+    let app = radyard.updates.api.v1.default_app_channel()
+    let engine = radyard.updates.api.v1.default_engine_channel()
+    assert app.manual_approval
+    assert !app.schedule.enabled
+    assert engine.manual_approval
+    assert !engine.schedule.enabled
 }

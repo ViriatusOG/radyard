@@ -1,0 +1,312 @@
+namespace radyard.plugins.internal
+
+/// Volatile domain state. A durable adapter must persist these transitions in plugin-owned tables.
+pub struct PluginsState {
+    priv sources: Vec<radyard.plugins.api.v1.PluginSource> = [],
+    priv installations: Vec<radyard.plugins.api.v1.PluginInstallation> = [],
+    priv next_installation_id: u64 = 1u64,
+    priv active_installation_id: Option<u64> = .None,
+    priv active_radiance_home: Option<str> = .None,
+}
+
+pub struct PreparedInstall {
+    pub plan: radyard.plugins.api.v1.InstallPlan,
+    pub payload: radyard.plugins.api.v1.ArtifactPayload,
+}
+
+pub struct ActivationCandidate {
+    pub installation: radyard.plugins.api.v1.PluginInstallation,
+    pub previous_radiance_home: str,
+    pub radiance_home: str,
+}
+
+pub fn plugins_state_new() -> PluginsState { PluginsState {} }
+
+priv fn require_admin(principal: radyard.plugins.api.v1.Principal) -> Result<(), radyard.plugins.api.v1.PluginError> {
+    if !principal.admin { return .Err(.NotAdmin) }
+    .Ok(())
+}
+
+priv fn safe_component(value: str) -> bool {
+    if value.is_empty() || value == "." || value == ".." { return false }
+    if value.contains("/") || value.contains("\\") || value.contains("..") { return false }
+    true
+}
+
+priv fn valid_absolute_path(path: str) -> bool {
+    if !path.starts_with("/") || path.len() < 2u64 { return false }
+    let parts = path.split("/")
+    for i in 1u64..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." { return false }
+    }
+    true
+}
+
+priv fn path_within(path: str, parent: str) -> bool {
+    if path == parent { return true }
+    path.starts_with("${parent}/")
+}
+
+priv fn valid_external_paths(engine: radyard.plugins.api.v1.EngineIdentity, paths: radyard.plugins.api.v1.PluginPaths) -> bool {
+    if !valid_absolute_path(paths.cache_dir) || !valid_absolute_path(paths.install_root) || !valid_absolute_path(paths.database_path) {
+        return false
+    }
+    !(path_within(paths.cache_dir, engine.install_dir)
+        || path_within(paths.install_root, engine.install_dir)
+        || path_within(paths.database_path, engine.install_dir))
+}
+
+priv fn valid_engine(engine: radyard.plugins.api.v1.EngineIdentity) -> bool {
+    !engine.radiance_version.is_empty()
+        && engine.radiance_abi > 0u64
+        && valid_absolute_path(engine.install_dir)
+        && valid_absolute_path(engine.radiance_home)
+        && valid_absolute_path(engine.rad_info_path)
+}
+
+priv fn valid_checksum(value: str) -> bool {
+    if value.len() != 64u64 { return false }
+    for c in value.chars() {
+        let digit = c >= '0' && c <= '9'
+        let lower = c >= 'a' && c <= 'f'
+        let upper = c >= 'A' && c <= 'F'
+        if !(digit || lower || upper) { return false }
+    }
+    true
+}
+
+priv fn source_index(state: PluginsState, source_id: str) -> Option<u64> {
+    for i in 0u64..state.sources.len() {
+        if state.sources[i].source_id == source_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn installation_index(state: PluginsState, installation_id: u64) -> Option<u64> {
+    for i in 0u64..state.installations.len() {
+        if state.installations[i].id == installation_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn plugin_source_add(
+    mut state: PluginsState,
+    principal: radyard.plugins.api.v1.Principal,
+    source: radyard.plugins.api.v1.PluginSource,
+) -> Result<radyard.plugins.api.v1.PluginSource, radyard.plugins.api.v1.PluginError> {
+    require_admin(principal)?
+    if !safe_component(source.source_id) || source.name.is_empty() || source.revision.is_empty() {
+        return .Err(.InvalidInput)
+    }
+    if !source.url.starts_with("https://") { return .Err(.InvalidInput) }
+    if source_index(state, source.source_id.clone()) is .Some(_) { return .Err(.Conflict) }
+    state.sources.push(source.clone())
+    .Ok(source.clone())
+}
+
+pub fn plugin_source_trust(
+    mut state: PluginsState,
+    principal: radyard.plugins.api.v1.Principal,
+    source_id: str,
+) -> Result<radyard.plugins.api.v1.PluginSource, radyard.plugins.api.v1.PluginError> {
+    require_admin(principal)?
+    let .Some(index) = source_index(state, source_id) else { return .Err(.NotFound) }
+    state.sources[index].trusted = true
+    .Ok(state.sources[index].clone())
+}
+
+pub fn plugin_source_list(state: PluginsState) -> Vec<radyard.plugins.api.v1.PluginSource> {
+    let out: Vec<radyard.plugins.api.v1.PluginSource> = []
+    for source in state.sources { out.push(source.clone()) }
+    out
+}
+
+pub fn plugin_plan_install(
+    state: PluginsState,
+    request: radyard.plugins.api.v1.InstallRequest,
+) -> Result<radyard.plugins.api.v1.InstallPlan, radyard.plugins.api.v1.PluginError> {
+    let .Some(index) = source_index(state, request.source_id.clone()) else { return .Err(.NotFound) }
+    if !state.sources[index].trusted { return .Err(.UntrustedSource) }
+    if request.release.source_id != request.source_id || !safe_component(request.release.version) || !safe_component(request.release.revision) {
+        return .Err(.InvalidInput)
+    }
+    if request.release.radiance_version.is_empty() || request.release.radiance_abi == 0u64 {
+        return .Err(.InvalidInput)
+    }
+    if !valid_engine(request.engine) || !valid_external_paths(request.engine, request.paths) {
+        return .Err(.InvalidInput)
+    }
+    if request.release.radiance_version != request.engine.radiance_version
+        || request.release.radiance_abi != request.engine.radiance_abi {
+        return .Err(.CompatibilityFailed)
+    }
+    let artifact = radyard.plugins.api.v1.select_artifact(request.release, request.target)?
+    if !valid_checksum(artifact.sha256) { return .Err(.ChecksumMismatch) }
+    let install_dir = "${request.paths.install_root}/${request.source_id}/${request.release.version}"
+    if path_within(install_dir, request.engine.install_dir) { return .Err(.InvalidInput) }
+    .Ok(radyard.plugins.api.v1.InstallPlan {
+        source_id: request.source_id.clone(),
+        version: request.release.version.clone(),
+        revision: request.release.revision.clone(),
+        artifact,
+        install_dir,
+        engine: request.engine.clone(),
+        paths: request.paths.clone(),
+    })
+}
+
+pub fn plugin_prepare_install(
+    state: PluginsState,
+    principal: radyard.plugins.api.v1.Principal,
+    request: radyard.plugins.api.v1.InstallRequest,
+) -> Result<PreparedInstall, radyard.plugins.api.v1.PluginError> {
+    require_admin(principal)?
+    let plan = plugin_plan_install(state, request)?
+    let payload: Option<radyard.plugins.api.v1.ArtifactPayload> = .None
+    for candidate in request.payloads {
+        if candidate.uri == plan.artifact.uri { payload = .Some(candidate.clone()) }
+    }
+    let .Some(selected) = payload else { return .Err(.InvalidInput) }
+    if !valid_checksum(selected.actual_sha256) || selected.actual_sha256 != plan.artifact.sha256 {
+        return .Err(.ChecksumMismatch)
+    }
+    .Ok(PreparedInstall { plan, payload: selected })
+}
+
+priv fn validate_install_receipt(
+    plan: radyard.plugins.api.v1.InstallPlan,
+    receipt: radyard.plugins.api.v1.NativeInstallResult,
+) -> Result<(), radyard.plugins.api.v1.PluginError> {
+    if !receipt.checksum_verified { return .Err(.ChecksumMismatch) }
+    if receipt.install_dir != plan.install_dir || receipt.native_libraries.len() == 0u64 {
+        return .Err(.InvalidInput)
+    }
+    for path in receipt.native_libraries {
+        if !path.ends_with(".so") || !path_within(path, plan.install_dir) { return .Err(.InvalidInput) }
+    }
+    .Ok(())
+}
+
+pub fn plugin_install_complete(
+    mut state: PluginsState,
+    plan: radyard.plugins.api.v1.InstallPlan,
+    receipt: radyard.plugins.api.v1.NativeInstallResult,
+) -> Result<radyard.plugins.api.v1.PluginInstallation, radyard.plugins.api.v1.PluginError> {
+    validate_install_receipt(plan, receipt)?
+    if state.next_installation_id == 0u64 || state.next_installation_id == std.u64.MAX {
+        return .Err(.InvalidTransition)
+    }
+    let id = state.next_installation_id
+    state.next_installation_id += 1u64
+    let installation = radyard.plugins.api.v1.PluginInstallation {
+        id,
+        source_id: plan.source_id.clone(),
+        version: plan.version.clone(),
+        revision: plan.revision.clone(),
+        artifact: plan.artifact.clone(),
+        install_dir: plan.install_dir.clone(),
+        native_libraries: receipt.native_libraries.clone(),
+        engine: plan.engine.clone(),
+        paths: plan.paths.clone(),
+        status: .Installed,
+    }
+    state.installations.push(installation.clone())
+    .Ok(installation)
+}
+
+pub fn plugin_installation_list(state: PluginsState) -> Vec<radyard.plugins.api.v1.PluginInstallation> {
+    let out: Vec<radyard.plugins.api.v1.PluginInstallation> = []
+    for installation in state.installations { out.push(installation.clone()) }
+    out
+}
+
+pub fn plugin_active_installation(state: PluginsState) -> Option<radyard.plugins.api.v1.PluginInstallation> {
+    let .Some(id) = state.active_installation_id else { return .None }
+    let .Some(index) = installation_index(state, id) else { return .None }
+    .Some(state.installations[index].clone())
+}
+
+pub fn plugin_activation_candidate(
+    state: PluginsState,
+    installation_id: u64,
+    request: radyard.plugins.api.v1.ActivationRequest,
+) -> Result<ActivationCandidate, radyard.plugins.api.v1.PluginError> {
+    let .Some(index) = installation_index(state, installation_id) else { return .Err(.NotFound) }
+    if !valid_engine(request.engine) || !valid_external_paths(request.engine, request.paths) {
+        return .Err(.InvalidInput)
+    }
+    let installation = state.installations[index].clone()
+    if installation.paths.cache_dir != request.paths.cache_dir
+        || installation.paths.install_root != request.paths.install_root
+        || installation.paths.database_path != request.paths.database_path {
+        return .Err(.InvalidInput)
+    }
+    let radiance_home: str = if request.engine.radiance_home.is_empty() {
+        installation.install_dir.clone()
+    } else {
+        "${installation.install_dir}:${request.engine.radiance_home}"
+    }
+    .Ok(ActivationCandidate {
+        installation,
+        previous_radiance_home: state.active_radiance_home.clone() ?? "".clone(),
+        radiance_home,
+    })
+}
+
+pub fn plugin_evaluate_compatibility(
+    candidate: ActivationCandidate,
+    engine: radyard.plugins.api.v1.EngineIdentity,
+    report: radyard.plugins.api.v1.RadInfoReport,
+) -> radyard.plugins.api.v1.PluginCompatibility {
+    let installation = candidate.installation
+    let reasons: Vec<str> = []
+    if installation.engine.install_dir != engine.install_dir
+        || installation.engine.radiance_home != engine.radiance_home
+        || installation.engine.radiance_version != engine.radiance_version
+        || installation.engine.radiance_abi != engine.radiance_abi {
+        reasons.push("installed plugin belongs to a different Radiance version or prefix".clone())
+    }
+    if report.engine_version != engine.radiance_version || report.engine_abi != engine.radiance_abi {
+        reasons.push("rad-info engine version or ABI does not match the installed engine".clone())
+    }
+    for failure in report.failures { reasons.push(failure.clone()) }
+    let found_candidate = false
+    for plugin in report.plugins {
+        if plugin.radiance_version != engine.radiance_version || plugin.radiance_abi != engine.radiance_abi {
+            reasons.push("rad-info reported a plugin with incompatible Radiance metadata".clone())
+        }
+        if plugin.version == installation.version {
+            found_candidate = true
+            if plugin.radiance_version != installation.engine.radiance_version
+                || plugin.radiance_abi != installation.engine.radiance_abi {
+                reasons.push("candidate plugin version or ABI does not match the engine".clone())
+            }
+        }
+    }
+    if !found_candidate { reasons.push("rad-info did not report the candidate plugin".clone()) }
+    radyard.plugins.api.v1.PluginCompatibility {
+        installation_id: installation.id,
+        compatible: reasons.len() == 0u64,
+        reasons,
+        radiance_version: engine.radiance_version.clone(),
+        radiance_abi: engine.radiance_abi,
+        radiance_home: candidate.radiance_home.clone(),
+    }
+}
+
+pub fn plugin_activation_complete(
+    mut state: PluginsState,
+    installation_id: u64,
+    radiance_home: str,
+) -> Result<(), radyard.plugins.api.v1.PluginError> {
+    let .Some(index) = installation_index(state, installation_id) else { return .Err(.NotFound) }
+    if state.active_installation_id is .Some(active) && active == installation_id {
+        return .Err(.InvalidTransition)
+    }
+    for i in 0u64..state.installations.len() { state.installations[i].status = .Installed }
+    state.installations[index].status = .Active
+    state.active_installation_id = .Some(installation_id)
+    state.active_radiance_home = .Some(radiance_home.clone())
+    .Ok(())
+}

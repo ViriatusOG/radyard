@@ -14,6 +14,12 @@ Package {
         Dep { name: "radyard.models.api.v1", caps: [] }
         Dep { name: "radyard.presets", caps: [] }
         Dep { name: "radyard.presets.api.v1", caps: [] }
+        Dep { name: "radyard.gateway", caps: [.Clock, .Random] }
+        Dep { name: "radyard.gateway.api.v1", caps: [] }
+        Dep { name: "radyard.plugins", caps: [] }
+        Dep { name: "radyard.plugins.api.v1", caps: [] }
+        Dep { name: "radyard.updates", caps: [.Clock] }
+        Dep { name: "radyard.updates.api.v1", caps: [] }
         Dep { name: "radyard.web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "radyard.auth", caps: [.Clock, .Random] }
         Dep { name: "radyard.auth.api.v1", caps: [] }
@@ -27,6 +33,9 @@ Package {
         Dep { name: "radyard.restore.fake", caps: [.Clock] }
         Dep { name: "radyard.models.fake", caps: [.Clock] }
         Dep { name: "radyard.presets.fake", caps: [] }
+        Dep { name: "radyard.gateway.fake", caps: [.Clock, .Random] }
+        Dep { name: "radyard.plugins.fake", caps: [] }
+        Dep { name: "radyard.updates.fake", caps: [.Clock] }
     ]
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]
 }

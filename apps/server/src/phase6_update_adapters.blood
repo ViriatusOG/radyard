@@ -1,0 +1,400 @@
+namespace radyard.server
+
+pub fn map_update_operation_status(
+    status: radyard.updates.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready
+        .Unimplemented => .Unimplemented
+        .Simulated => .Simulated
+    }
+}
+
+pub fn map_update_persistence(
+    status: radyard.updates.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported
+        .Volatile => .Volatile
+        .Durable => .Durable
+    }
+}
+
+pub fn map_update_error(error: radyard.updates.api.v1.UpdateError) -> radyard.app.api.v1.UpdateError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .NotFound => .NotFound
+        .InvalidTransition => .InvalidTransition
+        .ChannelDisabled => .ChannelDisabled
+        .ApprovalRequired => .ApprovalRequired
+        .CompatibilityBlocked => .CompatibilityBlocked
+        .ChecksumMissing => .ChecksumMissing
+        .ChecksumMismatch => .ChecksumMismatch
+        .SignatureMissing => .SignatureMissing
+        .SignatureInvalid => .SignatureInvalid
+        .MissingArtifact => .MissingArtifact
+        .SnapshotFailed => .SnapshotFailed
+        .ApplyFailed => .ApplyFailed
+        .HealthFailed => .HealthFailed
+        .RollbackFailed => .RollbackFailed
+        .Unsupported => .Unsupported
+        .PersistenceUnsupported => .PersistenceUnsupported
+        .EffectFailed => .EffectFailed
+    }
+}
+
+priv fn domain_update_channel_kind(kind: radyard.app.api.v1.UpdateChannelKind) -> radyard.updates.api.v1.UpdateChannelKind {
+    match kind {
+        .App => .App
+        .Engine => .Engine
+        .Plugin => .Plugin
+    }
+}
+
+priv fn app_update_channel_kind(kind: radyard.updates.api.v1.UpdateChannelKind) -> radyard.app.api.v1.UpdateChannelKind {
+    match kind {
+        .App => .App
+        .Engine => .Engine
+        .Plugin => .Plugin
+    }
+}
+
+pub fn domain_update_schedule(schedule: radyard.app.api.v1.UpdateSchedule) -> radyard.updates.api.v1.UpdateSchedule {
+    radyard.updates.api.v1.UpdateSchedule {
+        enabled: schedule.enabled
+        interval_seconds: schedule.interval_seconds
+    }
+}
+
+priv fn app_update_schedule(schedule: radyard.updates.api.v1.UpdateSchedule) -> radyard.app.api.v1.UpdateSchedule {
+    radyard.app.api.v1.UpdateSchedule {
+        enabled: schedule.enabled
+        interval_seconds: schedule.interval_seconds
+    }
+}
+
+pub fn domain_update_source_config(
+    config: radyard.app.api.v1.UpdateSourceConfig,
+) -> radyard.updates.api.v1.UpdateSourceConfig {
+    radyard.updates.api.v1.UpdateSourceConfig {
+        channel_id: config.channel_id.clone()
+        kind: domain_update_channel_kind(config.kind)
+        name: config.name.clone()
+        repository_url: config.repository_url.clone()
+        configured: config.configured
+        schedule: domain_update_schedule(config.schedule)
+    }
+}
+
+pub fn app_update_channel(channel: radyard.updates.api.v1.UpdateChannel) -> radyard.app.api.v1.UpdateChannel {
+    radyard.app.api.v1.UpdateChannel {
+        id: channel.id.clone()
+        kind: app_update_channel_kind(channel.kind)
+        name: channel.name.clone()
+        repository_url: channel.repository_url.clone()
+        configured: channel.configured
+        enabled: channel.enabled
+        has_tagged_release: channel.has_tagged_release
+        manual_approval: channel.manual_approval
+        schedule: app_update_schedule(channel.schedule)
+        last_source_change_ns: channel.last_source_change_ns
+        last_checked_at_ns: channel.last_checked_at_ns
+    }
+}
+
+priv fn domain_update_artifact(artifact: radyard.app.api.v1.UpdateArtifact) -> radyard.updates.api.v1.UpdateArtifact {
+    radyard.updates.api.v1.UpdateArtifact {
+        url: artifact.url.clone()
+        checksum: artifact.checksum.clone()
+        signature: artifact.signature.clone()
+    }
+}
+
+priv fn app_update_artifact(artifact: radyard.updates.api.v1.UpdateArtifact) -> radyard.app.api.v1.UpdateArtifact {
+    radyard.app.api.v1.UpdateArtifact {
+        url: artifact.url.clone()
+        checksum: artifact.checksum.clone()
+        signature: artifact.signature.clone()
+    }
+}
+
+pub fn domain_update_release(release: radyard.app.api.v1.UpdateRelease) -> radyard.updates.api.v1.UpdateRelease {
+    let artifacts: Vec<radyard.updates.api.v1.UpdateArtifact> = []
+    for artifact in release.artifacts.clone() { artifacts.push(domain_update_artifact(artifact)) }
+    radyard.updates.api.v1.UpdateRelease {
+        channel_id: release.channel_id.clone()
+        name: release.name.clone()
+        version: release.version.clone()
+        source_commit: release.source_commit.clone()
+        notes: release.notes.clone()
+        published_at_ns: release.published_at_ns
+        last_source_change_ns: release.last_source_change_ns
+        artifacts
+        engine_version: release.engine_version.clone()
+        engine_abi: release.engine_abi
+        plugin_abi: release.plugin_abi
+        history_continued: release.history_continued
+    }
+}
+
+pub fn app_update_release(release: radyard.updates.api.v1.UpdateRelease) -> radyard.app.api.v1.UpdateRelease {
+    let artifacts: Vec<radyard.app.api.v1.UpdateArtifact> = []
+    for artifact in release.artifacts.clone() { artifacts.push(app_update_artifact(artifact)) }
+    radyard.app.api.v1.UpdateRelease {
+        channel_id: release.channel_id.clone()
+        name: release.name.clone()
+        version: release.version.clone()
+        source_commit: release.source_commit.clone()
+        notes: release.notes.clone()
+        published_at_ns: release.published_at_ns
+        last_source_change_ns: release.last_source_change_ns
+        artifacts
+        engine_version: release.engine_version.clone()
+        engine_abi: release.engine_abi
+        plugin_abi: release.plugin_abi
+        history_continued: release.history_continued
+    }
+}
+
+priv fn app_update_candidate_status(
+    status: radyard.updates.api.v1.UpdateCandidateStatus,
+) -> radyard.app.api.v1.UpdateCandidateStatus {
+    match status {
+        .Available => .Available
+        .Blocked => .Blocked
+        .Approved => .Approved
+        .Downloaded => .Downloaded
+        .Verified => .Verified
+        .Snapshotted => .Snapshotted
+        .Applied => .Applied
+        .Committed => .Committed
+        .RolledBack => .RolledBack
+        .Failed => .Failed
+    }
+}
+
+priv fn app_update_run_status(status: radyard.updates.api.v1.UpdateRunStatus) -> radyard.app.api.v1.UpdateRunStatus {
+    match status {
+        .Pending => .Pending
+        .Downloading => .Downloading
+        .Verifying => .Verifying
+        .Snapshotting => .Snapshotting
+        .Applying => .Applying
+        .HealthChecking => .HealthChecking
+        .Committed => .Committed
+        .RolledBack => .RolledBack
+        .Failed => .Failed
+    }
+}
+
+pub fn app_update_candidate(candidate: radyard.updates.api.v1.UpdateCandidate) -> radyard.app.api.v1.UpdateCandidate {
+    let plugin_releases: Vec<radyard.app.api.v1.UpdateRelease> = []
+    for release in candidate.plugin_releases.clone() { plugin_releases.push(app_update_release(release)) }
+    radyard.app.api.v1.UpdateCandidate {
+        id: candidate.id
+        channel_id: candidate.channel_id.clone()
+        kind: app_update_channel_kind(candidate.kind)
+        name: candidate.name.clone()
+        current_version: candidate.current_version.clone()
+        release: app_update_release(candidate.release)
+        status: app_update_candidate_status(candidate.status)
+        approval_required: candidate.approval_required
+        approved: candidate.approved
+        blocked_reason: candidate.blocked_reason.clone()
+        warnings: candidate.warnings.clone()
+        install_prefix: candidate.install_prefix.clone()
+        plugin_releases
+        run_id: candidate.run_id
+    }
+}
+
+priv fn app_update_engine(engine: radyard.updates.api.v1.EngineInstallation) -> radyard.app.api.v1.UpdateEngineInstallation {
+    radyard.app.api.v1.UpdateEngineInstallation {
+        version: engine.version.clone()
+        commit: engine.commit.clone()
+        abi: engine.abi
+        prefix: engine.prefix.clone()
+    }
+}
+
+priv fn app_update_plugin(plugin: radyard.updates.api.v1.InstalledPlugin) -> radyard.app.api.v1.UpdateInstalledPlugin {
+    radyard.app.api.v1.UpdateInstalledPlugin {
+        name: plugin.name.clone()
+        version: plugin.version.clone()
+        abi: plugin.abi
+        engine_version: plugin.engine_version.clone()
+        prefix: plugin.prefix.clone()
+        checksum: plugin.checksum.clone()
+    }
+}
+
+pub fn app_update_active_set(active: radyard.updates.api.v1.ActiveComponentSet) -> radyard.app.api.v1.UpdateActiveComponentSet {
+    let plugins: Vec<radyard.app.api.v1.UpdateInstalledPlugin> = []
+    for plugin in active.plugins.clone() { plugins.push(app_update_plugin(plugin)) }
+    radyard.app.api.v1.UpdateActiveComponentSet {
+        app_version: active.app_version.clone()
+        engine: app_update_engine(active.engine)
+        plugins
+    }
+}
+
+priv fn app_update_health(check: radyard.updates.api.v1.HealthCheckResult) -> radyard.app.api.v1.UpdateHealthCheckResult {
+    radyard.app.api.v1.UpdateHealthCheckResult {
+        participant: check.participant.clone()
+        passed: check.passed
+        detail: check.detail.clone()
+    }
+}
+
+pub fn app_update_run(run: radyard.updates.api.v1.UpdateRun) -> radyard.app.api.v1.UpdateRun {
+    let health: Vec<radyard.app.api.v1.UpdateHealthCheckResult> = []
+    for check in run.health.clone() { health.push(app_update_health(check)) }
+    radyard.app.api.v1.UpdateRun {
+        id: run.id
+        candidate_id: run.candidate_id
+        channel_id: run.channel_id.clone()
+        status: app_update_run_status(run.status)
+        snapshot_id: run.snapshot_id
+        previous_version: run.previous_version.clone()
+        target_version: run.target_version.clone()
+        install_prefix: run.install_prefix.clone()
+        artifact_paths: run.artifact_paths.clone()
+        health
+        error: match run.error {
+            .Some(error) => .Some(map_update_error(error))
+            .None => .None
+        }
+        created_at_ns: run.created_at_ns
+        updated_at_ns: run.updated_at_ns
+    }
+}
+
+/// The live server has no release, artifact, platform, restore, health, or
+/// pinned-model adapter yet. Every operation fails instead of inventing a
+/// successful network, filesystem, GPU, or durable update result.
+pub layer UnsupportedUpdatePlatform: radyard.updates.api.v1.UpdatePlatform {
+    fn current_set() -> radyard.updates.api.v1.ActiveComponentSet fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn compatibility(
+        _engine: radyard.updates.api.v1.EngineInstallation,
+        _plugins: Vec<radyard.updates.api.v1.InstalledPlugin>,
+    ) -> radyard.updates.api.v1.CompatibilityReport fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn apply(_candidate: radyard.updates.api.v1.UpdateCandidate, _snapshot_id: u64) -> radyard.updates.api.v1.UpdateApplyReceipt fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn rollback(_candidate: radyard.updates.api.v1.UpdateCandidate, _snapshot_id: u64) -> radyard.updates.api.v1.UpdateApplyReceipt fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+}
+
+pub layer UnsupportedUpdateRestore: radyard.updates.api.v1.UpdateRestore {
+    fn snapshot(_request: radyard.updates.api.v1.UpdateSnapshotRequest) -> radyard.updates.api.v1.UpdateSnapshotReceipt fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.PersistenceUnsupported
+    }
+    fn commit(_snapshot_id: u64) fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.PersistenceUnsupported
+    }
+    fn rollback(_snapshot_id: u64) fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.PersistenceUnsupported
+    }
+}
+
+pub layer UnsupportedUpdateEffects: radyard.updates.api.v1.UpdateReleases,
+    radyard.updates.api.v1.UpdateArtifacts,
+    radyard.updates.api.v1.UpdateHealth,
+    radyard.updates.api.v1.UpdatePinnedModels {
+    fn list(_channel: radyard.updates.api.v1.UpdateChannel) -> Vec<radyard.updates.api.v1.UpdateRelease> fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn download(_release: radyard.updates.api.v1.UpdateRelease) -> Vec<radyard.updates.api.v1.DownloadedArtifact> fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn verify(_artifact: radyard.updates.api.v1.DownloadedArtifact) -> radyard.updates.api.v1.VerificationReport fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn app_watchdog(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn engine_start(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn health_endpoint(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn plugins_load(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn model_request(_prefix: str, _model: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+    fn models() -> Vec<str> fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.Unsupported
+    }
+}
+
+pub bundle UnsupportedUpdateAdapters = {
+    UnsupportedUpdatePlatform,
+    UnsupportedUpdateRestore,
+    UnsupportedUpdateEffects,
+}
+
+pub fn update_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.updates.api.v1.UpdateService }
+{
+    map_update_operation_status(radyard.updates.api.v1.UpdateService.status())
+}
+
+pub fn append_update_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.updates.api.v1.UpdateService }
+{
+    rows.push(server_view_row("Update status", std.text.show(radyard.updates.api.v1.UpdateService.status())))
+    rows.push(server_view_row("Update persistence", std.text.show(radyard.updates.api.v1.UpdateService.persistence())))
+    rows.push(server_view_row("Durable updates", std.text.show(radyard.updates.api.v1.UpdateService.durable_status())))
+    for channel in radyard.updates.api.v1.UpdateService.list_channels() {
+        let mapped = app_update_channel(channel)
+        rows.push(server_view_row(
+            "Update channel ${mapped.id}",
+            "kind=${std.text.show(mapped.kind)}; configured=${mapped.configured}; enabled=${mapped.enabled}; tagged_release=${mapped.has_tagged_release}; schedule_enabled=${mapped.schedule.enabled}",
+        ))
+    }
+    let candidates = radyard.updates.api.v1.UpdateService.list_candidates()
+    if candidates.is_empty() {
+        rows.push(server_view_row("Update candidates", "none recorded; release adapter required"))
+    }
+    for candidate in candidates {
+        let mapped = app_update_candidate(candidate)
+        rows.push(server_view_row(
+            "Update candidate ${mapped.id}",
+            "channel=${mapped.channel_id}; version=${mapped.release.version}; status=${std.text.show(mapped.status)}; approved=${mapped.approved}; blocked_reason=${mapped.blocked_reason}",
+        ))
+    }
+    let runs = radyard.updates.api.v1.UpdateService.list_runs()
+    if runs.is_empty() {
+        rows.push(server_view_row("Update runs", "none recorded"))
+    }
+    for run in runs {
+        let mapped = app_update_run(run)
+        rows.push(server_view_row(
+            "Update run ${mapped.id}",
+            "candidate=${mapped.candidate_id}; status=${std.text.show(mapped.status)}; target=${mapped.target_version}; error=${std.text.show(mapped.error)}",
+        ))
+    }
+    let active: Option<radyard.updates.api.v1.ActiveComponentSet> = try {
+        .Some(radyard.updates.api.v1.UpdateService.active_set()?)
+    } catch {
+        _ => .None,
+    }
+    if active is .None {
+        rows.push(server_view_row("Active update set", "unavailable; no live platform adapter is claimed"))
+    } else {
+        let .Some(set) = active else { return }
+        let mapped = app_update_active_set(set)
+        rows.push(server_view_row(
+            "Active update set",
+            "app=${mapped.app_version}; engine=${mapped.engine.version}; plugins=${mapped.plugins.len()}",
+        ))
+    }
+}

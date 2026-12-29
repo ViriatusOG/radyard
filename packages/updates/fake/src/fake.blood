@@ -1,6 +1,447 @@
 namespace radyard.updates.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.updates.api.v1.UpdateService {
+priv fn initial_active() -> radyard.updates.api.v1.ActiveComponentSet {
+    radyard.updates.api.v1.ActiveComponentSet {
+        app_version: "0.1.0".clone(),
+        engine: radyard.updates.api.v1.EngineInstallation {
+            version: "2.14.0".clone(),
+            commit: "old-engine-commit".clone(),
+            abi: 54u64,
+            prefix: "/var/lib/radyard/engine/2.14.0".clone(),
+        },
+        plugins: [radyard.updates.api.v1.InstalledPlugin {
+            name: "radiance-ktq".clone(),
+            version: "0.7.15".clone(),
+            abi: 54u64,
+            engine_version: "2.14.0".clone(),
+            prefix: "/var/lib/radyard/plugins/radiance-ktq/0.7.15".clone(),
+            checksum: "old-plugin-checksum".clone(),
+        }],
+    }
+}
+
+priv struct FakeReleaseState { releases: Vec<radyard.updates.api.v1.UpdateRelease> }
+
+pub service FakeReleaseControl {
+    fn set_releases(channel_id: str, releases: Vec<radyard.updates.api.v1.UpdateRelease>)
+    fn releases() -> Vec<radyard.updates.api.v1.UpdateRelease>
+}
+
+pub layer FakeReleases: radyard.updates.api.v1.UpdateReleases, FakeReleaseControl {
+    let state: std.sync.Mutex<FakeReleaseState> = std.sync.Mutex.new(FakeReleaseState { releases: [] })
+    fn list(
+        channel: radyard.updates.api.v1.UpdateChannel,
+    ) -> Vec<radyard.updates.api.v1.UpdateRelease> fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeReleaseState| -> Vec<radyard.updates.api.v1.UpdateRelease> {
+            let out: Vec<radyard.updates.api.v1.UpdateRelease> = []
+            for release in st.releases {
+                if release.channel_id == channel.id { out.push(release.clone()) }
+            }
+            out
+        })
+    }
+    fn set_releases(channel_id: str, releases: Vec<radyard.updates.api.v1.UpdateRelease>) {
+        state.with(|mut st: FakeReleaseState| -> () {
+            let kept: Vec<radyard.updates.api.v1.UpdateRelease> = []
+            for release in st.releases {
+                if release.channel_id != channel_id { kept.push(release.clone()) }
+            }
+            st.releases = kept
+            for release in releases { st.releases.push(release.clone()) }
+        })
+    }
+    fn releases() -> Vec<radyard.updates.api.v1.UpdateRelease> {
+        state.with(|mut st: FakeReleaseState| -> Vec<radyard.updates.api.v1.UpdateRelease> { st.releases.clone() })
+    }
+}
+
+priv struct FakeArtifactState {
+    checksum_valid: bool,
+    signature_valid: bool,
+    actual_checksum: Option<str>,
+    actual_signature: Option<str>,
+    downloads: Vec<str>,
+    verifications: Vec<str>,
+}
+
+pub service FakeArtifactControl {
+    fn configure(checksum_valid: bool, signature_valid: bool)
+    fn set_actual(checksum: Option<str>, signature: Option<str>)
+    fn downloads() -> Vec<str>
+    fn verifications() -> Vec<str>
+}
+
+pub layer FakeArtifacts: radyard.updates.api.v1.UpdateArtifacts, FakeArtifactControl {
+    let state: std.sync.Mutex<FakeArtifactState> = std.sync.Mutex.new(FakeArtifactState {
+        checksum_valid: true,
+        signature_valid: true,
+        actual_checksum: .None,
+        actual_signature: .None,
+        downloads: [],
+        verifications: [],
+    })
+    fn download(
+        release: radyard.updates.api.v1.UpdateRelease,
+    ) -> Vec<radyard.updates.api.v1.DownloadedArtifact> fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeArtifactState| -> Vec<radyard.updates.api.v1.DownloadedArtifact> {
+            let out: Vec<radyard.updates.api.v1.DownloadedArtifact> = []
+            for i in 0u64..release.artifacts.len() {
+                let artifact = release.artifacts[i].clone()
+                let path = "/tmp/fake-update-${i}".clone()
+                st.downloads.push(path.clone())
+                let actual_checksum = match st.actual_checksum.clone() {
+                    .Some(value) => value,
+                    .None => artifact.checksum.clone(),
+                }
+                let actual_signature = match st.actual_signature.clone() {
+                    .Some(value) => value,
+                    .None => artifact.signature.clone(),
+                }
+                out.push(radyard.updates.api.v1.DownloadedArtifact {
+                    artifact: artifact.clone(),
+                    path,
+                    actual_checksum,
+                    actual_signature,
+                })
+            }
+            out
+        })
+    }
+    fn verify(
+        artifact: radyard.updates.api.v1.DownloadedArtifact,
+    ) -> radyard.updates.api.v1.VerificationReport fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeArtifactState| -> radyard.updates.api.v1.VerificationReport {
+            st.verifications.push(artifact.path.clone())
+            radyard.updates.api.v1.VerificationReport {
+                checksum_valid: st.checksum_valid,
+                signature_valid: st.signature_valid,
+                detail: "deterministic fake verification".clone(),
+            }
+        })
+    }
+    fn configure(checksum_valid: bool, signature_valid: bool) {
+        state.with(|mut st: FakeArtifactState| -> () {
+            st.checksum_valid = checksum_valid
+            st.signature_valid = signature_valid
+        })
+    }
+    fn set_actual(checksum: Option<str>, signature: Option<str>) {
+        state.with(|mut st: FakeArtifactState| -> () {
+            st.actual_checksum = checksum.clone()
+            st.actual_signature = signature.clone()
+        })
+    }
+    fn downloads() -> Vec<str> {
+        state.with(|mut st: FakeArtifactState| -> Vec<str> { st.downloads.clone() })
+    }
+    fn verifications() -> Vec<str> {
+        state.with(|mut st: FakeArtifactState| -> Vec<str> { st.verifications.clone() })
+    }
+}
+
+priv struct FakePlatformState {
+    active: radyard.updates.api.v1.ActiveComponentSet,
+    previous: Option<radyard.updates.api.v1.ActiveComponentSet>,
+    compatible: bool,
+    apply_succeeded: bool,
+    rollback_succeeded: bool,
+    applies: Vec<radyard.updates.api.v1.UpdateCandidate>,
+    rollbacks: Vec<radyard.updates.api.v1.UpdateCandidate>,
+}
+
+pub service FakePlatformControl {
+    fn set_active(active: radyard.updates.api.v1.ActiveComponentSet)
+    fn set_compatible(compatible: bool)
+    fn set_apply_succeeded(succeeded: bool)
+    fn set_rollback_succeeded(succeeded: bool)
+    fn active() -> radyard.updates.api.v1.ActiveComponentSet
+    fn applies() -> Vec<radyard.updates.api.v1.UpdateCandidate>
+    fn rollbacks() -> Vec<radyard.updates.api.v1.UpdateCandidate>
+}
+
+priv fn fake_plugin_prefix(release: radyard.updates.api.v1.UpdateRelease) -> str {
+    let name = release.name.clone()
+    let version = release.version.clone()
+    "/var/lib/radyard/plugins/${name}/${version}".clone()
+}
+
+priv fn fake_plugin(release: radyard.updates.api.v1.UpdateRelease, prefix: str) -> radyard.updates.api.v1.InstalledPlugin {
+    radyard.updates.api.v1.InstalledPlugin {
+        name: release.name.clone(),
+        version: release.version.clone(),
+        abi: release.plugin_abi,
+        engine_version: release.engine_version.clone(),
+        prefix: prefix.clone(),
+        checksum: if release.artifacts.len() == 0u64 { "".clone() } else { release.artifacts[0].checksum.clone() },
+    }
+}
+
+priv fn fake_apply_active(
+    mut st: FakePlatformState,
+    candidate: radyard.updates.api.v1.UpdateCandidate,
+) {
+    st.previous = .Some(st.active.clone())
+    if candidate.kind is .App { st.active.app_version = candidate.release.version.clone() }
+    if candidate.kind is .Engine {
+        st.active.engine = radyard.updates.api.v1.EngineInstallation {
+            version: candidate.release.version.clone(),
+            commit: candidate.release.source_commit.clone(),
+            abi: candidate.release.engine_abi,
+            prefix: candidate.install_prefix.clone(),
+        }
+        st.active.plugins = []
+        for release in candidate.plugin_releases.clone() {
+            let prefix = fake_plugin_prefix(release.clone())
+            st.active.plugins.push(fake_plugin(release, prefix))
+        }
+    }
+    if candidate.kind is .Plugin {
+        for i in 0u64..st.active.plugins.len() {
+            if st.active.plugins[i].name == candidate.name {
+                st.active.plugins[i] = fake_plugin(candidate.release.clone(), candidate.install_prefix.clone())
+            }
+        }
+    }
+}
+
+pub layer FakePlatform: radyard.updates.api.v1.UpdatePlatform, FakePlatformControl {
+    let state: std.sync.Mutex<FakePlatformState> = std.sync.Mutex.new(FakePlatformState {
+        active: initial_active(),
+        previous: .None,
+        compatible: true,
+        apply_succeeded: true,
+        rollback_succeeded: true,
+        applies: [],
+        rollbacks: [],
+    })
+    fn current_set() -> radyard.updates.api.v1.ActiveComponentSet fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakePlatformState| -> radyard.updates.api.v1.ActiveComponentSet { st.active.clone() })
+    }
+    fn compatibility(
+        _engine: radyard.updates.api.v1.EngineInstallation,
+        _plugins: Vec<radyard.updates.api.v1.InstalledPlugin>,
+    ) -> radyard.updates.api.v1.CompatibilityReport fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakePlatformState| -> radyard.updates.api.v1.CompatibilityReport {
+            radyard.updates.api.v1.CompatibilityReport {
+                compatible: st.compatible,
+                reasons: if st.compatible { [] } else { ["injected incompatible engine/plugin set".clone()] },
+            }
+        })
+    }
+    fn apply(
+        candidate: radyard.updates.api.v1.UpdateCandidate,
+        _snapshot_id: u64,
+    ) -> radyard.updates.api.v1.UpdateApplyReceipt fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakePlatformState| -> radyard.updates.api.v1.UpdateApplyReceipt {
+            st.applies.push(candidate.clone())
+            if st.apply_succeeded { fake_apply_active(mut st, candidate.clone()) }
+            radyard.updates.api.v1.UpdateApplyReceipt {
+                succeeded: st.apply_succeeded,
+                detail: "deterministic fake apply".clone(),
+            }
+        })
+    }
+    fn rollback(
+        candidate: radyard.updates.api.v1.UpdateCandidate,
+        _snapshot_id: u64,
+    ) -> radyard.updates.api.v1.UpdateApplyReceipt fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakePlatformState| -> radyard.updates.api.v1.UpdateApplyReceipt {
+            st.rollbacks.push(candidate.clone())
+            if st.rollback_succeeded {
+                let .Some(previous) = st.previous.clone() else { return radyard.updates.api.v1.UpdateApplyReceipt {
+                    succeeded: false,
+                    detail: "fake rollback has no previous set".clone(),
+                } }
+                st.active = previous
+                st.previous = .None
+            }
+            radyard.updates.api.v1.UpdateApplyReceipt {
+                succeeded: st.rollback_succeeded,
+                detail: "deterministic fake rollback".clone(),
+            }
+        })
+    }
+    fn set_active(active: radyard.updates.api.v1.ActiveComponentSet) {
+        state.with(|mut st: FakePlatformState| -> () { st.active = active.clone() })
+    }
+    fn set_compatible(compatible: bool) {
+        state.with(|mut st: FakePlatformState| -> () { st.compatible = compatible })
+    }
+    fn set_apply_succeeded(succeeded: bool) {
+        state.with(|mut st: FakePlatformState| -> () { st.apply_succeeded = succeeded })
+    }
+    fn set_rollback_succeeded(succeeded: bool) {
+        state.with(|mut st: FakePlatformState| -> () { st.rollback_succeeded = succeeded })
+    }
+    fn active() -> radyard.updates.api.v1.ActiveComponentSet {
+        state.with(|mut st: FakePlatformState| -> radyard.updates.api.v1.ActiveComponentSet { st.active.clone() })
+    }
+    fn applies() -> Vec<radyard.updates.api.v1.UpdateCandidate> {
+        state.with(|mut st: FakePlatformState| -> Vec<radyard.updates.api.v1.UpdateCandidate> { st.applies.clone() })
+    }
+    fn rollbacks() -> Vec<radyard.updates.api.v1.UpdateCandidate> {
+        state.with(|mut st: FakePlatformState| -> Vec<radyard.updates.api.v1.UpdateCandidate> { st.rollbacks.clone() })
+    }
+}
+
+priv struct FakeRestoreState {
+    next_id: u64,
+    ready: bool,
+    snapshots: Vec<radyard.updates.api.v1.UpdateSnapshotRequest>,
+    commits: Vec<u64>,
+    rollbacks: Vec<u64>,
+}
+
+pub service FakeRestoreControl {
+    fn set_ready(ready: bool)
+    fn snapshots() -> Vec<radyard.updates.api.v1.UpdateSnapshotRequest>
+    fn commits() -> Vec<u64>
+    fn rollbacks() -> Vec<u64>
+}
+
+pub layer FakeRestore: radyard.updates.api.v1.UpdateRestore, FakeRestoreControl {
+    let state: std.sync.Mutex<FakeRestoreState> = std.sync.Mutex.new(FakeRestoreState {
+        next_id: 1u64,
+        ready: true,
+        snapshots: [],
+        commits: [],
+        rollbacks: [],
+    })
+    fn snapshot(
+        request: radyard.updates.api.v1.UpdateSnapshotRequest,
+    ) -> radyard.updates.api.v1.UpdateSnapshotReceipt fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeRestoreState| -> radyard.updates.api.v1.UpdateSnapshotReceipt {
+            let id = st.next_id
+            st.next_id += 1u64
+            st.snapshots.push(request.clone())
+            radyard.updates.api.v1.UpdateSnapshotReceipt { id, ready: st.ready }
+        })
+    }
+    fn commit(snapshot_id: u64) fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeRestoreState| -> () { st.commits.push(snapshot_id) })
+    }
+    fn rollback(snapshot_id: u64) fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeRestoreState| -> () { st.rollbacks.push(snapshot_id) })
+    }
+    fn set_ready(ready: bool) {
+        state.with(|mut st: FakeRestoreState| -> () { st.ready = ready })
+    }
+    fn snapshots() -> Vec<radyard.updates.api.v1.UpdateSnapshotRequest> {
+        state.with(|mut st: FakeRestoreState| -> Vec<radyard.updates.api.v1.UpdateSnapshotRequest> { st.snapshots.clone() })
+    }
+    fn commits() -> Vec<u64> {
+        state.with(|mut st: FakeRestoreState| -> Vec<u64> { st.commits.clone() })
+    }
+    fn rollbacks() -> Vec<u64> {
+        state.with(|mut st: FakeRestoreState| -> Vec<u64> { st.rollbacks.clone() })
+    }
+}
+
+priv struct FakeHealthState {
+    app_ok: bool,
+    engine_ok: bool,
+    health_ok: bool,
+    plugins_ok: bool,
+    model_ok: bool,
+    requests: Vec<str>,
+}
+
+pub service FakeHealthControl {
+    fn set_gates(app: bool, engine: bool, health: bool, plugins: bool, model: bool)
+    fn requests() -> Vec<str>
+}
+
+pub layer FakeHealth: radyard.updates.api.v1.UpdateHealth, FakeHealthControl {
+    let state: std.sync.Mutex<FakeHealthState> = std.sync.Mutex.new(FakeHealthState {
+        app_ok: true,
+        engine_ok: true,
+        health_ok: true,
+        plugins_ok: true,
+        model_ok: true,
+        requests: [],
+    })
+    fn app_watchdog(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeHealthState| -> bool {
+            st.requests.push("app_watchdog".clone())
+            st.app_ok
+        })
+    }
+    fn engine_start(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeHealthState| -> bool {
+            st.requests.push("engine_startup".clone())
+            st.engine_ok
+        })
+    }
+    fn health_endpoint(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeHealthState| -> bool {
+            st.requests.push("health_endpoint".clone())
+            st.health_ok
+        })
+    }
+    fn plugins_load(_prefix: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeHealthState| -> bool {
+            st.requests.push("plugin_loading".clone())
+            st.plugins_ok
+        })
+    }
+    fn model_request(_prefix: str, model: str) -> bool fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakeHealthState| -> bool {
+            st.requests.push("model_request:${model}".clone())
+            st.model_ok
+        })
+    }
+    fn set_gates(app: bool, engine: bool, health: bool, plugins: bool, model: bool) {
+        state.with(|mut st: FakeHealthState| -> () {
+            st.app_ok = app
+            st.engine_ok = engine
+            st.health_ok = health
+            st.plugins_ok = plugins
+            st.model_ok = model
+        })
+    }
+    fn requests() -> Vec<str> {
+        state.with(|mut st: FakeHealthState| -> Vec<str> { st.requests.clone() })
+    }
+}
+
+priv struct FakePinnedModelsState { models: Vec<str> }
+
+pub service FakePinnedModelsControl {
+    fn set_models(models: Vec<str>)
+}
+
+priv fn initial_pinned_models_state() -> FakePinnedModelsState {
+    FakePinnedModelsState { models: ["pinned-model".clone()] }
+}
+
+pub layer FakePinnedModels: radyard.updates.api.v1.UpdatePinnedModels, FakePinnedModelsControl {
+    let state: std.sync.Mutex<FakePinnedModelsState> =
+        std.sync.Mutex.new(initial_pinned_models_state())
+    fn models() -> Vec<str> fails { radyard.updates.api.v1.UpdateError } {
+        state.with(|mut st: FakePinnedModelsState| -> Vec<str> { st.models.clone() })
+    }
+    fn set_models(models: Vec<str>) {
+        state.with(|mut st: FakePinnedModelsState| -> () { st.models = models.clone() })
+    }
+}
+
+priv layer FakeStatus: radyard.updates.api.v1.UpdateService
+    needs { radyard.updates.api.v1.UpdateService } {
     fn status() -> radyard.updates.api.v1.OperationStatus { .Simulated }
+    fn live_status() -> radyard.updates.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.updates.api.v1.PersistenceStatus { .Volatile }
+    fn durable_status() -> radyard.updates.api.v1.OperationStatus { .Unimplemented }
+    ..
+}
+
+/// A fresh deterministic host for each provide block; domain transitions are the real runtime.
+pub layer Fake = {
+    radyard.updates.runtime.Runtime,
+    FakeReleases,
+    FakeArtifacts,
+    FakePlatform,
+    FakeRestore,
+    FakeHealth,
+    FakePinnedModels,
+    FakeStatus,
 }

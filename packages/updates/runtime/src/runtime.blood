@@ -1,6 +1,679 @@
 namespace radyard.updates.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.updates.api.v1.UpdateService {
-    fn status() -> radyard.updates.api.v1.OperationStatus { .Unimplemented }
+priv struct State {
+    channels: Vec<radyard.updates.api.v1.UpdateChannel>,
+    candidates: Vec<radyard.updates.api.v1.UpdateCandidate>,
+    runs: Vec<radyard.updates.api.v1.UpdateRun>,
+    next_candidate_id: u64,
+    next_run_id: u64,
+}
+
+priv fn initial_state() -> State {
+    State {
+        channels: [
+            radyard.updates.api.v1.default_app_channel(),
+            radyard.updates.api.v1.default_engine_channel(),
+            radyard.updates.api.v1.default_plugin_channel(),
+        ],
+        candidates: [],
+        runs: [],
+        next_candidate_id: 1u64,
+        next_run_id: 1u64,
+    }
+}
+
+priv fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+priv fn channel_index(state: State, channel_id: str) -> Option<u64> {
+    for i in 0u64..state.channels.len() {
+        if state.channels[i].id == channel_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn candidate_index(state: State, candidate_id: u64) -> Option<u64> {
+    for i in 0u64..state.candidates.len() {
+        if state.candidates[i].id == candidate_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn run_index(state: State, run_id: u64) -> Option<u64> {
+    for i in 0u64..state.runs.len() {
+        if state.runs[i].id == run_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn channel_get(state: State, channel_id: str) -> Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> {
+    let .Some(index) = channel_index(state, channel_id.clone()) else { return .Err(.NotFound) }
+    .Ok(state.channels[index].clone())
+}
+
+priv fn candidate_get(state: State, candidate_id: u64) -> Result<radyard.updates.api.v1.UpdateCandidate, radyard.updates.api.v1.UpdateError> {
+    let .Some(index) = candidate_index(state, candidate_id) else { return .Err(.NotFound) }
+    .Ok(state.candidates[index].clone())
+}
+
+priv fn run_get(state: State, run_id: u64) -> Result<radyard.updates.api.v1.UpdateRun, radyard.updates.api.v1.UpdateError> {
+    let .Some(index) = run_index(state, run_id) else { return .Err(.NotFound) }
+    .Ok(state.runs[index].clone())
+}
+
+priv fn channel_list(state: State) -> Vec<radyard.updates.api.v1.UpdateChannel> {
+    let out: Vec<radyard.updates.api.v1.UpdateChannel> = []
+    for channel in state.channels { out.push(channel.clone()) }
+    out
+}
+
+priv fn candidate_list(state: State) -> Vec<radyard.updates.api.v1.UpdateCandidate> {
+    let out: Vec<radyard.updates.api.v1.UpdateCandidate> = []
+    for candidate in state.candidates { out.push(candidate.clone()) }
+    out
+}
+
+priv fn run_list(state: State) -> Vec<radyard.updates.api.v1.UpdateRun> {
+    let out: Vec<radyard.updates.api.v1.UpdateRun> = []
+    for run in state.runs { out.push(run.clone()) }
+    out
+}
+
+priv fn replace_channel(mut state: State, channel: radyard.updates.api.v1.UpdateChannel) -> Result<(), radyard.updates.api.v1.UpdateError> {
+    let .Some(index) = channel_index(state, channel.id.clone()) else { return .Err(.NotFound) }
+    state.channels[index] = channel.clone()
+    .Ok(())
+}
+
+priv fn configure_state(
+    mut state: State,
+    config: radyard.updates.api.v1.UpdateSourceConfig,
+) -> Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> {
+    if config.channel_id.is_empty() || config.name.is_empty() || config.repository_url.is_empty() {
+        return .Err(.InvalidInput)
+    }
+    if config.schedule.enabled && config.schedule.interval_seconds <= 0 { return .Err(.InvalidInput) }
+    let channel = match channel_index(state, config.channel_id.clone()) {
+        .Some(index) => state.channels[index].clone(),
+        .None => match config.kind {
+            .App => radyard.updates.api.v1.default_app_channel(),
+            .Engine => radyard.updates.api.v1.default_engine_channel(),
+            .Plugin => radyard.updates.api.v1.default_plugin_channel(),
+        },
+    }
+    channel.id = config.channel_id.clone()
+    channel.kind = config.kind
+    channel.name = config.name.clone()
+    channel.repository_url = config.repository_url.clone()
+    channel.configured = config.configured
+    channel.enabled = config.configured && !(channel.kind is radyard.updates.api.v1.UpdateChannelKind.App)
+    channel.schedule = config.schedule.clone()
+    channel.last_source_change_ns = .None
+    channel.last_checked_at_ns = .None
+    if channel.kind is radyard.updates.api.v1.UpdateChannelKind.App { channel.has_tagged_release = false }
+    match channel_index(state, channel.id.clone()) {
+        .Some(index) => state.channels[index] = channel.clone(),
+        .None => state.channels.push(channel.clone()),
+    }
+    .Ok(channel)
+}
+
+priv fn set_schedule_state(
+    mut state: State,
+    channel_id: str,
+    schedule: radyard.updates.api.v1.UpdateSchedule,
+) -> Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> {
+    if schedule.enabled && schedule.interval_seconds <= 0 { return .Err(.InvalidInput) }
+    let .Some(index) = channel_index(state, channel_id.clone()) else { return .Err(.NotFound) }
+    state.channels[index].schedule = schedule.clone()
+    .Ok(state.channels[index].clone())
+}
+
+priv fn approve_state(
+    mut state: State,
+    candidate_id: u64,
+) -> Result<radyard.updates.api.v1.UpdateCandidate, radyard.updates.api.v1.UpdateError> {
+    let .Some(index) = candidate_index(state, candidate_id) else { return .Err(.NotFound) }
+    if state.candidates[index].status is .Blocked { return .Err(.CompatibilityBlocked) }
+    if !state.candidates[index].approved {
+        state.candidates[index].approved = true
+        state.candidates[index].approval_required = false
+        state.candidates[index].status = .Approved
+    }
+    .Ok(state.candidates[index].clone())
+}
+
+priv fn plugin_prefix(release: radyard.updates.api.v1.UpdateRelease) -> str {
+    let name = release.name.clone()
+    let version = release.version.clone()
+    "/var/lib/radyard/plugins/${name}/${version}".clone()
+}
+
+priv fn plugin_from_release(
+    release: radyard.updates.api.v1.UpdateRelease,
+    prefix: str,
+) -> radyard.updates.api.v1.InstalledPlugin {
+    radyard.updates.api.v1.InstalledPlugin {
+        name: release.name.clone(),
+        version: release.version.clone(),
+        abi: release.plugin_abi,
+        engine_version: release.engine_version.clone(),
+        prefix: prefix.clone(),
+        checksum: if release.artifacts.len() == 0u64 { "".clone() } else { release.artifacts[0].checksum.clone() },
+    }
+}
+
+priv fn basic_candidate(
+    channel: radyard.updates.api.v1.UpdateChannel,
+    release: radyard.updates.api.v1.UpdateRelease,
+    active: radyard.updates.api.v1.ActiveComponentSet,
+) -> radyard.updates.api.v1.UpdateCandidate {
+    let blocked: Option<str> = .None
+    let current_version = "".clone()
+    if release.channel_id != channel.id { blocked = .Some("release channel does not match the configured channel".clone()) }
+    if release.version.is_empty() || release.source_commit.is_empty() {
+        blocked = .Some("release version and source commit are required".clone())
+    }
+    if channel.kind is .App { current_version = active.app_version.clone() }
+    if channel.kind is .Engine { current_version = active.engine.version.clone() }
+    if channel.kind is .App || channel.kind is .Plugin {
+        if release.artifacts.len() == 0u64 { blocked = .Some("release artifact is missing".clone()) }
+        for artifact in release.artifacts {
+            if artifact.checksum.is_empty() { blocked = .Some("release artifact checksum is missing".clone()) }
+            if channel.kind is .App && artifact.signature.is_empty() {
+                blocked = .Some("app release artifact signature is missing".clone())
+            }
+        }
+    }
+    if channel.kind is .Engine && release.engine_abi == 0u64 {
+        blocked = .Some("engine release ABI is missing".clone())
+    }
+    if channel.kind is .Plugin {
+        if active.engine.abi != release.engine_abi
+            || active.engine.version != release.engine_version
+            || release.plugin_abi != active.engine.abi {
+            blocked = .Some("plugin release does not match the installed engine ABI/version".clone())
+        }
+        let installed = false
+        for plugin in active.plugins {
+            if plugin.name == channel.name {
+                installed = true
+                current_version = plugin.version.clone()
+            }
+        }
+        if !installed { blocked = .Some("plugin is not installed".clone()) }
+    }
+    let warnings: Vec<str> = []
+    if channel.kind is .Engine && release.history_continued is .Some(false) {
+        warnings.push("engine source history does not continue the installed commit history".clone())
+    }
+    let status: radyard.updates.api.v1.UpdateCandidateStatus = if blocked is .Some(_) { .Blocked } else { .Available }
+    radyard.updates.api.v1.UpdateCandidate {
+        id: 0u64,
+        channel_id: channel.id.clone(),
+        kind: channel.kind,
+        name: channel.name.clone(),
+        current_version,
+        release: release.clone(),
+        status,
+        approval_required: channel.manual_approval,
+        approved: false,
+        blocked_reason: blocked,
+        warnings,
+        install_prefix: radyard.updates.api.v1.versioned_prefix(channel, release.version.clone()),
+        plugin_releases: [],
+        run_id: .None,
+    }
+}
+
+priv fn matching_plugins(
+    state: State,
+    engine_release: radyard.updates.api.v1.UpdateRelease,
+    active: radyard.updates.api.v1.ActiveComponentSet,
+) -> Result<Vec<radyard.updates.api.v1.UpdateRelease>, radyard.updates.api.v1.UpdateError>
+    needs { radyard.updates.api.v1.UpdateReleases }
+{
+    let matched: Vec<radyard.updates.api.v1.UpdateRelease> = []
+    for channel in channel_list(state) {
+        if !(channel.kind is .Plugin) || !channel.configured { continue }
+        let releases: Vec<radyard.updates.api.v1.UpdateRelease> = try {
+            radyard.updates.api.v1.UpdateReleases.list(channel.clone())?
+        } catch { error => return .Err(error) }
+        for plugin in active.plugins {
+            for release in releases {
+                if release.channel_id == channel.id
+                    && release.name == plugin.name
+                    && release.engine_version == engine_release.version
+                    && release.engine_abi == engine_release.engine_abi
+                    && release.plugin_abi == plugin.abi {
+                    matched.push(release.clone())
+                }
+            }
+        }
+    }
+    .Ok(matched)
+}
+
+priv fn check_channel(
+    mut state: State,
+    channel_id: str,
+    at_ns: i64,
+) -> Result<Vec<radyard.updates.api.v1.UpdateCandidate>, radyard.updates.api.v1.UpdateError>
+    needs { radyard.updates.api.v1.UpdateReleases, radyard.updates.api.v1.UpdatePlatform }
+{
+    let channel = channel_get(state, channel_id.clone())?
+    if !channel.configured { return .Err(.ChannelDisabled) }
+    if !channel.enabled && !(channel.kind is .App) { return .Err(.ChannelDisabled) }
+    let releases: Vec<radyard.updates.api.v1.UpdateRelease> = try {
+        radyard.updates.api.v1.UpdateReleases.list(channel.clone())?
+    } catch { error => return .Err(error) }
+    let active: radyard.updates.api.v1.ActiveComponentSet = try {
+        radyard.updates.api.v1.UpdatePlatform.current_set()?
+    } catch { error => return .Err(error) }
+    let out: Vec<radyard.updates.api.v1.UpdateCandidate> = []
+    if channel.kind is .App && releases.len() == 0u64 {
+        channel.enabled = false
+        channel.has_tagged_release = false
+        channel.last_checked_at_ns = .Some(at_ns)
+        replace_channel(mut state, channel)?
+        return .Ok(out)
+    }
+    if channel.kind is .App {
+        channel.enabled = true
+        channel.has_tagged_release = true
+    }
+    for release in releases {
+        if release.last_source_change_ns is .Some(_) {
+            channel.last_source_change_ns = release.last_source_change_ns.clone()
+        }
+        let candidate = basic_candidate(channel.clone(), release.clone(), active.clone())
+        candidate.id = state.next_candidate_id
+        state.next_candidate_id += 1u64
+        if channel.kind is .Engine && candidate.status is .Available {
+            let matched = matching_plugins(state, release.clone(), active.clone())?
+            candidate.plugin_releases = matched.clone()
+            for plugin in active.plugins {
+                let found = false
+                for release_match in matched {
+                    if release_match.name == plugin.name { found = true }
+                }
+                if !found {
+                    candidate.status = .Blocked
+                    candidate.blocked_reason = .Some("no matching plugin release for the candidate engine".clone())
+                }
+            }
+        }
+        state.candidates.push(candidate.clone())
+        out.push(candidate)
+    }
+    channel.last_checked_at_ns = .Some(at_ns)
+    replace_channel(mut state, channel)?
+    .Ok(out)
+}
+
+priv fn check_scheduled_state(
+    mut state: State,
+    at_ns: i64,
+) -> Result<Vec<radyard.updates.api.v1.UpdateCandidate>, radyard.updates.api.v1.UpdateError>
+    needs { radyard.updates.api.v1.UpdateReleases, radyard.updates.api.v1.UpdatePlatform }
+{
+    let out: Vec<radyard.updates.api.v1.UpdateCandidate> = []
+    for channel in channel_list(state) {
+        if !channel.schedule.enabled || !channel.configured { continue }
+        if !channel.enabled && !(channel.kind is .App) { continue }
+        let due = match channel.last_checked_at_ns {
+            .None => true,
+            .Some(last) => at_ns >= last + channel.schedule.interval_seconds * 1_000_000_000,
+        }
+        if due {
+            let checked = check_channel(mut state, channel.id.clone(), at_ns)?
+            for candidate in checked { out.push(candidate.clone()) }
+        }
+    }
+    .Ok(out)
+}
+
+priv fn set_run_status(
+    mut state: State,
+    run_id: u64,
+    status: radyard.updates.api.v1.UpdateRunStatus,
+    at_ns: i64,
+) {
+    let .Some(index) = run_index(state, run_id) else { return }
+    state.runs[index].status = status
+    state.runs[index].updated_at_ns = at_ns
+}
+
+priv fn set_candidate_status(
+    mut state: State,
+    candidate_id: u64,
+    status: radyard.updates.api.v1.UpdateCandidateStatus,
+) {
+    let .Some(index) = candidate_index(state, candidate_id) else { return }
+    state.candidates[index].status = status
+}
+
+priv fn set_run_error(mut state: State, run_id: u64, error: radyard.updates.api.v1.UpdateError) {
+    let .Some(index) = run_index(state, run_id) else { return }
+    state.runs[index].error = .Some(error)
+}
+
+priv fn set_run_snapshot(mut state: State, run_id: u64, snapshot_id: u64) {
+    let .Some(index) = run_index(state, run_id) else { return }
+    state.runs[index].snapshot_id = .Some(snapshot_id)
+}
+
+priv fn set_run_artifacts(mut state: State, run_id: u64, paths: Vec<str>) {
+    let .Some(index) = run_index(state, run_id) else { return }
+    state.runs[index].artifact_paths = paths.clone()
+}
+
+priv fn set_run_health(mut state: State, run_id: u64, health: Vec<radyard.updates.api.v1.HealthCheckResult>) {
+    let .Some(index) = run_index(state, run_id) else { return }
+    state.runs[index].health = health.clone()
+}
+
+priv fn perform_health(
+    candidate: radyard.updates.api.v1.UpdateCandidate,
+) -> Result<Vec<radyard.updates.api.v1.HealthCheckResult>, radyard.updates.api.v1.UpdateError>
+    needs { radyard.updates.api.v1.UpdateHealth, radyard.updates.api.v1.UpdatePinnedModels }
+{
+    let prefix = candidate.install_prefix.clone()
+    let models: Vec<str> = try {
+        radyard.updates.api.v1.UpdatePinnedModels.models()?
+    } catch { error => return .Err(error) }
+    let checks: Vec<radyard.updates.api.v1.HealthCheckResult> = []
+    let app_ok: bool = try {
+        radyard.updates.api.v1.UpdateHealth.app_watchdog(prefix.clone())?
+    } catch { error => return .Err(error) }
+    checks.push(radyard.updates.api.v1.HealthCheckResult {
+        participant: "app_watchdog".clone(), passed: app_ok, detail: "app health watchdog".clone(),
+    })
+    let engine_ok: bool = try {
+        radyard.updates.api.v1.UpdateHealth.engine_start(prefix.clone())?
+    } catch { error => return .Err(error) }
+    checks.push(radyard.updates.api.v1.HealthCheckResult {
+        participant: "engine_startup".clone(), passed: engine_ok, detail: "candidate engine startup".clone(),
+    })
+    let health_ok: bool = try {
+        radyard.updates.api.v1.UpdateHealth.health_endpoint(prefix.clone())?
+    } catch { error => return .Err(error) }
+    checks.push(radyard.updates.api.v1.HealthCheckResult {
+        participant: "health_endpoint".clone(), passed: health_ok, detail: "candidate /health".clone(),
+    })
+    let plugins_ok: bool = try {
+        radyard.updates.api.v1.UpdateHealth.plugins_load(prefix.clone())?
+    } catch { error => return .Err(error) }
+    checks.push(radyard.updates.api.v1.HealthCheckResult {
+        participant: "plugin_loading".clone(), passed: plugins_ok, detail: "candidate plugin loading".clone(),
+    })
+    for model in models {
+        let model_ok: bool = try {
+            radyard.updates.api.v1.UpdateHealth.model_request(prefix.clone(), model.clone())?
+        } catch { error => return .Err(error) }
+        checks.push(radyard.updates.api.v1.HealthCheckResult {
+            participant: "model_request:${model}".clone(),
+            passed: model_ok,
+            detail: "short real request to pinned model".clone(),
+        })
+    }
+    .Ok(checks)
+}
+
+priv fn health_passed(checks: Vec<radyard.updates.api.v1.HealthCheckResult>) -> bool {
+    if checks.len() == 0u64 { return false }
+    for check in checks { if !check.passed { return false } }
+    true
+}
+
+priv fn execute_update(
+    mut state: State,
+    candidate_id: u64,
+    at_ns: i64,
+) -> Result<radyard.updates.api.v1.UpdateRun, radyard.updates.api.v1.UpdateError>
+    needs {
+        radyard.updates.api.v1.UpdateArtifacts,
+        radyard.updates.api.v1.UpdatePlatform,
+        radyard.updates.api.v1.UpdateRestore,
+        radyard.updates.api.v1.UpdateHealth,
+        radyard.updates.api.v1.UpdatePinnedModels,
+    }
+{
+    let .Some(candidate_index) = candidate_index(state, candidate_id) else { return .Err(.NotFound) }
+    let candidate = state.candidates[candidate_index].clone()
+    if candidate.status is .Blocked { return .Err(.CompatibilityBlocked) }
+    if !candidate.approved { return .Err(.ApprovalRequired) }
+    let run_id = state.next_run_id
+    state.next_run_id += 1u64
+    let run = radyard.updates.api.v1.UpdateRun {
+        id: run_id,
+        candidate_id,
+        channel_id: candidate.channel_id.clone(),
+        status: .Pending,
+        snapshot_id: .None,
+        previous_version: candidate.current_version.clone(),
+        target_version: candidate.release.version.clone(),
+        install_prefix: candidate.install_prefix.clone(),
+        artifact_paths: [],
+        health: [],
+        error: .None,
+        created_at_ns: at_ns,
+        updated_at_ns: at_ns,
+    }
+    state.runs.push(run)
+    state.candidates[candidate_index].run_id = .Some(run_id)
+    let snapshot_id: Option<u64> = .None
+    let apply_attempted = false
+    let outcome: Result<(), radyard.updates.api.v1.UpdateError> = try {
+        set_run_status(mut state, run_id, .Downloading, at_ns)
+        let downloaded = radyard.updates.api.v1.UpdateArtifacts.download(candidate.release.clone())?
+        if downloaded.len() == 0u64 && (candidate.kind is .App || candidate.kind is .Plugin) {
+            fail radyard.updates.api.v1.UpdateError.MissingArtifact
+        }
+        let paths: Vec<str> = []
+        for artifact in downloaded.clone() { paths.push(artifact.path.clone()) }
+        set_run_artifacts(mut state, run_id, paths)
+        set_candidate_status(mut state, candidate_id, .Downloaded)
+        set_run_status(mut state, run_id, .Verifying, at_ns)
+        for artifact in downloaded {
+            let report = radyard.updates.api.v1.UpdateArtifacts.verify(artifact.clone())?
+            if !report.checksum_valid || artifact.actual_checksum != artifact.artifact.checksum {
+                fail radyard.updates.api.v1.UpdateError.ChecksumMismatch
+            }
+            if candidate.kind is .App {
+                if artifact.artifact.signature.is_empty() {
+                    fail radyard.updates.api.v1.UpdateError.SignatureMissing
+                }
+                if !report.signature_valid || artifact.actual_signature != artifact.artifact.signature {
+                    fail radyard.updates.api.v1.UpdateError.SignatureInvalid
+                }
+            }
+        }
+        set_candidate_status(mut state, candidate_id, .Verified)
+        let previous = radyard.updates.api.v1.UpdatePlatform.current_set()?
+        let target_engine = previous.engine.clone()
+        let target_plugins = previous.plugins.clone()
+        if candidate.kind is .Engine {
+            target_engine = radyard.updates.api.v1.EngineInstallation {
+                version: candidate.release.version.clone(),
+                commit: candidate.release.source_commit.clone(),
+                abi: candidate.release.engine_abi,
+                prefix: candidate.install_prefix.clone(),
+            }
+            target_plugins = []
+            for release in candidate.plugin_releases.clone() {
+                let prefix = plugin_prefix(release.clone())
+                target_plugins.push(plugin_from_release(release, prefix))
+            }
+        } else if candidate.kind is .Plugin {
+            let found = false
+            for i in 0u64..target_plugins.len() {
+                if target_plugins[i].name == candidate.name {
+                    target_plugins[i] = plugin_from_release(candidate.release.clone(), candidate.install_prefix.clone())
+                    found = true
+                }
+            }
+            if !found { fail radyard.updates.api.v1.UpdateError.CompatibilityBlocked }
+        }
+        if candidate.kind is .Engine || candidate.kind is .Plugin {
+            let compatibility = radyard.updates.api.v1.UpdatePlatform.compatibility(target_engine, target_plugins)?
+            if !compatibility.compatible { fail radyard.updates.api.v1.UpdateError.CompatibilityBlocked }
+        }
+        set_run_status(mut state, run_id, .Snapshotting, at_ns)
+        let receipt = radyard.updates.api.v1.UpdateRestore.snapshot(radyard.updates.api.v1.UpdateSnapshotRequest {
+            candidate_id,
+            channel_id: candidate.channel_id.clone(),
+            previous: previous.clone(),
+            target: candidate.release.clone(),
+            plugin_releases: candidate.plugin_releases.clone(),
+            install_prefix: candidate.install_prefix.clone(),
+        })?
+        if !receipt.ready { fail radyard.updates.api.v1.UpdateError.SnapshotFailed }
+        snapshot_id = .Some(receipt.id)
+        set_run_snapshot(mut state, run_id, receipt.id)
+        set_candidate_status(mut state, candidate_id, .Snapshotted)
+        set_run_status(mut state, run_id, .Applying, at_ns)
+        apply_attempted = true
+        let applied = radyard.updates.api.v1.UpdatePlatform.apply(candidate.clone(), receipt.id)?
+        if !applied.succeeded { fail radyard.updates.api.v1.UpdateError.ApplyFailed }
+        set_candidate_status(mut state, candidate_id, .Applied)
+        set_run_status(mut state, run_id, .HealthChecking, at_ns)
+        let health = perform_health(candidate.clone())?
+        set_run_health(mut state, run_id, health.clone())
+        if !health_passed(health) { fail radyard.updates.api.v1.UpdateError.HealthFailed }
+        radyard.updates.api.v1.UpdateRestore.commit(receipt.id)?
+        set_run_status(mut state, run_id, .Committed, at_ns)
+        set_candidate_status(mut state, candidate_id, .Committed)
+        ()
+    }
+    match outcome {
+        .Ok(_) => run_get(state, run_id),
+        .Err(error) => {
+            if apply_attempted && snapshot_id is .Some(id) {
+                let platform_ok: bool = try {
+                    let receipt = radyard.updates.api.v1.UpdatePlatform.rollback(candidate.clone(), id)?
+                    receipt.succeeded
+                } catch { _ => false }
+                let restore_ok: bool = try {
+                    radyard.updates.api.v1.UpdateRestore.rollback(id)?
+                    true
+                } catch { _ => false }
+                if platform_ok && restore_ok {
+                    set_run_status(mut state, run_id, .RolledBack, at_ns)
+                    set_candidate_status(mut state, candidate_id, .RolledBack)
+                    set_run_error(mut state, run_id, error)
+                } else {
+                    set_run_status(mut state, run_id, .Failed, at_ns)
+                    set_candidate_status(mut state, candidate_id, .Failed)
+                    set_run_error(mut state, run_id, .RollbackFailed)
+                }
+            } else {
+                set_run_status(mut state, run_id, .Failed, at_ns)
+                set_candidate_status(mut state, candidate_id, .Failed)
+                set_run_error(mut state, run_id, error)
+            }
+            run_get(state, run_id)
+        },
+    }
+}
+
+/// Volatile domain runtime. Host release, artifact, platform, restore, and health effects are injected.
+pub layer Runtime: radyard.updates.api.v1.UpdateService
+    needs {
+        std.sys.Clock,
+        radyard.updates.api.v1.UpdateReleases,
+        radyard.updates.api.v1.UpdateArtifacts,
+        radyard.updates.api.v1.UpdatePlatform,
+        radyard.updates.api.v1.UpdateRestore,
+        radyard.updates.api.v1.UpdateHealth,
+        radyard.updates.api.v1.UpdatePinnedModels,
+    } {
+    let state: std.sync.Mutex<State> = std.sync.Mutex.new(initial_state())
+
+    fn status() -> radyard.updates.api.v1.OperationStatus { .Ready }
+    fn live_status() -> radyard.updates.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.updates.api.v1.PersistenceStatus { .Volatile }
+    fn durable_status() -> radyard.updates.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.updates.api.v1.UpdateError } {
+        fail radyard.updates.api.v1.UpdateError.PersistenceUnsupported
+    }
+
+    fn list_channels() -> Vec<radyard.updates.api.v1.UpdateChannel> {
+        state.with(|mut st: State| -> Vec<radyard.updates.api.v1.UpdateChannel> { channel_list(st) })
+    }
+
+    fn configure_channel(
+        config: radyard.updates.api.v1.UpdateSourceConfig,
+    ) -> radyard.updates.api.v1.UpdateChannel fails { radyard.updates.api.v1.UpdateError } {
+        let result: Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> {
+                configure_state(mut st, config)
+            })
+        result?
+    }
+
+    fn set_schedule(
+        channel_id: str,
+        schedule: radyard.updates.api.v1.UpdateSchedule,
+    ) -> radyard.updates.api.v1.UpdateChannel fails { radyard.updates.api.v1.UpdateError } {
+        let result: Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<radyard.updates.api.v1.UpdateChannel, radyard.updates.api.v1.UpdateError> {
+                set_schedule_state(mut st, channel_id.clone(), schedule)
+            })
+        result?
+    }
+
+    fn check(channel_id: str) -> Vec<radyard.updates.api.v1.UpdateCandidate> fails { radyard.updates.api.v1.UpdateError } {
+        let at_ns = now_ns()
+        let result: Result<Vec<radyard.updates.api.v1.UpdateCandidate>, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<Vec<radyard.updates.api.v1.UpdateCandidate>, radyard.updates.api.v1.UpdateError> {
+                check_channel(mut st, channel_id.clone(), at_ns)
+            })
+        result?
+    }
+
+    fn check_scheduled() -> Vec<radyard.updates.api.v1.UpdateCandidate> fails { radyard.updates.api.v1.UpdateError } {
+        let at_ns = now_ns()
+        let result: Result<Vec<radyard.updates.api.v1.UpdateCandidate>, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<Vec<radyard.updates.api.v1.UpdateCandidate>, radyard.updates.api.v1.UpdateError> {
+                check_scheduled_state(mut st, at_ns)
+            })
+        result?
+    }
+
+    fn list_candidates() -> Vec<radyard.updates.api.v1.UpdateCandidate> {
+        state.with(|mut st: State| -> Vec<radyard.updates.api.v1.UpdateCandidate> { candidate_list(st) })
+    }
+
+    fn approve(candidate_id: u64) -> radyard.updates.api.v1.UpdateCandidate fails { radyard.updates.api.v1.UpdateError } {
+        let result: Result<radyard.updates.api.v1.UpdateCandidate, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<radyard.updates.api.v1.UpdateCandidate, radyard.updates.api.v1.UpdateError> {
+                approve_state(mut st, candidate_id)
+            })
+        result?
+    }
+
+    fn run(candidate_id: u64) -> radyard.updates.api.v1.UpdateRun fails { radyard.updates.api.v1.UpdateError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.updates.api.v1.UpdateRun, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<radyard.updates.api.v1.UpdateRun, radyard.updates.api.v1.UpdateError> {
+                execute_update(mut st, candidate_id, at_ns)
+            })
+        result?
+    }
+
+    fn get_run(run_id: u64) -> radyard.updates.api.v1.UpdateRun fails { radyard.updates.api.v1.UpdateError } {
+        let result: Result<radyard.updates.api.v1.UpdateRun, radyard.updates.api.v1.UpdateError> =
+            state.with(|mut st: State| -> Result<radyard.updates.api.v1.UpdateRun, radyard.updates.api.v1.UpdateError> {
+                run_get(st, run_id)
+            })
+        result?
+    }
+
+    fn list_runs() -> Vec<radyard.updates.api.v1.UpdateRun> {
+        state.with(|mut st: State| -> Vec<radyard.updates.api.v1.UpdateRun> { run_list(st) })
+    }
+
+    fn active_set() -> radyard.updates.api.v1.ActiveComponentSet fails { radyard.updates.api.v1.UpdateError } {
+        radyard.updates.api.v1.UpdatePlatform.current_set()?
+    }
 }

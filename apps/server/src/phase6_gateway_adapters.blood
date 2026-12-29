@@ -1,0 +1,272 @@
+namespace radyard.server
+
+pub fn map_gateway_operation_status(
+    status: radyard.gateway.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready
+        .Unimplemented => .Unimplemented
+        .Simulated => .Simulated
+    }
+}
+
+pub fn map_gateway_persistence(
+    status: radyard.gateway.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported
+        .Volatile => .Volatile
+    }
+}
+
+pub fn map_gateway_error(error: radyard.gateway.api.v1.GatewayError) -> radyard.app.api.v1.GatewayError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .InvalidApiKey => .InvalidApiKey
+        .KeyExpired => .KeyExpired
+        .KeyRevoked => .KeyRevoked
+        .Forbidden => .Forbidden
+        .NotFound => .NotFound
+        .RateLimited => .RateLimited
+        .ConcurrencyLimited => .ConcurrencyLimited
+        .QuotaExceeded => .QuotaExceeded
+        .Conflict => .Conflict
+        .Unsupported => .Unsupported
+        .Transport => .Transport
+        .Cancelled => .Cancelled
+        .HashFailed => .HashFailed
+        .RandomFailed => .RandomFailed
+    }
+}
+
+priv fn app_gateway_route(route: radyard.gateway.api.v1.ProxyRoute) -> radyard.app.api.v1.GatewayProxyRoute {
+    match route {
+        .OpenAi => .OpenAi
+        .Anthropic => .Anthropic
+        .Rerank => .Rerank
+        .Embeddings => .Embeddings
+        .Audio => .Audio
+        .Image => .Image
+    }
+}
+
+priv fn domain_gateway_route(route: radyard.app.api.v1.GatewayProxyRoute) -> radyard.gateway.api.v1.ProxyRoute {
+    match route {
+        .OpenAi => .OpenAi
+        .Anthropic => .Anthropic
+        .Rerank => .Rerank
+        .Embeddings => .Embeddings
+        .Audio => .Audio
+        .Image => .Image
+    }
+}
+
+priv fn app_gateway_protocol(protocol: radyard.gateway.api.v1.ProxyProtocol) -> radyard.app.api.v1.GatewayProxyProtocol {
+    match protocol {
+        .Http => .Http
+        .Sse => .Sse
+        .WebSocket => .WebSocket
+    }
+}
+
+priv fn domain_gateway_protocol(protocol: radyard.app.api.v1.GatewayProxyProtocol) -> radyard.gateway.api.v1.ProxyProtocol {
+    match protocol {
+        .Http => .Http
+        .Sse => .Sse
+        .WebSocket => .WebSocket
+    }
+}
+
+priv fn domain_gateway_method(method: radyard.app.api.v1.GatewayHttpMethod) -> radyard.gateway.api.v1.HttpMethod {
+    match method {
+        .Get => .Get
+        .Post => .Post
+    }
+}
+
+pub fn app_gateway_quota(quota: radyard.gateway.api.v1.Quota) -> radyard.app.api.v1.GatewayQuota {
+    radyard.app.api.v1.GatewayQuota {
+        requests_per_day: quota.requests_per_day
+        tokens_per_day: quota.tokens_per_day
+    }
+}
+
+pub fn domain_gateway_quota(quota: radyard.app.api.v1.GatewayQuota) -> radyard.gateway.api.v1.Quota {
+    radyard.gateway.api.v1.Quota {
+        requests_per_day: quota.requests_per_day
+        tokens_per_day: quota.tokens_per_day
+    }
+}
+
+priv fn app_gateway_policy(policy: radyard.gateway.api.v1.ApiKeyPolicy) -> radyard.app.api.v1.GatewayApiKeyPolicy {
+    radyard.app.api.v1.GatewayApiKeyPolicy {
+        expires_at_ns: policy.expires_at_ns
+        allow_all_models: policy.allow_all_models
+        allowed_models: policy.allowed_models.clone()
+        requests_per_minute: policy.requests_per_minute
+        max_concurrent: policy.max_concurrent
+        quota: app_gateway_quota(policy.quota)
+    }
+}
+
+pub fn domain_gateway_policy(policy: radyard.app.api.v1.GatewayApiKeyPolicy) -> radyard.gateway.api.v1.ApiKeyPolicy {
+    radyard.gateway.api.v1.ApiKeyPolicy {
+        expires_at_ns: policy.expires_at_ns
+        allow_all_models: policy.allow_all_models
+        allowed_models: policy.allowed_models.clone()
+        requests_per_minute: policy.requests_per_minute
+        max_concurrent: policy.max_concurrent
+        quota: domain_gateway_quota(policy.quota)
+    }
+}
+
+pub fn app_gateway_key(key: radyard.gateway.api.v1.ApiKey) -> radyard.app.api.v1.GatewayApiKey {
+    radyard.app.api.v1.GatewayApiKey {
+        id: key.id
+        user_id: key.user_id
+        app_name: key.app_name.clone()
+        created_at_ns: key.created_at_ns
+        revoked_at_ns: key.revoked_at_ns
+        policy: app_gateway_policy(key.policy)
+    }
+}
+
+pub fn app_gateway_issued(issued: radyard.gateway.api.v1.IssuedApiKey) -> radyard.app.api.v1.GatewayIssuedApiKey {
+    radyard.app.api.v1.GatewayIssuedApiKey {
+        key: app_gateway_key(issued.key)
+        raw_key: issued.raw_key.clone()
+    }
+}
+
+pub fn domain_gateway_create_request(
+    request: radyard.app.api.v1.GatewayCreateApiKeyRequest,
+) -> radyard.gateway.api.v1.CreateApiKeyRequest {
+    radyard.gateway.api.v1.CreateApiKeyRequest {
+        app_name: request.app_name.clone()
+        user_id: request.user_id
+        policy: domain_gateway_policy(request.policy)
+    }
+}
+
+pub fn domain_gateway_connect_request(
+    request: radyard.app.api.v1.GatewayConnectAppRequest,
+) -> radyard.gateway.api.v1.ConnectAppRequest {
+    radyard.gateway.api.v1.ConnectAppRequest {
+        app_name: request.app_name.clone()
+        user_id: request.user_id
+        base_url: request.base_url.clone()
+        policy: domain_gateway_policy(request.policy)
+    }
+}
+
+pub fn app_gateway_connect_result(
+    result: radyard.gateway.api.v1.ConnectAppResult,
+) -> radyard.app.api.v1.GatewayConnectAppResult {
+    radyard.app.api.v1.GatewayConnectAppResult {
+        base_url: result.base_url.clone()
+        issued: app_gateway_issued(result.issued)
+        examples: result.examples.clone()
+    }
+}
+
+pub fn domain_gateway_proxy_request(
+    request: radyard.app.api.v1.GatewayProxyRequest,
+) -> radyard.gateway.api.v1.ProxyRequest {
+    let headers: Vec<radyard.gateway.api.v1.HttpHeader> = []
+    for header in request.headers.clone() {
+        headers.push(radyard.gateway.api.v1.HttpHeader { name: header.name.clone(), value: header.value.clone() })
+    }
+    radyard.gateway.api.v1.ProxyRequest {
+        request_id: request.request_id.clone()
+        api_key: request.api_key.clone()
+        route: domain_gateway_route(request.route)
+        protocol: domain_gateway_protocol(request.protocol)
+        method: domain_gateway_method(request.method)
+        path: request.path.clone()
+        query: request.query.clone()
+        body: request.body.clone()
+        headers
+        model: request.model.clone()
+        streaming: request.streaming
+    }
+}
+
+pub fn app_gateway_chunk(chunk: radyard.gateway.api.v1.ProxyChunk) -> radyard.app.api.v1.GatewayProxyChunk {
+    radyard.app.api.v1.GatewayProxyChunk { data: chunk.data.clone(), done: chunk.done }
+}
+
+pub fn app_gateway_response(response: radyard.gateway.api.v1.ProxyResponse) -> radyard.app.api.v1.GatewayProxyResponse {
+    let chunks: Vec<radyard.app.api.v1.GatewayProxyChunk> = []
+    for chunk in response.chunks.clone() { chunks.push(app_gateway_chunk(chunk)) }
+    radyard.app.api.v1.GatewayProxyResponse {
+        status: response.status
+        content_type: response.content_type.clone()
+        body: response.body.clone()
+        chunks
+        done: response.done
+    }
+}
+
+pub fn app_gateway_usage(record: radyard.gateway.api.v1.UsageRecord) -> radyard.app.api.v1.GatewayUsageRecord {
+    radyard.app.api.v1.GatewayUsageRecord {
+        id: record.id
+        at_ns: record.at_ns
+        key_id: record.key_id
+        user_id: record.user_id
+        route: app_gateway_route(record.route)
+        model: record.model.clone()
+        request_bytes: record.request_bytes
+        response_bytes: record.response_bytes
+        tokens: record.tokens
+        prompt: record.prompt.clone()
+        response: record.response.clone()
+        cancelled: record.cancelled
+    }
+}
+
+pub fn app_gateway_summary(summary: radyard.gateway.api.v1.UsageSummary) -> radyard.app.api.v1.GatewayUsageSummary {
+    radyard.app.api.v1.GatewayUsageSummary {
+        requests: summary.requests
+        tokens: summary.tokens
+        request_bytes: summary.request_bytes
+        response_bytes: summary.response_bytes
+    }
+}
+
+pub fn gateway_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.gateway.api.v1.GatewayService }
+{
+    map_gateway_operation_status(radyard.gateway.api.v1.GatewayService.status())
+}
+
+/// A simulated in-memory composition is volatile even when the underlying
+/// runtime has no durable persistence adapter. Live compositions retain the
+/// domain's explicit Unsupported value.
+pub fn gateway_persistence_for_view() -> radyard.app.api.v1.PersistenceStatus
+    needs { radyard.gateway.api.v1.GatewayService }
+{
+    let operation = radyard.gateway.api.v1.GatewayService.status()
+    let persistence = radyard.gateway.api.v1.GatewayService.persistence()
+    if operation is .Simulated && persistence is .Unsupported { .Volatile }
+    else { map_gateway_persistence(persistence) }
+}
+
+pub fn append_gateway_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs {
+        radyard.gateway.api.v1.GatewayService,
+        radyard.gateway.api.v1.UsageService,
+    }
+{
+    rows.push(server_view_row("Gateway status", std.text.show(radyard.gateway.api.v1.GatewayService.status())))
+    rows.push(server_view_row("Gateway persistence", std.text.show(gateway_persistence_for_view())))
+    let content_storage: str = if radyard.gateway.api.v1.UsageService.content_storage() {
+        "enabled".clone()
+    } else {
+        "disabled; metadata only".clone()
+    }
+    rows.push(server_view_row("Gateway content storage", content_storage))
+    rows.push(server_view_row(
+        "Gateway live transport",
+        "adapter-dependent; unsupported transports fail explicitly",
+    ))
+}

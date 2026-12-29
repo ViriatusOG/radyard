@@ -1,0 +1,268 @@
+namespace radyard.plugins.fake
+
+priv fn tarball_uri() -> str {
+    "https://git.stilldeadco.de/ktquant/radiance-ktq/releases/download/ktq-2.14.0-r0.7.16/fake.tar.gz".clone()
+}
+
+priv fn source_uri() -> str {
+    "https://git.stilldeadco.de/ktquant/radiance-ktq/archive/ktq-2.14.0-r0.7.16.tar.gz".clone()
+}
+
+priv fn tarball_sha256() -> str {
+    "022e201c4e60ac5af7e183a171abdbb92874888b80b9bf85cc6979b1965fe11e".clone()
+}
+
+priv fn source_sha256() -> str {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".clone()
+}
+
+priv fn test_release() -> radyard.plugins.api.v1.PluginRelease {
+    radyard.plugins.api.v1.PluginRelease {
+        source_id: "radiance-ktq".clone(),
+        version: "ktq-2.14.0-r0.7.16".clone(),
+        revision: "e0ac0dfb6d2efb089a23fad33bab7986038bdb35".clone(),
+        radiance_version: "2.14.0".clone(),
+        radiance_abi: 54u64,
+        tarball: .Some(radyard.plugins.api.v1.ReleaseTarball {
+            uri: tarball_uri(),
+            sha256: tarball_sha256(),
+            gpu_targets: ["gfx1201".clone(), "gfx1200".clone()],
+            rocm_version: .Some("10.1.0".clone()),
+            glibc_version: .Some("2.39".clone()),
+        }),
+        source: radyard.plugins.api.v1.SourceArchive { uri: source_uri(), sha256: source_sha256() },
+    }
+}
+
+priv fn test_engine() -> radyard.plugins.api.v1.EngineIdentity {
+    radyard.plugins.api.v1.EngineIdentity {
+        radiance_version: "2.14.0".clone(),
+        radiance_abi: 54u64,
+        install_dir: "/opt/radiance/2.14.0".clone(),
+        radiance_home: "/opt/radiance/2.14.0/share/radiance".clone(),
+        rad_info_path: "/opt/radiance/2.14.0/bin/rad-info".clone(),
+    }
+}
+
+priv fn test_paths() -> radyard.plugins.api.v1.PluginPaths {
+    radyard.plugins.api.v1.PluginPaths {
+        cache_dir: "/var/cache/radyard/plugins".clone(),
+        install_root: "/var/lib/radyard/plugins".clone(),
+        database_path: "/var/lib/radyard/plugins.db".clone(),
+    }
+}
+
+priv fn test_target() -> radyard.plugins.api.v1.TargetPlatform {
+    radyard.plugins.api.v1.TargetPlatform {
+        gpu_targets: ["gfx1201".clone()],
+        rocm_version: "10.1.0".clone(),
+        glibc_version: "2.39".clone(),
+    }
+}
+
+priv fn test_request() -> radyard.plugins.api.v1.InstallRequest {
+    radyard.plugins.api.v1.InstallRequest {
+        source_id: "radiance-ktq".clone(),
+        release: test_release(),
+        target: test_target(),
+        engine: test_engine(),
+        paths: test_paths(),
+        payloads: [radyard.plugins.api.v1.ArtifactPayload {
+            uri: tarball_uri(),
+            actual_sha256: tarball_sha256(),
+        }],
+    }
+}
+
+priv fn test_activation_request() -> radyard.plugins.api.v1.ActivationRequest {
+    radyard.plugins.api.v1.ActivationRequest { engine: test_engine(), paths: test_paths() }
+}
+
+priv fn add_trusted_source() -> radyard.plugins.api.v1.PluginSource
+    needs { radyard.plugins.api.v1.PluginService }
+    fails { radyard.plugins.api.v1.PluginError }
+{
+    let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+    let source = radyard.plugins.api.v1.radiance_ktq_source()
+    let _added = radyard.plugins.api.v1.PluginService.add_source(admin, source.clone())?
+    let trusted = radyard.plugins.api.v1.PluginService.trust_source(admin, source.source_id.clone())?
+    trusted
+}
+
+priv fn install_test_plugin() -> radyard.plugins.api.v1.PluginInstallation
+    needs { radyard.plugins.api.v1.PluginService }
+    fails { radyard.plugins.api.v1.PluginError }
+{
+    let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+    let installation = radyard.plugins.api.v1.PluginService.install(admin, test_request())?
+    installation
+}
+
+test "sources require an admin and explicit trust" {
+    provide { Fake } {
+        let operator = radyard.plugins.api.v1.operator_principal("operator".clone())
+        let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+        let source = radyard.plugins.api.v1.radiance_ktq_source()
+        let denied: bool = try {
+            radyard.plugins.api.v1.PluginService.add_source(operator, source.clone())?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.NotAdmin => true,
+            _ => ?,
+        }
+        assert denied
+        let added = radyard.plugins.api.v1.PluginService.add_source(admin, source.clone())?
+        assert added.trusted == false
+        let trusted = radyard.plugins.api.v1.PluginService.trust_source(admin, source.source_id.clone())?
+        assert trusted.trusted
+        assert radyard.plugins.api.v1.PluginService.list_sources().len() == 1u64
+    }
+}
+
+test "trusted native install and activation use versioned external paths" {
+    provide { Fake } {
+        let _source = add_trusted_source()?
+        let installation = install_test_plugin()?
+        assert installation.id == 1u64
+        assert installation.artifact.kind is .ReleaseTarball
+        assert installation.install_dir == "/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16"
+        assert installation.native_libraries.len() == 1u64
+        let compatibility = radyard.plugins.api.v1.PluginService.check_compatibility(
+            installation.id,
+            test_activation_request(),
+        )?
+        assert compatibility.compatible
+        let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+        let activation = radyard.plugins.api.v1.PluginService.activate(
+            admin,
+            installation.id,
+            test_activation_request(),
+        )?
+        assert activation.activated
+        assert activation.radiance_home.starts_with(installation.install_dir)
+        assert radyard.plugins.api.v1.PluginService.active_installation() is .Some(_)
+        assert FakeNativeHostControl.install_requests().len() == 1u64
+        assert FakeNativeHostControl.activation_requests().len() == 1u64
+        assert FakeRadInfoControl.requests().len() == 2u64
+    }
+}
+
+test "checksum mismatch prevents the native host call" {
+    provide { Fake } {
+        let _source = add_trusted_source()?
+        let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+        let request = test_request()
+        request.payloads[0].actual_sha256 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".clone()
+        let rejected: bool = try {
+            radyard.plugins.api.v1.PluginService.install(admin, request)?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.ChecksumMismatch => true,
+            _ => ?,
+        }
+        assert rejected
+        assert FakeNativeHostControl.install_requests().len() == 0u64
+        assert radyard.plugins.api.v1.PluginService.list_installations().len() == 0u64
+    }
+}
+
+test "an untrusted preconfigured source cannot reach the native installer" {
+    provide { Fake } {
+        let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+        let source = radyard.plugins.api.v1.radiance_ktq_source()
+        let _added = radyard.plugins.api.v1.PluginService.add_source(admin, source.clone())?
+        let rejected: bool = try {
+            radyard.plugins.api.v1.PluginService.install(admin, test_request())?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.UntrustedSource => true,
+            _ => ?,
+        }
+        assert rejected
+        assert FakeNativeHostControl.install_requests().len() == 0u64
+    }
+}
+
+test "installation is admin only" {
+    provide { Fake } {
+        let _source = add_trusted_source()?
+        let operator = radyard.plugins.api.v1.operator_principal("operator".clone())
+        let rejected: bool = try {
+            radyard.plugins.api.v1.PluginService.install(operator, test_request())?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.NotAdmin => true,
+            _ => ?,
+        }
+        assert rejected
+        assert radyard.plugins.api.v1.PluginService.list_installations().len() == 0u64
+    }
+}
+
+test "GPU ROCm and glibc mismatches select source builds" {
+    let release = test_release()
+    let target = test_target()
+    let tarball = radyard.plugins.api.v1.select_artifact(release.clone(), target.clone())?
+    assert tarball.kind is .ReleaseTarball
+    target.gpu_targets = ["gfx9999".clone()]
+    let gpu_fallback = radyard.plugins.api.v1.select_artifact(release.clone(), target.clone())?
+    assert gpu_fallback.kind is .SourceBuild
+    target = test_target()
+    target.rocm_version = "7.2.4".clone()
+    let rocm_fallback = radyard.plugins.api.v1.select_artifact(release.clone(), target.clone())?
+    assert rocm_fallback.kind is .SourceBuild
+    target = test_target()
+    target.glibc_version = "2.35".clone()
+    let glibc_fallback = radyard.plugins.api.v1.select_artifact(release, target)?
+    assert glibc_fallback.kind is .SourceBuild
+}
+
+test "source fallback installs without changing the engine prefix" {
+    provide { Fake } {
+        let _source = add_trusted_source()?
+        let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+        let request = test_request()
+        request.target.gpu_targets = ["gfx9999".clone()]
+        request.payloads[0].uri = source_uri()
+        request.payloads[0].actual_sha256 = source_sha256()
+        let installation = radyard.plugins.api.v1.PluginService.install(admin, request)?
+        assert installation.artifact.kind is .SourceBuild
+        assert installation.engine.install_dir == "/opt/radiance/2.14.0"
+        assert installation.install_dir.starts_with("/var/lib/radyard/plugins/")
+    }
+}
+
+test "rad-info incompatibility blocks activation without changing active state" {
+    provide { Fake } {
+        let _source = add_trusted_source()?
+        let installation = install_test_plugin()?
+        FakeRadInfoControl.set_engine("2.13.0".clone(), 53u64)
+        let admin = radyard.plugins.api.v1.admin_principal("admin".clone())
+        let activation = radyard.plugins.api.v1.PluginService.activate(
+            admin,
+            installation.id,
+            test_activation_request(),
+        )?
+        assert activation.activated == false
+        assert activation.compatibility.compatible == false
+        assert activation.compatibility.reasons.len() > 0u64
+        assert radyard.plugins.api.v1.PluginService.active_installation() is .None
+        assert FakeNativeHostControl.activation_requests().len() == 0u64
+    }
+}
+
+test "an install root inside the engine prefix is rejected" {
+    provide { Fake } {
+        let _source = add_trusted_source()?
+        let request = test_request()
+        request.paths.install_root = "/opt/radiance/2.14.0/plugins".clone()
+        let rejected: bool = try {
+            radyard.plugins.api.v1.PluginService.plan_install(request)?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.InvalidInput => true,
+            _ => ?,
+        }
+        assert rejected
+    }
+}

@@ -1,7 +1,36 @@
 namespace radyard.gateway.runtime
 
-test "gateway runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.gateway.api.v1.GatewayService.status() is .Unimplemented
+priv layer TestHash: radyard.gateway.api.v1.ApiKeyHashService {
+    fn hash(api_key: str) -> str fails { radyard.gateway.api.v1.GatewayError } { "test:${api_key}" }
+}
+
+priv layer TestTransport: radyard.gateway.api.v1.GatewayTransport {
+    fn send(
+        _request: radyard.gateway.api.v1.UpstreamRequest,
+    ) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16,
+            content_type: "application/json".clone(),
+            body: "{}".clone(),
+            chunks: [],
+            done: true,
+        }
+    }
+    fn next(_request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } { .None }
+    fn cancel(_request_id: str) {}
+}
+
+test "gateway runtime reports ready domain with unsupported durable migration" {
+    provide { Runtime, TestHash, TestTransport, std.sys.Clock.Test, DeterministicRandom } {
+        assert radyard.gateway.api.v1.GatewayService.status() is .Ready
+        assert radyard.gateway.api.v1.GatewayService.persistence() is .Unsupported
+        let rejected: bool = try {
+            radyard.gateway.api.v1.GatewayService.migrate()?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.Unsupported => true,
+            _ => ?,
+        }
+        assert rejected
     }
 }

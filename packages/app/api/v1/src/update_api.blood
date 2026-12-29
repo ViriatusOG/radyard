@@ -1,0 +1,179 @@
+namespace radyard.app.api.v1
+
+// Web-facing update DTOs. No update domain type is visible to the web package.
+@derive(Copy, Eq, Show)
+pub enum UpdateError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    ChannelDisabled
+    ApprovalRequired
+    CompatibilityBlocked
+    ChecksumMissing
+    ChecksumMismatch
+    SignatureMissing
+    SignatureInvalid
+    MissingArtifact
+    SnapshotFailed
+    ApplyFailed
+    HealthFailed
+    RollbackFailed
+    Unsupported
+    PersistenceUnsupported
+    EffectFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateChannelKind { App, Engine, Plugin }
+
+@derive(Copy, Eq, Show)
+pub enum UpdateCandidateStatus {
+    Available
+    Blocked
+    Approved
+    Downloaded
+    Verified
+    Snapshotted
+    Applied
+    Committed
+    RolledBack
+    Failed
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateRunStatus {
+    Pending
+    Downloading
+    Verifying
+    Snapshotting
+    Applying
+    HealthChecking
+    Committed
+    RolledBack
+    Failed
+}
+
+@derive(Eq, Show)
+pub struct UpdateSchedule {
+    pub enabled: bool
+    pub interval_seconds: i64
+}
+
+pub fn manual_update_schedule() -> UpdateSchedule {
+    UpdateSchedule { enabled: false, interval_seconds: 3600 }
+}
+
+@derive(Eq, Show)
+pub struct UpdateChannel {
+    pub id: str
+    pub kind: UpdateChannelKind
+    pub name: str
+    pub repository_url: str
+    pub configured: bool
+    pub enabled: bool
+    pub has_tagged_release: bool
+    pub manual_approval: bool
+    pub schedule: UpdateSchedule
+    pub last_source_change_ns: Option<i64>
+    pub last_checked_at_ns: Option<i64>
+}
+
+@derive(Eq, Show)
+pub struct UpdateSourceConfig {
+    pub channel_id: str
+    pub kind: UpdateChannelKind
+    pub name: str
+    pub repository_url: str
+    pub configured: bool
+    pub schedule: UpdateSchedule
+}
+
+@derive(Eq, Show)
+pub struct UpdateArtifact {
+    pub url: str
+    pub checksum: str
+    pub signature: str
+}
+
+@derive(Eq, Show)
+pub struct UpdateRelease {
+    pub channel_id: str
+    pub name: str
+    pub version: str
+    pub source_commit: str
+    pub notes: str
+    pub published_at_ns: i64
+    pub last_source_change_ns: Option<i64>
+    pub artifacts: Vec<UpdateArtifact>
+    pub engine_version: str
+    pub engine_abi: u64
+    pub plugin_abi: u64
+    pub history_continued: Option<bool>
+}
+
+@derive(Eq, Show)
+pub struct UpdateEngineInstallation {
+    pub version: str
+    pub commit: str
+    pub abi: u64
+    pub prefix: str
+}
+
+@derive(Eq, Show)
+pub struct UpdateInstalledPlugin {
+    pub name: str
+    pub version: str
+    pub abi: u64
+    pub engine_version: str
+    pub prefix: str
+    pub checksum: str
+}
+
+@derive(Eq, Show)
+pub struct UpdateActiveComponentSet {
+    pub app_version: str
+    pub engine: UpdateEngineInstallation
+    pub plugins: Vec<UpdateInstalledPlugin>
+}
+
+@derive(Eq, Show)
+pub struct UpdateCandidate {
+    pub id: u64
+    pub channel_id: str
+    pub kind: UpdateChannelKind
+    pub name: str
+    pub current_version: str
+    pub release: UpdateRelease
+    pub status: UpdateCandidateStatus
+    pub approval_required: bool
+    pub approved: bool
+    pub blocked_reason: Option<str>
+    pub warnings: Vec<str>
+    pub install_prefix: str
+    pub plugin_releases: Vec<UpdateRelease>
+    pub run_id: Option<u64>
+}
+
+@derive(Eq, Show)
+pub struct UpdateHealthCheckResult {
+    pub participant: str
+    pub passed: bool
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct UpdateRun {
+    pub id: u64
+    pub candidate_id: u64
+    pub channel_id: str
+    pub status: UpdateRunStatus
+    pub snapshot_id: Option<u64>
+    pub previous_version: str
+    pub target_version: str
+    pub install_prefix: str
+    pub artifact_paths: Vec<str>
+    pub health: Vec<UpdateHealthCheckResult>
+    pub error: Option<UpdateError>
+    pub created_at_ns: i64
+    pub updated_at_ns: i64
+}

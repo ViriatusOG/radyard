@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 29u64
+        assert routes.len() == 43u64
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
         assert routes[24].path == "/restore/rollback" && routes[24].permission == .Some(.ManageRestores)
@@ -25,6 +25,9 @@ test "web runtime exposes the complete route contract" {
         assert routes[26].path == "/presets/create" && routes[26].permission == .Some(.ManagePresets)
         assert routes[27].path == "/presets/update" && routes[27].permission == .Some(.ManagePresets)
         assert routes[28].path == "/presets/validate" && routes[28].permission == .Some(.ManagePresets)
+        assert routes[29].path == "/plugins" && routes[29].permission == .Some(.ReadDashboard)
+        assert routes[30].path == "/plugins/sources" && routes[30].permission == .Some(.ManagePlugins)
+        assert routes[42].path == "/gateway/proxy" && routes[42].permission == .Some(.ManageUsers)
     }
 }
 
@@ -146,5 +149,25 @@ test "model and preset mutations preserve CSRF permissions and honest labels" {
         assert denied_download.status == 403u16
         let denied_preset = http.call(.Post, "/presets/create", viewer_headers(), "csrf_token=viewer-csrf")
         assert denied_preset.status == 403u16
+    }
+}
+
+test "Phase 6 routes preserve CSRF permissions and simulated labels" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let plugins = http.call(.Get, "/plugins", admin_headers())
+        assert plugins.status == 200u16
+        assert body_text(plugins).contains("Simulated") && body_text(plugins).contains("Volatile")
+        let rejected = http.call(.Post, "/plugins/sources", admin_headers(), "csrf_token=wrong")
+        assert rejected.status == 403u16
+        let source_body = "csrf_token=csrf-probe&source_id=radiance-ktq&name=radiance-ktq&url=https://git.stilldeadco.de/ktquant/radiance-ktq.git&kind=forgejo&revision=ktq-2.14.0-r0.7.16"
+        let added = http.call(.Post, "/plugins/sources", admin_headers(), source_body)
+        assert added.status == 200u16 && body_text(added).contains("Plugin source added") && body_text(added).contains("Volatile")
+        let denied = http.call(.Post, "/plugins/sources", viewer_headers(), "csrf_token=viewer-csrf")
+        assert denied.status == 403u16
+
+        let checked = http.call(.Post, "/updates/check", admin_headers(), "csrf_token=csrf-probe&channel_id=app")
+        assert checked.status == 200u16 && body_text(checked).contains("Update check completed") && body_text(checked).contains("Simulated")
+        let connected = http.call(.Post, "/connect/keys", admin_headers(), "csrf_token=csrf-probe&app_name=probe-app")
+        assert connected.status == 200u16 && body_text(connected).contains("Application connected") && body_text(connected).contains("rd_probe")
     }
 }

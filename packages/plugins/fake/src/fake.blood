@@ -1,6 +1,162 @@
 namespace radyard.plugins.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.plugins.api.v1.PluginService {
+/// Deterministic native-host fake. Each provide gets fresh state and no host capabilities.
+priv struct FakeNativeHostState {
+    install_requests: Vec<radyard.plugins.api.v1.NativeInstallRequest> = [],
+    activation_requests: Vec<radyard.plugins.api.v1.NativeActivationRequest> = [],
+    fail_install: bool = false,
+    fail_activation: bool = false,
+}
+
+pub service FakeNativeHostControl {
+    fn install_requests() -> Vec<radyard.plugins.api.v1.NativeInstallRequest>
+    fn activation_requests() -> Vec<radyard.plugins.api.v1.NativeActivationRequest>
+    fn set_fail_install(failed: bool)
+    fn set_fail_activation(failed: bool)
+}
+
+pub layer FakeNativePluginHost: radyard.plugins.api.v1.NativePluginHost, FakeNativeHostControl {
+    let state: std.sync.Mutex<FakeNativeHostState> = std.sync.Mutex.new(FakeNativeHostState {})
+
+    fn install(
+        request: radyard.plugins.api.v1.NativeInstallRequest,
+    ) -> radyard.plugins.api.v1.NativeInstallResult fails { radyard.plugins.api.v1.PluginError } {
+        let result: Result<radyard.plugins.api.v1.NativeInstallResult, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: FakeNativeHostState) -> Result<radyard.plugins.api.v1.NativeInstallResult, radyard.plugins.api.v1.PluginError> =>
+                st.install_requests.push(request.clone())
+                if st.fail_install {
+                    .Err(.HostFailed)
+                } else {
+                    .Ok(radyard.plugins.api.v1.NativeInstallResult {
+                        install_dir: request.plan.install_dir.clone(),
+                        native_libraries: ["${request.plan.install_dir}/kernels/libktq.so".clone()],
+                        checksum_verified: true,
+                    })
+                }
+            })
+        result?
+    }
+
+    fn activate(
+        request: radyard.plugins.api.v1.NativeActivationRequest,
+    ) -> radyard.plugins.api.v1.NativeActivationResult fails { radyard.plugins.api.v1.PluginError } {
+        let result: Result<radyard.plugins.api.v1.NativeActivationResult, radyard.plugins.api.v1.PluginError> =
+            state.with({ (mut st: FakeNativeHostState) -> Result<radyard.plugins.api.v1.NativeActivationResult, radyard.plugins.api.v1.PluginError> =>
+                st.activation_requests.push(request.clone())
+                if st.fail_activation {
+                    .Err(.HostFailed)
+                } else {
+                    .Ok(radyard.plugins.api.v1.NativeActivationResult { radiance_home: request.radiance_home.clone() })
+                }
+            })
+        result?
+    }
+
+    fn install_requests() -> Vec<radyard.plugins.api.v1.NativeInstallRequest> {
+        state.with({ (mut st: FakeNativeHostState) -> Vec<radyard.plugins.api.v1.NativeInstallRequest> => st.install_requests.clone() })
+    }
+
+    fn activation_requests() -> Vec<radyard.plugins.api.v1.NativeActivationRequest> {
+        state.with({ (mut st: FakeNativeHostState) -> Vec<radyard.plugins.api.v1.NativeActivationRequest> => st.activation_requests.clone() })
+    }
+
+    fn set_fail_install(failed: bool) {
+        state.with({ (mut st: FakeNativeHostState) -> () => { st.fail_install = failed } })
+    }
+
+    fn set_fail_activation(failed: bool) {
+        state.with({ (mut st: FakeNativeHostState) -> () => { st.fail_activation = failed } })
+    }
+}
+
+/// Deterministic rad-info fake with configurable engine/plugin metadata and recorded requests.
+priv struct FakeRadInfoState {
+    engine_version: str,
+    engine_abi: u64,
+    plugin_version: str,
+    plugin_radiance_version: str,
+    plugin_abi: u64,
+    failures: Vec<str>,
+    requests: Vec<radyard.plugins.api.v1.RadInfoRequest>,
+}
+
+priv fn initial_rad_info_state() -> FakeRadInfoState {
+    FakeRadInfoState {
+        engine_version: "2.14.0".clone(),
+        engine_abi: 54u64,
+        plugin_version: "ktq-2.14.0-r0.7.16".clone(),
+        plugin_radiance_version: "2.14.0".clone(),
+        plugin_abi: 54u64,
+        failures: [],
+        requests: [],
+    }
+}
+
+pub service FakeRadInfoControl {
+    fn set_engine(version: str, abi: u64)
+    fn set_plugin(version: str, radiance_version: str, abi: u64)
+    fn set_failures(failures: Vec<str>)
+    fn requests() -> Vec<radyard.plugins.api.v1.RadInfoRequest>
+}
+
+pub layer FakeRadInfoPlugins: radyard.plugins.api.v1.RadInfoPlugins, FakeRadInfoControl {
+    let state: std.sync.Mutex<FakeRadInfoState> = std.sync.Mutex.new(initial_rad_info_state())
+
+    fn inspect(
+        request: radyard.plugins.api.v1.RadInfoRequest,
+    ) -> radyard.plugins.api.v1.RadInfoReport fails { radyard.plugins.api.v1.PluginError } {
+        state.with({ (mut st: FakeRadInfoState) -> radyard.plugins.api.v1.RadInfoReport =>
+            st.requests.push(request.clone())
+            radyard.plugins.api.v1.RadInfoReport {
+                engine_version: st.engine_version.clone(),
+                engine_abi: st.engine_abi,
+                plugins: [radyard.plugins.api.v1.RadPluginInfo {
+                    name: "radiance-ktq".clone(),
+                    version: st.plugin_version.clone(),
+                    radiance_version: st.plugin_radiance_version.clone(),
+                    radiance_abi: st.plugin_abi,
+                    path: "${request.home}/kernels/libktq.so".clone(),
+                }],
+                failures: st.failures.clone(),
+            }
+        })
+    }
+
+    fn set_engine(version: str, abi: u64) {
+        state.with({ (mut st: FakeRadInfoState) -> () => {
+            st.engine_version = version.clone()
+            st.engine_abi = abi
+        } })
+    }
+
+    fn set_plugin(version: str, radiance_version: str, abi: u64) {
+        state.with({ (mut st: FakeRadInfoState) -> () => {
+            st.plugin_version = version.clone()
+            st.plugin_radiance_version = radiance_version.clone()
+            st.plugin_abi = abi
+        } })
+    }
+
+    fn set_failures(failures: Vec<str>) {
+        state.with({ (mut st: FakeRadInfoState) -> () => { st.failures = failures.clone() } })
+    }
+
+    fn requests() -> Vec<radyard.plugins.api.v1.RadInfoRequest> {
+        state.with({ (mut st: FakeRadInfoState) -> Vec<radyard.plugins.api.v1.RadInfoRequest> => st.requests.clone() })
+    }
+}
+
+priv layer FakePluginStatus: radyard.plugins.api.v1.PluginService
+    needs { radyard.plugins.api.v1.PluginService } {
     fn status() -> radyard.plugins.api.v1.OperationStatus { .Simulated }
+    fn persistence() -> radyard.plugins.api.v1.PersistenceStatus { .Volatile }
+    ..
+}
+
+/// Complete deterministic fake: real domain transitions plus simulated host boundaries.
+pub bundle Fake = {
+    radyard.plugins.runtime.Runtime,
+    FakeNativePluginHost,
+    FakeRadInfoPlugins,
+    FakePluginStatus,
 }

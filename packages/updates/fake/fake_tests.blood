@@ -1,0 +1,184 @@
+namespace radyard.updates.fake
+
+priv fn app_config() -> radyard.updates.api.v1.UpdateSourceConfig {
+    radyard.updates.api.v1.UpdateSourceConfig {
+        channel_id: "app".clone(),
+        kind: .App,
+        name: "radyard".clone(),
+        repository_url: "https://github.com/ViriatusOG/radyard".clone(),
+        configured: true,
+        schedule: radyard.updates.api.v1.manual_schedule(),
+    }
+}
+
+priv fn release(
+    channel_id: str,
+    name: str,
+    version: str,
+    engine_version: str,
+    engine_abi: u64,
+    plugin_abi: u64,
+) -> radyard.updates.api.v1.UpdateRelease {
+    radyard.updates.api.v1.UpdateRelease {
+        channel_id: channel_id.clone(),
+        name: name.clone(),
+        version: version.clone(),
+        source_commit: "commit-${version}".clone(),
+        notes: "release notes".clone(),
+        published_at_ns: 0,
+        last_source_change_ns: .Some(123),
+        artifacts: [radyard.updates.api.v1.UpdateArtifact {
+            url: "https://example.invalid/${version}".clone(),
+            checksum: "sha256:${version}".clone(),
+            signature: "signature-${version}".clone(),
+        }],
+        engine_version: engine_version.clone(),
+        engine_abi,
+        plugin_abi,
+        history_continued: .Some(true),
+    }
+}
+
+priv fn app_release(version: str) -> radyard.updates.api.v1.UpdateRelease {
+    release("app", "radyard", version, "2.14.0", 54u64, 54u64)
+}
+
+priv fn plugin_release(version: str, engine_version: str, abi: u64) -> radyard.updates.api.v1.UpdateRelease {
+    release("plugin:radiance-ktq", "radiance-ktq", version, engine_version, abi, abi)
+}
+
+priv fn engine_release(version: str, abi: u64) -> radyard.updates.api.v1.UpdateRelease {
+    release("engine", "radiance", version, version, abi, abi)
+}
+
+priv fn prepare_app_candidate() -> radyard.updates.api.v1.UpdateCandidate
+    needs { radyard.updates.api.v1.UpdateService, FakeReleaseControl }
+    fails { radyard.updates.api.v1.UpdateError }
+{
+    FakeReleaseControl.set_releases("app", [app_release("0.2.0")])
+    let _configured = radyard.updates.api.v1.UpdateService.configure_channel(app_config())?
+    let candidates = radyard.updates.api.v1.UpdateService.check("app")?
+    candidates[0].clone()
+}
+
+test "app channel is disabled until configured and a tagged release exists" {
+    provide { std.sys.Clock.Fixed, Fake } {
+        let initial = radyard.updates.api.v1.UpdateService.list_channels()
+        assert !initial[0].enabled
+        FakeReleaseControl.set_releases("app", [])
+        let _configured = radyard.updates.api.v1.UpdateService.configure_channel(app_config())?
+        let none = radyard.updates.api.v1.UpdateService.check("app")?
+        assert none.len() == 0u64
+        let disabled = radyard.updates.api.v1.UpdateService.list_channels()
+        assert !disabled[0].enabled
+        FakeReleaseControl.set_releases("app", [app_release("0.2.0")])
+        let candidates = radyard.updates.api.v1.UpdateService.check("app")?
+        assert candidates.len() == 1u64
+        assert candidates[0].approval_required
+        assert !candidates[0].approved
+        let enabled = radyard.updates.api.v1.UpdateService.list_channels()
+        assert enabled[0].enabled
+        assert enabled[0].has_tagged_release
+    }
+}
+
+test "manual approval and successful health-gated commit" {
+    provide { std.sys.Clock.Fixed, Fake } {
+        let candidate = prepare_app_candidate()?
+        let before: Option<radyard.updates.api.v1.UpdateError> =
+            (try radyard.updates.api.v1.UpdateService.run(candidate.id)).err()
+        assert before == .Some(.ApprovalRequired)
+        let approved = radyard.updates.api.v1.UpdateService.approve(candidate.id)?
+        assert approved.approved
+        let run = radyard.updates.api.v1.UpdateService.run(candidate.id)?
+        assert run.status is .Committed
+        assert run.snapshot_id is .Some(_)
+        assert run.health.len() == 5u64
+        assert FakePlatformControl.applies().len() == 1u64
+        assert FakeRestoreControl.commits().len() == 1u64
+        let active = radyard.updates.api.v1.UpdateService.active_set()?
+        assert active.app_version == "0.2.0"
+    }
+}
+
+test "checksum and signature failures prevent apply" {
+    provide { std.sys.Clock.Fixed, Fake } {
+        let candidate = prepare_app_candidate()?
+        let _approved = radyard.updates.api.v1.UpdateService.approve(candidate.id)?
+        FakeArtifactControl.set_actual(.Some("wrong-checksum".clone()), .Some("wrong-signature".clone()))
+        let run = radyard.updates.api.v1.UpdateService.run(candidate.id)?
+        assert run.status is .Failed
+        assert run.error == .Some(.ChecksumMismatch)
+        assert FakePlatformControl.applies().len() == 0u64
+    }
+    provide { std.sys.Clock.Fixed, Fake } {
+        let candidate = prepare_app_candidate()?
+        let _approved = radyard.updates.api.v1.UpdateService.approve(candidate.id)?
+        FakeArtifactControl.configure(true, false)
+        let run = radyard.updates.api.v1.UpdateService.run(candidate.id)?
+        assert run.status is .Failed
+        assert run.error == .Some(.SignatureInvalid)
+        assert FakePlatformControl.applies().len() == 0u64
+    }
+}
+
+test "failed health gate rolls back platform and restore snapshot" {
+    provide { std.sys.Clock.Fixed, Fake } {
+        let candidate = prepare_app_candidate()?
+        let _approved = radyard.updates.api.v1.UpdateService.approve(candidate.id)?
+        FakeHealthControl.set_gates(true, true, false, true, true)
+        let run = radyard.updates.api.v1.UpdateService.run(candidate.id)?
+        assert run.status is .RolledBack
+        assert run.error == .Some(.HealthFailed)
+        assert FakePlatformControl.rollbacks().len() == 1u64
+        assert FakeRestoreControl.rollbacks().len() == 1u64
+        assert FakeHealthControl.requests().contains("model_request:pinned-model")
+        let active = radyard.updates.api.v1.UpdateService.active_set()?
+        assert active.app_version == "0.1.0"
+    }
+}
+
+test "plugin ABI mismatch is blocked and incompatible set is not applied" {
+    provide { std.sys.Clock.Fixed, Fake } {
+        FakeReleaseControl.set_releases("plugin:radiance-ktq", [plugin_release("0.7.16", "2.15.0", 54u64)])
+        let blocked = radyard.updates.api.v1.UpdateService.check("plugin:radiance-ktq")?
+        assert blocked.len() == 1u64
+        assert blocked[0].status is .Blocked
+        assert blocked[0].blocked_reason is .Some(_)
+        FakeReleaseControl.set_releases("plugin:radiance-ktq", [plugin_release("0.7.16", "2.14.0", 54u64)])
+        let candidates = radyard.updates.api.v1.UpdateService.check("plugin:radiance-ktq")?
+        let candidate = candidates[candidates.len() - 1u64].clone()
+        assert candidate.status is .Available
+        let _approved = radyard.updates.api.v1.UpdateService.approve(candidate.id)?
+        FakePlatformControl.set_compatible(false)
+        let run = radyard.updates.api.v1.UpdateService.run(candidate.id)?
+        assert run.status is .Failed
+        assert run.error == .Some(.CompatibilityBlocked)
+        assert FakePlatformControl.applies().len() == 0u64
+    }
+}
+
+test "engine history warning versioned prefix and scheduled checks" {
+    provide { std.sys.Clock.Fixed, Fake } {
+        let engine = engine_release("2.15.0", 54u64)
+        engine.history_continued = .Some(false)
+        FakeReleaseControl.set_releases("engine", [engine])
+        FakeReleaseControl.set_releases("plugin:radiance-ktq", [plugin_release("0.7.16", "2.15.0", 54u64)])
+        let candidates = radyard.updates.api.v1.UpdateService.check("engine")?
+        assert candidates.len() == 1u64
+        assert candidates[0].status is .Available
+        assert candidates[0].warnings.len() == 1u64
+        assert candidates[0].install_prefix == "/var/lib/radyard/engine/2.15.0"
+        assert candidates[0].plugin_releases.len() == 1u64
+        let _app_configured = radyard.updates.api.v1.UpdateService.configure_channel(app_config())?
+        let _scheduled = radyard.updates.api.v1.UpdateService.set_schedule(
+            "app",
+            radyard.updates.api.v1.UpdateSchedule { enabled: true, interval_seconds: 1 },
+        )?
+        FakeReleaseControl.set_releases("app", [app_release("0.2.0")])
+        let first = radyard.updates.api.v1.UpdateService.check_scheduled()?
+        assert first.len() == 1u64
+        let second = radyard.updates.api.v1.UpdateService.check_scheduled()?
+        assert second.len() == 0u64
+    }
+}

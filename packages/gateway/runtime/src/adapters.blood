@@ -1,0 +1,26 @@
+namespace radyard.gateway.runtime
+
+/// Explicit no-live-adapter implementations. Compose these to make unsupported host operations fail
+/// instead of fabricating a successful proxy or password hash.
+pub layer UnsupportedTransport: radyard.gateway.api.v1.GatewayTransport {
+    fn send(
+        _request: radyard.gateway.api.v1.UpstreamRequest,
+    ) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn next(_request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn cancel(_request_id: str) {}
+}
+
+pub layer UnsupportedHash: radyard.gateway.api.v1.ApiKeyHashService {
+    fn hash(_api_key: str) -> str fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+}
+
+pub bundle UnsupportedAdapters = {
+    UnsupportedTransport,
+    UnsupportedHash,
+}

@@ -1,0 +1,156 @@
+namespace radyard.app.api.v1
+
+// Web-facing gateway DTOs. The server translates these to radyard.gateway.api.v1;
+// web code never imports a domain package directly.
+@derive(Copy, Eq, Show)
+pub enum GatewayError {
+    InvalidInput
+    InvalidApiKey
+    KeyExpired
+    KeyRevoked
+    Forbidden
+    NotFound
+    RateLimited
+    ConcurrencyLimited
+    QuotaExceeded
+    Conflict
+    Unsupported
+    Transport
+    Cancelled
+    HashFailed
+    RandomFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum GatewayProxyRoute { OpenAi, Anthropic, Rerank, Embeddings, Audio, Image }
+
+@derive(Copy, Eq, Show)
+pub enum GatewayProxyProtocol { Http, Sse, WebSocket }
+
+@derive(Copy, Eq, Show)
+pub enum GatewayHttpMethod { Get, Post }
+
+@derive(Eq, Show)
+pub struct GatewayHttpHeader {
+    pub name: str
+    pub value: str
+}
+
+@derive(Copy, Eq, Show)
+pub struct GatewayQuota {
+    pub requests_per_day: u64
+    pub tokens_per_day: u64
+}
+
+@derive(Eq, Show)
+pub struct GatewayApiKeyPolicy {
+    pub expires_at_ns: Option<i64>
+    pub allow_all_models: bool
+    pub allowed_models: Vec<str>
+    pub requests_per_minute: u64
+    pub max_concurrent: u64
+    pub quota: GatewayQuota
+}
+
+pub fn default_gateway_api_key_policy() -> GatewayApiKeyPolicy {
+    GatewayApiKeyPolicy {
+        expires_at_ns: .None
+        allow_all_models: true
+        allowed_models: []
+        requests_per_minute: 0u64
+        max_concurrent: 0u64
+        quota: GatewayQuota { requests_per_day: 0u64, tokens_per_day: 0u64 }
+    }
+}
+
+@derive(Eq, Show)
+pub struct GatewayApiKey {
+    pub id: u64
+    pub user_id: u64
+    pub app_name: str
+    pub created_at_ns: i64
+    pub revoked_at_ns: Option<i64>
+    pub policy: GatewayApiKeyPolicy
+}
+
+@derive(Eq, Show)
+pub struct GatewayIssuedApiKey {
+    pub key: GatewayApiKey
+    pub raw_key: str
+}
+
+@derive(Eq, Show)
+pub struct GatewayCreateApiKeyRequest {
+    pub app_name: str
+    pub user_id: u64
+    pub policy: GatewayApiKeyPolicy
+}
+
+@derive(Eq, Show)
+pub struct GatewayConnectAppRequest {
+    pub app_name: str
+    pub user_id: u64
+    pub base_url: str
+    pub policy: GatewayApiKeyPolicy
+}
+
+@derive(Eq, Show)
+pub struct GatewayConnectAppResult {
+    pub base_url: str
+    pub issued: GatewayIssuedApiKey
+    pub examples: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct GatewayProxyRequest {
+    pub request_id: str
+    pub api_key: str
+    pub route: GatewayProxyRoute
+    pub protocol: GatewayProxyProtocol
+    pub method: GatewayHttpMethod
+    pub path: str
+    pub query: str
+    pub body: str
+    pub headers: Vec<GatewayHttpHeader>
+    pub model: Option<str>
+    pub streaming: bool
+}
+
+@derive(Eq, Show)
+pub struct GatewayProxyChunk {
+    pub data: str
+    pub done: bool
+}
+
+@derive(Eq, Show)
+pub struct GatewayProxyResponse {
+    pub status: u16
+    pub content_type: str
+    pub body: str
+    pub chunks: Vec<GatewayProxyChunk>
+    pub done: bool
+}
+
+@derive(Eq, Show)
+pub struct GatewayUsageRecord {
+    pub id: u64
+    pub at_ns: i64
+    pub key_id: u64
+    pub user_id: u64
+    pub route: GatewayProxyRoute
+    pub model: Option<str>
+    pub request_bytes: u64
+    pub response_bytes: u64
+    pub tokens: u64
+    pub prompt: Option<str>
+    pub response: Option<str>
+    pub cancelled: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct GatewayUsageSummary {
+    pub requests: u64
+    pub tokens: u64
+    pub request_bytes: u64
+    pub response_bytes: u64
+}

@@ -1,6 +1,9 @@
 Package {
     name: "radyard.gateway.fake"
     src: "."
-    deps: [Dep { name: "radyard.gateway.api.v1", caps: [] }]
-    caps: []
+    deps: [
+        Dep { name: "radyard.gateway.api.v1", caps: [] },
+        Dep { name: "radyard.gateway", caps: [.Clock, .Random] },
+    ]
+    caps: [.Clock, .Random]
 }

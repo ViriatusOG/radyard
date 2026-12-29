@@ -1,10 +1,343 @@
 namespace radyard.updates.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Contract lifecycle, independent of the api/v1 schema version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 app, engine, and plugin update channels and runs contract probe; full operations are added with their implementations.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+@derive(Copy, Eq, Show)
+pub enum UpdateError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    ChannelDisabled
+    ApprovalRequired
+    CompatibilityBlocked
+    ChecksumMissing
+    ChecksumMismatch
+    SignatureMissing
+    SignatureInvalid
+    MissingArtifact
+    SnapshotFailed
+    ApplyFailed
+    HealthFailed
+    RollbackFailed
+    Unsupported
+    PersistenceUnsupported
+    EffectFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateChannelKind { App, Engine, Plugin }
+
+@derive(Copy, Eq, Show)
+pub enum UpdateCandidateStatus {
+    Available
+    Blocked
+    Approved
+    Downloaded
+    Verified
+    Snapshotted
+    Applied
+    Committed
+    RolledBack
+    Failed
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateRunStatus {
+    Pending
+    Downloading
+    Verifying
+    Snapshotting
+    Applying
+    HealthChecking
+    Committed
+    RolledBack
+    Failed
+}
+
+@derive(Eq, Show)
+pub struct UpdateSchedule {
+    pub enabled: bool,
+    pub interval_seconds: i64,
+}
+
+pub fn manual_schedule() -> UpdateSchedule {
+    UpdateSchedule { enabled: false, interval_seconds: 3600 }
+}
+
+/// A channel is configured independently; checking a channel never approves its candidates.
+@derive(Eq, Show)
+pub struct UpdateChannel {
+    pub id: str,
+    pub kind: UpdateChannelKind,
+    pub name: str,
+    pub repository_url: str,
+    pub configured: bool,
+    pub enabled: bool,
+    pub has_tagged_release: bool,
+    pub manual_approval: bool,
+    pub schedule: UpdateSchedule,
+    pub last_source_change_ns: Option<i64>,
+    pub last_checked_at_ns: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct UpdateSourceConfig {
+    pub channel_id: str,
+    pub kind: UpdateChannelKind,
+    pub name: str,
+    pub repository_url: str,
+    pub configured: bool,
+    pub schedule: UpdateSchedule,
+}
+
+pub fn default_app_channel() -> UpdateChannel {
+    UpdateChannel {
+        id: "app".clone(),
+        kind: .App,
+        name: "radyard".clone(),
+        repository_url: "https://github.com/ViriatusOG/radyard".clone(),
+        configured: false,
+        enabled: false,
+        has_tagged_release: false,
+        manual_approval: true,
+        schedule: manual_schedule(),
+        last_source_change_ns: .None,
+        last_checked_at_ns: .None,
+    }
+}
+
+pub fn default_engine_channel() -> UpdateChannel {
+    UpdateChannel {
+        id: "engine".clone(),
+        kind: .Engine,
+        name: "radiance".clone(),
+        repository_url: "https://git.stilldeadco.de/radiance/radiance-ro.git".clone(),
+        configured: true,
+        enabled: true,
+        has_tagged_release: true,
+        manual_approval: true,
+        schedule: manual_schedule(),
+        last_source_change_ns: .None,
+        last_checked_at_ns: .None,
+    }
+}
+
+pub fn default_plugin_channel() -> UpdateChannel {
+    UpdateChannel {
+        id: "plugin:radiance-ktq".clone(),
+        kind: .Plugin,
+        name: "radiance-ktq".clone(),
+        repository_url: "https://git.stilldeadco.de/ktquant/radiance-ktq.git".clone(),
+        configured: true,
+        enabled: true,
+        has_tagged_release: true,
+        manual_approval: true,
+        schedule: manual_schedule(),
+        last_source_change_ns: .None,
+        last_checked_at_ns: .None,
+    }
+}
+
+@derive(Eq, Show)
+pub struct UpdateArtifact {
+    pub url: str,
+    pub checksum: str,
+    pub signature: str,
+}
+
+/// Release metadata is supplied by the injected release source, not by a network call in the domain.
+@derive(Eq, Show)
+pub struct UpdateRelease {
+    pub channel_id: str,
+    pub name: str,
+    pub version: str,
+    pub source_commit: str,
+    pub notes: str,
+    pub published_at_ns: i64,
+    pub last_source_change_ns: Option<i64>,
+    pub artifacts: Vec<UpdateArtifact>,
+    pub engine_version: str,
+    pub engine_abi: u64,
+    pub plugin_abi: u64,
+    pub history_continued: Option<bool>,
+}
+
+@derive(Eq, Show)
+pub struct DownloadedArtifact {
+    pub artifact: UpdateArtifact,
+    pub path: str,
+    pub actual_checksum: str,
+    pub actual_signature: str,
+}
+
+@derive(Eq, Show)
+pub struct VerificationReport {
+    pub checksum_valid: bool,
+    pub signature_valid: bool,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct EngineInstallation {
+    pub version: str,
+    pub commit: str,
+    pub abi: u64,
+    pub prefix: str,
+}
+
+@derive(Eq, Show)
+pub struct InstalledPlugin {
+    pub name: str,
+    pub version: str,
+    pub abi: u64,
+    pub engine_version: str,
+    pub prefix: str,
+    pub checksum: str,
+}
+
+@derive(Eq, Show)
+pub struct ActiveComponentSet {
+    pub app_version: str,
+    pub engine: EngineInstallation,
+    pub plugins: Vec<InstalledPlugin>,
+}
+
+@derive(Eq, Show)
+pub struct CompatibilityReport {
+    pub compatible: bool,
+    pub reasons: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct UpdateCandidate {
+    pub id: u64,
+    pub channel_id: str,
+    pub kind: UpdateChannelKind,
+    pub name: str,
+    pub current_version: str,
+    pub release: UpdateRelease,
+    pub status: UpdateCandidateStatus,
+    pub approval_required: bool,
+    pub approved: bool,
+    pub blocked_reason: Option<str>,
+    pub warnings: Vec<str>,
+    pub install_prefix: str,
+    /// Engine candidates carry the matching plugin set so engine and plugins commit as one unit.
+    pub plugin_releases: Vec<UpdateRelease>,
+    pub run_id: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub struct HealthCheckResult {
+    pub participant: str,
+    pub passed: bool,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct UpdateRun {
+    pub id: u64,
+    pub candidate_id: u64,
+    pub channel_id: str,
+    pub status: UpdateRunStatus,
+    pub snapshot_id: Option<u64>,
+    pub previous_version: str,
+    pub target_version: str,
+    pub install_prefix: str,
+    pub artifact_paths: Vec<str>,
+    pub health: Vec<HealthCheckResult>,
+    pub error: Option<UpdateError>,
+    pub created_at_ns: i64,
+    pub updated_at_ns: i64,
+}
+
+@derive(Eq, Show)
+pub struct UpdateSnapshotRequest {
+    pub candidate_id: u64,
+    pub channel_id: str,
+    pub previous: ActiveComponentSet,
+    pub target: UpdateRelease,
+    pub plugin_releases: Vec<UpdateRelease>,
+    pub install_prefix: str,
+}
+
+@derive(Eq, Show)
+pub struct UpdateSnapshotReceipt {
+    pub id: u64,
+    pub ready: bool,
+}
+
+@derive(Eq, Show)
+pub struct UpdateApplyReceipt {
+    pub succeeded: bool,
+    pub detail: str,
+}
+
+/// Narrow injected boundaries. Live adapters are composition-root concerns; tests use deterministic fakes.
+pub service UpdateReleases {
+    fn list(channel: UpdateChannel) -> Vec<UpdateRelease> fails { UpdateError }
+}
+
+pub service UpdateArtifacts {
+    fn download(release: UpdateRelease) -> Vec<DownloadedArtifact> fails { UpdateError }
+    fn verify(artifact: DownloadedArtifact) -> VerificationReport fails { UpdateError }
+}
+
+pub service UpdatePlatform {
+    fn current_set() -> ActiveComponentSet fails { UpdateError }
+    fn compatibility(engine: EngineInstallation, plugins: Vec<InstalledPlugin>) -> CompatibilityReport fails { UpdateError }
+    fn apply(candidate: UpdateCandidate, snapshot_id: u64) -> UpdateApplyReceipt fails { UpdateError }
+    fn rollback(candidate: UpdateCandidate, snapshot_id: u64) -> UpdateApplyReceipt fails { UpdateError }
+}
+
+pub service UpdateRestore {
+    fn snapshot(request: UpdateSnapshotRequest) -> UpdateSnapshotReceipt fails { UpdateError }
+    fn commit(snapshot_id: u64) fails { UpdateError }
+    fn rollback(snapshot_id: u64) fails { UpdateError }
+}
+
+pub service UpdateHealth {
+    fn app_watchdog(prefix: str) -> bool fails { UpdateError }
+    fn engine_start(prefix: str) -> bool fails { UpdateError }
+    fn health_endpoint(prefix: str) -> bool fails { UpdateError }
+    fn plugins_load(prefix: str) -> bool fails { UpdateError }
+    fn model_request(prefix: str, model: str) -> bool fails { UpdateError }
+}
+
+pub service UpdatePinnedModels {
+    fn models() -> Vec<str> fails { UpdateError }
+}
+
+/// Version 1 update channels, candidates, approval, scheduled checks, and health-gated runs.
 pub service UpdateService {
     fn status() -> OperationStatus
+    fn live_status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn durable_status() -> OperationStatus
+    fn migrate() fails { UpdateError }
+    fn list_channels() -> Vec<UpdateChannel>
+    fn configure_channel(config: UpdateSourceConfig) -> UpdateChannel fails { UpdateError }
+    fn set_schedule(channel_id: str, schedule: UpdateSchedule) -> UpdateChannel fails { UpdateError }
+    fn check(channel_id: str) -> Vec<UpdateCandidate> fails { UpdateError }
+    fn check_scheduled() -> Vec<UpdateCandidate> fails { UpdateError }
+    fn list_candidates() -> Vec<UpdateCandidate>
+    fn approve(candidate_id: u64) -> UpdateCandidate fails { UpdateError }
+    fn run(candidate_id: u64) -> UpdateRun fails { UpdateError }
+    fn get_run(run_id: u64) -> UpdateRun fails { UpdateError }
+    fn list_runs() -> Vec<UpdateRun>
+    fn active_set() -> ActiveComponentSet fails { UpdateError }
+}
+
+pub fn versioned_prefix(channel: UpdateChannel, version: str) -> str {
+    let name = channel.name.clone()
+    match channel.kind {
+        .App => "/var/lib/radyard/app/${version}".clone(),
+        .Engine => "/var/lib/radyard/engine/${version}".clone(),
+        .Plugin => "/var/lib/radyard/plugins/${name}/${version}".clone(),
+    }
 }

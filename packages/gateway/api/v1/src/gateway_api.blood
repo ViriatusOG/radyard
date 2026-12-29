@@ -1,10 +1,215 @@
 namespace radyard.gateway.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Contract lifecycle, independent of the api/v1 schema version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 client API proxy, API keys, quotas, and usage contract probe; full operations are added with their implementations.
+/// Persistence is reported explicitly; volatile state is never presented as durable.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile }
+
+/// Closed errors make invalid credentials, limits, and unsupported adapters explicit.
+@derive(Copy, Eq, Show)
+pub enum GatewayError {
+    InvalidInput
+    InvalidApiKey
+    KeyExpired
+    KeyRevoked
+    Forbidden
+    NotFound
+    RateLimited
+    ConcurrencyLimited
+    QuotaExceeded
+    Conflict
+    Unsupported
+    Transport
+    Cancelled
+    HashFailed
+    RandomFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum ProxyRoute { OpenAi, Anthropic, Rerank, Embeddings, Audio, Image }
+
+@derive(Copy, Eq, Show)
+pub enum ProxyProtocol { Http, Sse, WebSocket }
+
+@derive(Copy, Eq, Show)
+pub enum HttpMethod { Get, Post }
+
+@derive(Eq, Show)
+pub struct HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+/// A zero value means unlimited for that quota dimension.
+@derive(Copy, Eq, Show)
+pub struct Quota {
+    pub requests_per_day: u64,
+    pub tokens_per_day: u64,
+}
+
+/// Policy is shared by key creation and later policy updates.
+@derive(Eq, Show)
+pub struct ApiKeyPolicy {
+    pub expires_at_ns: Option<i64>,
+    pub allow_all_models: bool,
+    pub allowed_models: Vec<str>,
+    pub requests_per_minute: u64,
+    pub max_concurrent: u64,
+    pub quota: Quota,
+}
+
+/// Public key metadata never contains the plaintext key or its stored hash.
+@derive(Eq, Show)
+pub struct ApiKey {
+    pub id: u64,
+    pub user_id: u64,
+    pub app_name: str,
+    pub created_at_ns: i64,
+    pub revoked_at_ns: Option<i64>,
+    pub policy: ApiKeyPolicy,
+}
+
+/// The raw key is returned only by create/connect_app; later list/resolve calls omit it.
+@derive(Eq, Show)
+pub struct IssuedApiKey {
+    pub key: ApiKey,
+    pub raw_key: str,
+}
+
+@derive(Eq, Show)
+pub struct CreateApiKeyRequest {
+    pub app_name: str,
+    pub user_id: u64,
+    pub policy: ApiKeyPolicy,
+}
+
+@derive(Eq, Show)
+pub struct ConnectAppRequest {
+    pub app_name: str,
+    pub user_id: u64,
+    pub base_url: str,
+    pub policy: ApiKeyPolicy,
+}
+
+@derive(Eq, Show)
+pub struct ConnectAppResult {
+    pub base_url: str,
+    pub issued: IssuedApiKey,
+    pub examples: Vec<str>,
+}
+
+/// The composition root supplies the authenticated user and authorizes key administration.
+@derive(Eq, Show)
+pub struct ProxyRequest {
+    pub request_id: str,
+    pub api_key: str,
+    pub route: ProxyRoute,
+    pub protocol: ProxyProtocol,
+    pub method: HttpMethod,
+    pub path: str,
+    pub query: str,
+    pub body: str,
+    pub headers: Vec<HttpHeader>,
+    pub model: Option<str>,
+    pub streaming: bool,
+}
+
+/// Gateway credentials are removed before this request crosses the transport boundary.
+@derive(Eq, Show)
+pub struct UpstreamRequest {
+    pub request_id: str,
+    pub route: ProxyRoute,
+    pub protocol: ProxyProtocol,
+    pub method: HttpMethod,
+    pub path: str,
+    pub query: str,
+    pub body: str,
+    pub headers: Vec<HttpHeader>,
+    pub streaming: bool,
+}
+
+@derive(Eq, Show)
+pub struct ProxyChunk {
+    pub data: str,
+    pub done: bool,
+}
+
+/// A response may contain initial chunks and remain active for pull-based streaming.
+@derive(Eq, Show)
+pub struct ProxyResponse {
+    pub status: u16,
+    pub content_type: str,
+    pub body: str,
+    pub chunks: Vec<ProxyChunk>,
+    pub done: bool,
+}
+
+/// Usage stores metadata by default; prompt/response are present only when content storage is enabled.
+@derive(Eq, Show)
+pub struct UsageRecord {
+    pub id: u64,
+    pub at_ns: i64,
+    pub key_id: u64,
+    pub user_id: u64,
+    pub route: ProxyRoute,
+    pub model: Option<str>,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+    pub tokens: u64,
+    pub prompt: Option<str>,
+    pub response: Option<str>,
+    pub cancelled: bool,
+}
+
+@derive(Copy, Eq, Show)
+pub struct UsageSummary {
+    pub requests: u64,
+    pub tokens: u64,
+    pub request_bytes: u64,
+    pub response_bytes: u64,
+}
+
+/// Narrow injected effects keep the domain independent of a particular HTTP or crypto adapter.
+pub service ApiKeyHashService {
+    fn hash(api_key: str) -> str fails { GatewayError }
+}
+
+/// Live HTTP/SSE/WebSocket adapters implement this port; tests can provide a deterministic fake.
+pub service GatewayTransport {
+    fn send(request: UpstreamRequest) -> ProxyResponse fails { GatewayError }
+    fn next(request_id: str) -> Option<ProxyChunk> fails { GatewayError }
+    fn cancel(request_id: str)
+}
+
 pub service GatewayService {
     fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn migrate() fails { GatewayError }
+    fn proxy(request: ProxyRequest) -> ProxyResponse fails { GatewayError }
+    fn next(request_id: str) -> Option<ProxyChunk> fails { GatewayError }
+    fn finish(request_id: str) fails { GatewayError }
+    fn cancel(request_id: str) fails { GatewayError }
+}
+
+pub service ApiKeyService {
+    fn create(request: CreateApiKeyRequest) -> IssuedApiKey fails { GatewayError }
+    fn list(user_id: u64) -> Vec<ApiKey> fails { GatewayError }
+    fn resolve(raw_key: str) -> ApiKey fails { GatewayError }
+    fn revoke(key_id: u64, user_id: u64) -> ApiKey fails { GatewayError }
+    fn update_policy(key_id: u64, user_id: u64, policy: ApiKeyPolicy) -> ApiKey fails { GatewayError }
+    fn connect_app(request: ConnectAppRequest) -> ConnectAppResult fails { GatewayError }
+}
+
+pub service UsageService {
+    fn set_content_storage(enabled: bool)
+    fn content_storage() -> bool
+    fn list_for_user(user_id: u64, limit: u64) -> Vec<UsageRecord> fails { GatewayError }
+    fn list_for_key(key_id: u64, limit: u64) -> Vec<UsageRecord> fails { GatewayError }
+    fn summary_for_user(user_id: u64) -> UsageSummary fails { GatewayError }
+    fn summary_for_key(key_id: u64) -> UsageSummary fails { GatewayError }
+    fn set_user_quota(user_id: u64, quota: Quota) -> Quota fails { GatewayError }
+    fn user_quota(user_id: u64) -> Quota fails { GatewayError }
 }

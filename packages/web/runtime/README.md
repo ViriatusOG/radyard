@@ -9,12 +9,17 @@ Routes are declared in `src/runtime.blood` and exposed through `radyard.web.api.
 - Public: `GET /setup`, `POST /setup`, `GET /login`, `POST /login`, `GET /theme/light`,
   `GET /theme/dark`, `GET /health`.
 - Authenticated workspace: `GET /`, `GET /models`, `GET /presets`, `GET /updates`, `GET /restore`,
-  `GET /connect`, `GET /api`, and `POST /logout`.
+  `GET /plugins`, `GET /connect`, `GET /api`, and `POST /logout`.
 - CSRF-checked mutations: `POST /models/search`, `/models/load`, `/models/unload`, `/presets/apply`,
   `/updates/check`, `/updates/apply`, `/restore/create`, `/restore/restore`, `/connect/keys`.
+  Phase 6 appends `/plugins/sources`, `/plugins/trust`, `/plugins/install`, `/plugins/compatibility`,
+  `/plugins/activate`, `/updates/configure`, `/updates/schedule`, `/updates/approve`, `/updates/run`,
+  `/connect/revoke`, `/connect/policy`, `/connect/usage`, and `/gateway/proxy` without changing route IDs
+  0–28.
 
 Sessions and CSRF tokens use `Secure; HttpOnly; SameSite=Lax; Path=/` cookies. Every protected handler
 checks the app-façade permission; mutations also check the session CSRF token and its cookie. Domain
-mutations currently return an explicit `501 Operation unimplemented` response.
+mutations use app-façade DTOs and typed errors. Unsupported live adapters produce explicit failures;
+fake compositions are labeled `Simulated` and `Volatile` in pages and mutation responses.
 
 The SQL migration remains a placeholder; this package does not own auth sessions or domain records.

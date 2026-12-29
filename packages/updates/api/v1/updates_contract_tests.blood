@@ -1,7 +1,15 @@
 namespace radyard.updates.api.v1
 
 test "updates api v1 simulated contract" {
-    provide { radyard.updates.fake.Fake } {
+    provide { std.sys.Clock.Fixed, radyard.updates.fake.Fake } {
         assert UpdateService.status() is .Simulated
+        assert UpdateService.live_status() is .Unimplemented
+        assert UpdateService.persistence() is .Volatile
+        assert UpdateService.durable_status() is .Unimplemented
+        let channels = UpdateService.list_channels()
+        assert channels.len() == 3u64
+        assert channels[0].manual_approval
+        assert !channels[0].enabled
+        assert channels[1].repository_url == "https://git.stilldeadco.de/radiance/radiance-ro.git"
     }
 }

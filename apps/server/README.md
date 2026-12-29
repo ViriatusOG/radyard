@@ -1,7 +1,8 @@
 # `radyard.server`
 
 Live composition root for the Option B web shell. It provides the auth runtime, argon2 password service,
-clock/random services, engine, monitor, and restore runtimes, app façade adapter, and web HTTP runtime. The server
+clock/random services, engine, monitor, restore, gateway, plugin, and update runtimes, app façade adapter,
+and web HTTP runtime. The server
 listens on `http://127.0.0.1:8080`; TLS is expected to be terminated by a reverse proxy.
 
 Startup executes the independent `apps/preflight/preflight-bin` program root, whose main calls
@@ -11,8 +12,9 @@ process to start. Set `RADYARD_PREFLIGHT_BIN` when the binary is installed outsi
 root. Blood 0.0.26 requires this separate root because a depended-on package cannot provide
 `std.sys.Host` in its `main`. The live engine transport uses `RADIANCE_URL` (default
 `http://127.0.0.1:8000`) and the monitor/sysfs adapters use host filesystem capabilities. Dashboard
-status is `Simulated` whenever either composed service is simulated; other domain views remain
-explicitly `Unimplemented`.
+status is `Simulated` whenever either composed service is simulated. Phase 6 composes the gateway,
+plugin, and update runtimes behind the same app façade. Their views report operation and persistence
+labels explicitly; fake compositions report `Simulated` and `Volatile`, never live data.
 
 Build with the pinned Blood 0.0.26 compiler and Clang/LLD. On a host without system argon2, supply the
 existing library through `LIBRARY_PATH` and `LD_LIBRARY_PATH` (the research-local probe uses
@@ -21,6 +23,9 @@ is required.
 
 Auth and restore state are volatile; their persistence and durable migration status are explicit.
 `UnsupportedRestoreAdapters` makes the absence of a live durable restore adapter fail mutations instead
-of silently succeeding. Models, presets, gateway, updates, benchmark, and harness domain operations remain
-explicitly unimplemented until their modules are composed. The server integration tests provide engine,
-monitor, and restore fake bundles for deterministic, no-GPU composition checks.
+of silently succeeding. The gateway composition uses its explicit unsupported transport/hash adapters,
+the plugin composition uses `UnsupportedLive`, and `UnsupportedUpdateAdapters` makes every missing
+release, artifact, platform, restore, health, and pinned-model effect fail explicitly. Models and presets
+retain their existing unsupported live adapter boundaries; benchmark and harness remain unimplemented.
+The server integration tests provide deterministic fake bundles for engine, monitor, restore, gateway,
+plugin, and update composition checks without a GPU or network.

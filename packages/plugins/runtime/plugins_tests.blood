@@ -1,7 +1,77 @@
 namespace radyard.plugins.runtime
 
-test "plugins runtime is explicitly unimplemented" {
-    provide { Runtime } {
+priv fn unsupported_activation_request() -> radyard.plugins.api.v1.NativeActivationRequest {
+    let engine = radyard.plugins.api.v1.EngineIdentity {
+        radiance_version: "2.14.0".clone(),
+        radiance_abi: 54u64,
+        install_dir: "/opt/radiance/2.14.0".clone(),
+        radiance_home: "/opt/radiance/2.14.0/share/radiance".clone(),
+        rad_info_path: "/opt/radiance/2.14.0/bin/rad-info".clone(),
+    }
+    let paths = radyard.plugins.api.v1.PluginPaths {
+        cache_dir: "/var/cache/radyard/plugins".clone(),
+        install_root: "/var/lib/radyard/plugins".clone(),
+        database_path: "/var/lib/radyard/plugins.db".clone(),
+    }
+    let installation = radyard.plugins.api.v1.PluginInstallation {
+        id: 1u64,
+        source_id: "radiance-ktq".clone(),
+        version: "ktq-2.14.0-r0.7.16".clone(),
+        revision: "e0ac0dfb6d2efb089a23fad33bab7986038bdb35".clone(),
+        artifact: radyard.plugins.api.v1.SelectedArtifact {
+            kind: .SourceBuild,
+            uri: "https://example.invalid/source.tar.gz".clone(),
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".clone(),
+            reason: "unsupported adapter probe".clone(),
+        },
+        install_dir: "/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16".clone(),
+        native_libraries: ["/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16/kernels/libktq.so".clone()],
+        engine,
+        paths,
+        status: .Installed,
+    }
+    radyard.plugins.api.v1.NativeActivationRequest {
+        installation,
+        radiance_home: "/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16:/opt/radiance/2.14.0/share/radiance".clone(),
+    }
+}
+
+test "plugins runtime exposes explicit unsupported live and durable adapters" {
+    provide { UnsupportedLive } {
         assert radyard.plugins.api.v1.PluginService.status() is .Unimplemented
+        assert radyard.plugins.api.v1.PluginService.persistence() is .Volatile
+        assert radyard.plugins.api.v1.PluginService.durable_status() is .Unimplemented
+        let migrate_rejected: bool = try {
+            radyard.plugins.api.v1.PluginService.migrate()?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.PersistenceUnsupported => true,
+            _ => ?,
+        }
+        assert migrate_rejected
+        let inspect_rejected: bool = try {
+            radyard.plugins.api.v1.RadInfoPlugins.inspect(radyard.plugins.api.v1.RadInfoRequest {
+                rad_info_path: "/opt/radiance/2.14.0/bin/rad-info".clone(),
+                home: "/var/lib/radyard/plugins/candidate".clone(),
+            })?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.Unsupported => true,
+            _ => ?,
+        }
+        assert inspect_rejected
+    }
+}
+
+test "unsupported native activation fails instead of reporting success" {
+    provide { UnsupportedLive } {
+        let rejected: bool = try {
+            radyard.plugins.api.v1.NativePluginHost.activate(unsupported_activation_request())?
+            false
+        } catch {
+            radyard.plugins.api.v1.PluginError.Unsupported => true,
+            _ => ?,
+        }
+        assert rejected
     }
 }

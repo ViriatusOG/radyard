@@ -1,0 +1,344 @@
+namespace radyard.server
+
+pub fn map_plugin_operation_status(
+    status: radyard.plugins.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready
+        .Unimplemented => .Unimplemented
+        .Simulated => .Simulated
+    }
+}
+
+pub fn map_plugin_persistence(
+    status: radyard.plugins.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported
+        .Volatile => .Volatile
+        .Durable => .Durable
+    }
+}
+
+pub fn map_plugin_error(error: radyard.plugins.api.v1.PluginError) -> radyard.app.api.v1.PluginError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .NotAdmin => .NotAdmin
+        .NotFound => .NotFound
+        .Conflict => .Conflict
+        .UntrustedSource => .UntrustedSource
+        .ChecksumMismatch => .ChecksumMismatch
+        .CompatibilityFailed => .CompatibilityFailed
+        .Unsupported => .Unsupported
+        .PersistenceUnsupported => .PersistenceUnsupported
+        .HostFailed => .HostFailed
+        .InvalidTransition => .InvalidTransition
+    }
+}
+
+priv fn domain_plugin_source_kind(kind: radyard.app.api.v1.PluginSourceKind) -> radyard.plugins.api.v1.SourceKind {
+    match kind {
+        .Git => .Git
+        .Forgejo => .Forgejo
+    }
+}
+
+priv fn app_plugin_source_kind(kind: radyard.plugins.api.v1.SourceKind) -> radyard.app.api.v1.PluginSourceKind {
+    match kind {
+        .Git => .Git
+        .Forgejo => .Forgejo
+    }
+}
+
+pub fn domain_plugin_principal(
+    principal: radyard.app.api.v1.PluginPrincipal,
+) -> radyard.plugins.api.v1.Principal {
+    radyard.plugins.api.v1.Principal { subject: principal.subject.clone(), admin: principal.admin }
+}
+
+pub fn domain_plugin_source(source: radyard.app.api.v1.PluginSource) -> radyard.plugins.api.v1.PluginSource {
+    radyard.plugins.api.v1.PluginSource {
+        source_id: source.source_id.clone()
+        name: source.name.clone()
+        url: source.url.clone()
+        kind: domain_plugin_source_kind(source.kind)
+        revision: source.revision.clone()
+        trusted: source.trusted
+    }
+}
+
+pub fn app_plugin_source(source: radyard.plugins.api.v1.PluginSource) -> radyard.app.api.v1.PluginSource {
+    radyard.app.api.v1.PluginSource {
+        source_id: source.source_id.clone()
+        name: source.name.clone()
+        url: source.url.clone()
+        kind: app_plugin_source_kind(source.kind)
+        revision: source.revision.clone()
+        trusted: source.trusted
+    }
+}
+
+priv fn domain_plugin_artifact_kind(kind: radyard.app.api.v1.PluginArtifactKind) -> radyard.plugins.api.v1.ArtifactKind {
+    match kind {
+        .ReleaseTarball => .ReleaseTarball
+        .SourceBuild => .SourceBuild
+    }
+}
+
+priv fn app_plugin_artifact_kind(kind: radyard.plugins.api.v1.ArtifactKind) -> radyard.app.api.v1.PluginArtifactKind {
+    match kind {
+        .ReleaseTarball => .ReleaseTarball
+        .SourceBuild => .SourceBuild
+    }
+}
+
+priv fn domain_plugin_release_tarball(
+    tarball: radyard.app.api.v1.PluginReleaseTarball,
+) -> radyard.plugins.api.v1.ReleaseTarball {
+    radyard.plugins.api.v1.ReleaseTarball {
+        uri: tarball.uri.clone()
+        sha256: tarball.sha256.clone()
+        gpu_targets: tarball.gpu_targets.clone()
+        rocm_version: tarball.rocm_version.clone()
+        glibc_version: tarball.glibc_version.clone()
+    }
+}
+
+priv fn app_plugin_release_tarball(
+    tarball: radyard.plugins.api.v1.ReleaseTarball,
+) -> radyard.app.api.v1.PluginReleaseTarball {
+    radyard.app.api.v1.PluginReleaseTarball {
+        uri: tarball.uri.clone()
+        sha256: tarball.sha256.clone()
+        gpu_targets: tarball.gpu_targets.clone()
+        rocm_version: tarball.rocm_version.clone()
+        glibc_version: tarball.glibc_version.clone()
+    }
+}
+
+pub fn domain_plugin_release(release: radyard.app.api.v1.PluginRelease) -> radyard.plugins.api.v1.PluginRelease {
+    radyard.plugins.api.v1.PluginRelease {
+        source_id: release.source_id.clone()
+        version: release.version.clone()
+        revision: release.revision.clone()
+        radiance_version: release.radiance_version.clone()
+        radiance_abi: release.radiance_abi
+        tarball: match release.tarball {
+            .Some(value) => .Some(domain_plugin_release_tarball(value))
+            .None => .None
+        }
+        source: radyard.plugins.api.v1.SourceArchive {
+            uri: release.source.uri.clone()
+            sha256: release.source.sha256.clone()
+        }
+    }
+}
+
+pub fn app_plugin_release(release: radyard.plugins.api.v1.PluginRelease) -> radyard.app.api.v1.PluginRelease {
+    radyard.app.api.v1.PluginRelease {
+        source_id: release.source_id.clone()
+        version: release.version.clone()
+        revision: release.revision.clone()
+        radiance_version: release.radiance_version.clone()
+        radiance_abi: release.radiance_abi
+        tarball: match release.tarball {
+            .Some(value) => .Some(app_plugin_release_tarball(value))
+            .None => .None
+        }
+        source: radyard.app.api.v1.PluginSourceArchive {
+            uri: release.source.uri.clone()
+            sha256: release.source.sha256.clone()
+        }
+    }
+}
+
+priv fn domain_plugin_target(target: radyard.app.api.v1.PluginTargetPlatform) -> radyard.plugins.api.v1.TargetPlatform {
+    radyard.plugins.api.v1.TargetPlatform {
+        gpu_targets: target.gpu_targets.clone()
+        rocm_version: target.rocm_version.clone()
+        glibc_version: target.glibc_version.clone()
+    }
+}
+
+pub fn domain_plugin_engine(engine: radyard.app.api.v1.PluginEngineIdentity) -> radyard.plugins.api.v1.EngineIdentity {
+    radyard.plugins.api.v1.EngineIdentity {
+        radiance_version: engine.radiance_version.clone()
+        radiance_abi: engine.radiance_abi
+        install_dir: engine.install_dir.clone()
+        radiance_home: engine.radiance_home.clone()
+        rad_info_path: engine.rad_info_path.clone()
+    }
+}
+
+priv fn app_plugin_engine(engine: radyard.plugins.api.v1.EngineIdentity) -> radyard.app.api.v1.PluginEngineIdentity {
+    radyard.app.api.v1.PluginEngineIdentity {
+        radiance_version: engine.radiance_version.clone()
+        radiance_abi: engine.radiance_abi
+        install_dir: engine.install_dir.clone()
+        radiance_home: engine.radiance_home.clone()
+        rad_info_path: engine.rad_info_path.clone()
+    }
+}
+
+pub fn domain_plugin_paths(paths: radyard.app.api.v1.PluginPaths) -> radyard.plugins.api.v1.PluginPaths {
+    radyard.plugins.api.v1.PluginPaths {
+        cache_dir: paths.cache_dir.clone()
+        install_root: paths.install_root.clone()
+        database_path: paths.database_path.clone()
+    }
+}
+
+priv fn app_plugin_paths(paths: radyard.plugins.api.v1.PluginPaths) -> radyard.app.api.v1.PluginPaths {
+    radyard.app.api.v1.PluginPaths {
+        cache_dir: paths.cache_dir.clone()
+        install_root: paths.install_root.clone()
+        database_path: paths.database_path.clone()
+    }
+}
+
+pub fn domain_plugin_install_request(
+    request: radyard.app.api.v1.PluginInstallRequest,
+) -> radyard.plugins.api.v1.InstallRequest {
+    let payloads: Vec<radyard.plugins.api.v1.ArtifactPayload> = []
+    for payload in request.payloads.clone() {
+        payloads.push(radyard.plugins.api.v1.ArtifactPayload {
+            uri: payload.uri.clone()
+            actual_sha256: payload.actual_sha256.clone()
+        })
+    }
+    radyard.plugins.api.v1.InstallRequest {
+        source_id: request.source_id.clone()
+        release: domain_plugin_release(request.release)
+        target: domain_plugin_target(request.target)
+        engine: domain_plugin_engine(request.engine)
+        paths: domain_plugin_paths(request.paths)
+        payloads
+    }
+}
+
+priv fn app_plugin_selected_artifact(
+    artifact: radyard.plugins.api.v1.SelectedArtifact,
+) -> radyard.app.api.v1.PluginSelectedArtifact {
+    radyard.app.api.v1.PluginSelectedArtifact {
+        kind: app_plugin_artifact_kind(artifact.kind)
+        uri: artifact.uri.clone()
+        sha256: artifact.sha256.clone()
+        reason: artifact.reason.clone()
+    }
+}
+
+pub fn app_plugin_install_plan(plan: radyard.plugins.api.v1.InstallPlan) -> radyard.app.api.v1.PluginInstallPlan {
+    radyard.app.api.v1.PluginInstallPlan {
+        source_id: plan.source_id.clone()
+        version: plan.version.clone()
+        revision: plan.revision.clone()
+        artifact: app_plugin_selected_artifact(plan.artifact)
+        install_dir: plan.install_dir.clone()
+        engine: app_plugin_engine(plan.engine)
+        paths: app_plugin_paths(plan.paths)
+    }
+}
+
+priv fn app_plugin_installation_status(
+    status: radyard.plugins.api.v1.InstallationStatus,
+) -> radyard.app.api.v1.PluginInstallationStatus {
+    match status {
+        .Installed => .Installed
+        .Active => .Active
+    }
+}
+
+pub fn app_plugin_installation(
+    installation: radyard.plugins.api.v1.PluginInstallation,
+) -> radyard.app.api.v1.PluginInstallation {
+    radyard.app.api.v1.PluginInstallation {
+        id: installation.id
+        source_id: installation.source_id.clone()
+        version: installation.version.clone()
+        revision: installation.revision.clone()
+        artifact: app_plugin_selected_artifact(installation.artifact)
+        install_dir: installation.install_dir.clone()
+        native_libraries: installation.native_libraries.clone()
+        engine: app_plugin_engine(installation.engine)
+        paths: app_plugin_paths(installation.paths)
+        status: app_plugin_installation_status(installation.status)
+    }
+}
+
+pub fn app_plugin_compatibility(
+    compatibility: radyard.plugins.api.v1.PluginCompatibility,
+) -> radyard.app.api.v1.PluginCompatibility {
+    radyard.app.api.v1.PluginCompatibility {
+        installation_id: compatibility.installation_id
+        compatible: compatibility.compatible
+        reasons: compatibility.reasons.clone()
+        radiance_version: compatibility.radiance_version.clone()
+        radiance_abi: compatibility.radiance_abi
+        radiance_home: compatibility.radiance_home.clone()
+    }
+}
+
+pub fn domain_plugin_activation_request(
+    request: radyard.app.api.v1.PluginActivationRequest,
+) -> radyard.plugins.api.v1.ActivationRequest {
+    radyard.plugins.api.v1.ActivationRequest {
+        engine: domain_plugin_engine(request.engine)
+        paths: domain_plugin_paths(request.paths)
+    }
+}
+
+pub fn app_plugin_activation_result(
+    result: radyard.plugins.api.v1.ActivationResult,
+) -> radyard.app.api.v1.PluginActivationResult {
+    radyard.app.api.v1.PluginActivationResult {
+        installation_id: result.installation_id
+        activated: result.activated
+        radiance_home: result.radiance_home.clone()
+        previous_radiance_home: result.previous_radiance_home.clone()
+        compatibility: app_plugin_compatibility(result.compatibility)
+    }
+}
+
+pub fn plugin_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.plugins.api.v1.PluginService }
+{
+    map_plugin_operation_status(radyard.plugins.api.v1.PluginService.status())
+}
+
+pub fn append_plugin_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.plugins.api.v1.PluginService }
+{
+    rows.push(server_view_row("Plugin status", std.text.show(radyard.plugins.api.v1.PluginService.status())))
+    rows.push(server_view_row("Plugin persistence", std.text.show(radyard.plugins.api.v1.PluginService.persistence())))
+    rows.push(server_view_row("Durable plugins", std.text.show(radyard.plugins.api.v1.PluginService.durable_status())))
+    let sources = radyard.plugins.api.v1.PluginService.list_sources()
+    if sources.is_empty() {
+        rows.push(server_view_row("Plugin sources", "none recorded; add and trust a source explicitly"))
+    }
+    for source in sources {
+        let mapped = app_plugin_source(source)
+        rows.push(server_view_row(
+            "Plugin source ${mapped.source_id}",
+            "name=${mapped.name}; url=${mapped.url}; revision=${mapped.revision}; trusted=${mapped.trusted}",
+        ))
+    }
+    let installations = radyard.plugins.api.v1.PluginService.list_installations()
+    if installations.is_empty() {
+        rows.push(server_view_row("Plugin installations", "none recorded; native host adapter required"))
+    }
+    for installation in installations {
+        let mapped = app_plugin_installation(installation)
+        rows.push(server_view_row(
+            "Plugin installation ${mapped.id}",
+            "source=${mapped.source_id}; version=${mapped.version}; status=${std.text.show(mapped.status)}; install_dir=${mapped.install_dir}",
+        ))
+    }
+    let active = radyard.plugins.api.v1.PluginService.active_installation()
+    if active is .None {
+        rows.push(server_view_row("Active plugin", "none; no RADIANCE_HOME override is claimed"))
+    } else {
+        let .Some(installation) = active else { return }
+        let mapped = app_plugin_installation(installation)
+        rows.push(server_view_row("Active plugin", "installation=${mapped.id}; version=${mapped.version}"))
+    }
+}

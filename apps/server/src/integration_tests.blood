@@ -1,5 +1,24 @@
 namespace radyard.server
 
+// Keep the auth fake local so the gateway fake can be the single provider of
+// the deterministic clock and random services in these combined compositions.
+priv layer IntegrationAuthPasswords: radyard.auth.api.v1.PasswordService {
+    fn hash(password: str, salt: str) -> str fails { radyard.auth.api.v1.AuthError } {
+        if salt.len() < 8u64 { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        "fake:${password}"
+    }
+    fn verify(encoded: str, password: str) -> bool fails { radyard.auth.api.v1.AuthError } {
+        encoded == "fake:${password}"
+    }
+}
+
+priv layer IntegrationAuthStatus: radyard.auth.api.v1.AuthService
+    needs { radyard.auth.api.v1.AuthService }
+{
+    fn status() -> radyard.auth.api.v1.OperationStatus { .Simulated }
+    ..
+}
+
 priv fn row_present(rows: Vec<radyard.app.api.v1.ViewRow>, label: str) -> bool {
     for row in rows {
         if row.label == label { return true }
@@ -32,9 +51,67 @@ priv fn snapshot_request(commit: str) -> radyard.app.api.v1.SnapshotRequest {
     }
 }
 
+priv fn phase6_plugin_request() -> radyard.app.api.v1.PluginInstallRequest {
+    let checksum = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".clone()
+    let uri = "https://example.invalid/radiance-ktq.tar.gz".clone()
+    radyard.app.api.v1.PluginInstallRequest {
+        source_id: "radiance-ktq".clone()
+        release: radyard.app.api.v1.PluginRelease {
+            source_id: "radiance-ktq".clone()
+            version: "ktq-2.14.0-r0.7.16".clone()
+            revision: "ktq-2.14.0-r0.7.16".clone()
+            radiance_version: "2.14.0".clone()
+            radiance_abi: 54u64
+            tarball: .None
+            source: radyard.app.api.v1.PluginSourceArchive { uri: uri.clone(), sha256: checksum.clone() }
+        }
+        target: radyard.app.api.v1.PluginTargetPlatform {
+            gpu_targets: ["gfx1201".clone()]
+            rocm_version: "6.0".clone()
+            glibc_version: "2.39".clone()
+        }
+        engine: radyard.app.api.v1.PluginEngineIdentity {
+            radiance_version: "2.14.0".clone()
+            radiance_abi: 54u64
+            install_dir: "/opt/radiance/2.14.0".clone()
+            radiance_home: "/opt/radiance/2.14.0".clone()
+            rad_info_path: "/opt/radiance/2.14.0/bin/rad-info".clone()
+        }
+        paths: radyard.app.api.v1.PluginPaths {
+            cache_dir: "/var/cache/radyard".clone()
+            install_root: "/var/lib/radyard/plugins".clone()
+            database_path: "/var/lib/radyard/radyard.db".clone()
+        }
+        payloads: [radyard.app.api.v1.PluginArtifactPayload { uri, actual_sha256: checksum }]
+    }
+}
+
+priv fn phase6_domain_app_release() -> radyard.updates.api.v1.UpdateRelease {
+    radyard.updates.api.v1.UpdateRelease {
+        channel_id: "app".clone()
+        name: "radyard".clone()
+        version: "0.2.0".clone()
+        source_commit: "fake-app-commit".clone()
+        notes: "deterministic fake app release".clone()
+        published_at_ns: 1i64
+        last_source_change_ns: .None
+        artifacts: [radyard.updates.api.v1.UpdateArtifact {
+            url: "https://example.invalid/radyard-0.2.0.tar.gz".clone()
+            checksum: "fake-checksum".clone()
+            signature: "fake-signature".clone()
+        }]
+        engine_version: "2.14.0".clone()
+        engine_abi: 54u64
+        plugin_abi: 54u64
+        history_continued: .Some(true)
+    }
+}
+
 test "fake bundles compose an honestly simulated engine and monitor dashboard" {
     provide {
-        radyard.auth.fake.Fake,
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
         radyard.engine.fake.Fake,
         radyard.monitor.fake.Fake,
         radyard.restore.fake.Fake,
@@ -44,6 +121,9 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         radyard.models.fake.FakeChecksum,
         radyard.models.fake.FakeTokenCipher,
         radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
         CompositionRoot,
     } {
         radyard.engine.fake.FakeInventoryControl.set_count(2u64)
@@ -62,18 +142,20 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         assert radyard.app.api.v1.AppApi.presets_view().status is .Simulated
         assert radyard.app.api.v1.AppApi.model_persistence() is .Volatile
         assert radyard.app.api.v1.AppApi.preset_persistence() is .Volatile
-        assert radyard.app.api.v1.AppApi.updates_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.updates_view().status is .Simulated
         assert radyard.app.api.v1.AppApi.restore() is .Simulated
         assert radyard.app.api.v1.AppApi.restore_persistence() is .Volatile
         assert radyard.app.api.v1.AppApi.restore_durable_status() is .Unimplemented
         assert radyard.app.api.v1.AppApi.restore_view().status is .Simulated
-        assert radyard.app.api.v1.AppApi.connect_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.connect_view().status is .Simulated
     }
 }
 
 test "fake restore composition exposes honest points and mutations" {
     provide {
-        radyard.auth.fake.Fake,
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
         radyard.engine.fake.Fake,
         radyard.monitor.fake.Fake,
         radyard.restore.fake.Fake,
@@ -83,6 +165,9 @@ test "fake restore composition exposes honest points and mutations" {
         radyard.models.fake.FakeChecksum,
         radyard.models.fake.FakeTokenCipher,
         radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
         CompositionRoot,
     } {
         let first = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("one"))?
@@ -107,7 +192,9 @@ test "fake restore composition exposes honest points and mutations" {
 
 test "fake model and preset composition crosses the app facade deterministically" {
     provide {
-        radyard.auth.fake.Fake,
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
         radyard.engine.fake.Fake,
         radyard.monitor.fake.Fake,
         radyard.restore.fake.Fake,
@@ -117,6 +204,9 @@ test "fake model and preset composition crosses the app facade deterministically
         radyard.models.fake.FakeChecksum,
         radyard.models.fake.FakeTokenCipher,
         radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
         CompositionRoot,
     } {
         let results = radyard.app.api.v1.AppApi.search_models(
@@ -168,5 +258,95 @@ test "fake model and preset composition crosses the app facade deterministically
         assert presets.status is .Simulated
         assert presets.description.contains("Simulated") && presets.description.contains("Volatile")
         assert row_present(presets.rows.clone(), "Preset persistence")
+    }
+}
+
+test "fake Phase 6 composition crosses gateway plugin and update facades" {
+    provide {
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
+        CompositionRoot,
+    } {
+        let connected = radyard.app.api.v1.AppApi.connect_gateway_app(
+            radyard.app.api.v1.GatewayConnectAppRequest {
+                app_name: "probe-app".clone()
+                user_id: 1u64
+                base_url: "http://127.0.0.1:8080/v1".clone()
+                policy: radyard.app.api.v1.default_gateway_api_key_policy()
+            },
+        )?
+        assert !connected.issued.raw_key.is_empty()
+        assert radyard.app.api.v1.AppApi.gateway_persistence() is .Volatile
+
+        let setup = radyard.app.api.v1.AppApi.begin_setup()?
+        let login = radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
+            setup_token: setup.setup_token
+            username: "admin".clone()
+            password: "password".clone()
+        })?
+        let principal = radyard.app.api.v1.AppApi.plugin_principal(login.session_token)?
+        assert principal.admin
+        let source = radyard.app.api.v1.PluginSource {
+            source_id: "radiance-ktq".clone()
+            name: "radiance-ktq".clone()
+            url: "https://git.stilldeadco.de/ktquant/radiance-ktq.git".clone()
+            kind: .Forgejo
+            revision: "ktq-2.14.0-r0.7.16".clone()
+            trusted: false
+        }
+        let added = radyard.app.api.v1.AppApi.add_plugin_source(principal.clone(), source)?
+        assert !added.trusted
+        radyard.app.api.v1.AppApi.trust_plugin_source(principal.clone(), "radiance-ktq".clone())?
+        let request = phase6_plugin_request()
+        let activation_request = radyard.app.api.v1.PluginActivationRequest {
+            engine: request.engine.clone()
+            paths: request.paths.clone()
+        }
+        let installed = radyard.app.api.v1.AppApi.install_plugin(principal.clone(), request)?
+        assert installed.id == 1u64
+        let compatibility = radyard.app.api.v1.AppApi.check_plugin_compatibility(installed.id, activation_request.clone())?
+        assert compatibility.compatible
+        let activated = radyard.app.api.v1.AppApi.activate_plugin(principal, installed.id, activation_request)?
+        assert activated.activated
+
+        radyard.app.api.v1.AppApi.configure_update_channel(radyard.app.api.v1.UpdateSourceConfig {
+            channel_id: "app".clone()
+            kind: .App
+            name: "radyard".clone()
+            repository_url: "https://github.com/ViriatusOG/radyard".clone()
+            configured: true
+            schedule: radyard.app.api.v1.manual_update_schedule()
+        })?
+        radyard.updates.fake.FakeReleaseControl.set_releases("app".clone(), [phase6_domain_app_release()])
+        let candidates = radyard.app.api.v1.AppApi.check_updates("app".clone())?
+        assert candidates.len() == 1u64
+        let approved = radyard.app.api.v1.AppApi.approve_update(candidates[0].id)?
+        assert approved.approved
+        let run = radyard.app.api.v1.AppApi.run_update(approved.id)?
+        assert run.status is .Committed
+        assert radyard.app.api.v1.AppApi.update_persistence() is .Volatile
+
+        let gateway_view = radyard.app.api.v1.AppApi.connect_view()
+        assert gateway_view.status is .Simulated
+        assert row_present(gateway_view.rows.clone(), "Gateway persistence")
+        let plugin_view = radyard.app.api.v1.AppApi.plugins_view()
+        assert plugin_view.status is .Simulated
+        assert row_present(plugin_view.rows.clone(), "Plugin persistence")
+        let update_view = radyard.app.api.v1.AppApi.updates_view()
+        assert update_view.status is .Simulated
+        assert row_present(update_view.rows.clone(), "Update persistence")
     }
 }

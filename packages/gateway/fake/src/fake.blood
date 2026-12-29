@@ -1,6 +1,107 @@
 namespace radyard.gateway.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.gateway.api.v1.GatewayService {
+/// Test controls for the deterministic transport. No socket, clock, GPU, or internet is required.
+pub service FakeGatewayControl {
+    fn set_response(response: radyard.gateway.api.v1.ProxyResponse)
+    fn set_next(chunks: Vec<radyard.gateway.api.v1.ProxyChunk>)
+    fn set_failure(error: Option<radyard.gateway.api.v1.GatewayError>)
+    fn requests() -> Vec<radyard.gateway.api.v1.UpstreamRequest>
+    fn cancellations() -> Vec<str>
+}
+
+priv struct FakeTransportState {
+    response: radyard.gateway.api.v1.ProxyResponse,
+    next_chunks: Vec<radyard.gateway.api.v1.ProxyChunk>,
+    requests: Vec<radyard.gateway.api.v1.UpstreamRequest>,
+    cancellations: Vec<str>,
+    failure: Option<radyard.gateway.api.v1.GatewayError>,
+}
+
+priv fn initial_transport_state() -> FakeTransportState {
+    FakeTransportState {
+        response: radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16,
+            content_type: "application/json".clone(),
+            body: "{\"fake\":true}".clone(),
+            chunks: [],
+            done: true,
+        },
+        next_chunks: [],
+        requests: [],
+        cancellations: [],
+        failure: .None,
+    }
+}
+
+priv layer FakeHash: radyard.gateway.api.v1.ApiKeyHashService {
+    fn hash(api_key: str) -> str fails { radyard.gateway.api.v1.GatewayError } {
+        if api_key.is_empty() { fail radyard.gateway.api.v1.GatewayError.InvalidApiKey }
+        "fake-hash:${api_key}"
+    }
+}
+
+priv layer FakeTransport: radyard.gateway.api.v1.GatewayTransport, FakeGatewayControl {
+    let state: std.sync.Mutex<FakeTransportState> = std.sync.Mutex.new(initial_transport_state())
+
+    fn send(
+        request: radyard.gateway.api.v1.UpstreamRequest,
+    ) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeTransportState) -> radyard.gateway.api.v1.ProxyResponse =>
+            st.requests.push(request.clone())
+            if st.failure is .Some(error) { fail error }
+            st.response.clone()
+        })
+    }
+
+    fn next(request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeTransportState) -> Option<radyard.gateway.api.v1.ProxyChunk> =>
+            if st.next_chunks.len() == 0u64 { return .None }
+            let chunk = st.next_chunks.remove(0u64) ?? return .None
+            .Some(chunk)
+        })
+    }
+
+    fn cancel(request_id: str) {
+        state.with({ (mut st: FakeTransportState) -> () => { st.cancellations.push(request_id.clone()) } })
+    }
+
+    fn set_response(response: radyard.gateway.api.v1.ProxyResponse) {
+        state.with({ (mut st: FakeTransportState) -> () => { st.response = response.clone() } })
+    }
+
+    fn set_next(chunks: Vec<radyard.gateway.api.v1.ProxyChunk>) {
+        state.with({ (mut st: FakeTransportState) -> () => {
+            st.next_chunks.clear()
+            for chunk in chunks { st.next_chunks.push(chunk.clone()) }
+        } })
+    }
+
+    fn set_failure(error: Option<radyard.gateway.api.v1.GatewayError>) {
+        state.with({ (mut st: FakeTransportState) -> () => { st.failure = error } })
+    }
+
+    fn requests() -> Vec<radyard.gateway.api.v1.UpstreamRequest> {
+        state.with({ (mut st: FakeTransportState) -> Vec<radyard.gateway.api.v1.UpstreamRequest> => st.requests.clone() })
+    }
+
+    fn cancellations() -> Vec<str> {
+        state.with({ (mut st: FakeTransportState) -> Vec<str> => st.cancellations.clone() })
+    }
+}
+
+/// Reports simulated status while forwarding all domain behavior to the real volatile runtime.
+priv layer FakeGatewayStatus: radyard.gateway.api.v1.GatewayService
+    needs { radyard.gateway.api.v1.GatewayService } {
     fn status() -> radyard.gateway.api.v1.OperationStatus { .Simulated }
+    ..
+}
+
+/// Each provide block gets isolated state and deterministic clock/random/hash/transport effects.
+pub bundle Fake = {
+    radyard.gateway.runtime.Runtime,
+    FakeGatewayStatus,
+    FakeTransport,
+    FakeHash,
+    std.sys.Clock.Test,
+    radyard.gateway.runtime.DeterministicRandom,
 }

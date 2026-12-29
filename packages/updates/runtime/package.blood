@@ -2,5 +2,6 @@ Package {
     name: "radyard.updates"
     src: "."
     deps: [Dep { name: "radyard.updates.api.v1", caps: [] }]
-    caps: []
+    caps: [.Clock]
+    test_caps: [.Clock]
 }

@@ -146,14 +146,189 @@ priv fn fake_preset_view() -> radyard.app.api.v1.ViewModel {
     }
 }
 
+priv fn fake_gateway_key() -> radyard.app.api.v1.GatewayApiKey {
+    radyard.app.api.v1.GatewayApiKey {
+        id: 1u64
+        user_id: 1u64
+        app_name: "probe-app".clone()
+        created_at_ns: 1i64
+        revoked_at_ns: .None
+        policy: radyard.app.api.v1.default_gateway_api_key_policy()
+    }
+}
+
+priv fn fake_gateway_connect_result() -> radyard.app.api.v1.GatewayConnectAppResult {
+    radyard.app.api.v1.GatewayConnectAppResult {
+        base_url: "http://127.0.0.1:8080/v1".clone()
+        issued: radyard.app.api.v1.GatewayIssuedApiKey { key: fake_gateway_key(), raw_key: "rd_probe".clone() }
+        examples: ["curl -H \"Authorization: Bearer rd_probe\" http://127.0.0.1:8080/v1/models".clone()]
+    }
+}
+
+priv fn fake_plugin_source() -> radyard.app.api.v1.PluginSource {
+    radyard.app.api.v1.PluginSource {
+        source_id: "radiance-ktq".clone()
+        name: "radiance-ktq".clone()
+        url: "https://git.stilldeadco.de/ktquant/radiance-ktq.git".clone()
+        kind: .Forgejo
+        revision: "ktq-2.14.0-r0.7.16".clone()
+        trusted: true
+    }
+}
+
+priv fn fake_plugin_engine() -> radyard.app.api.v1.PluginEngineIdentity {
+    radyard.app.api.v1.PluginEngineIdentity {
+        radiance_version: "2.14.0".clone()
+        radiance_abi: 54u64
+        install_dir: "/opt/radiance/2.14.0".clone()
+        radiance_home: "/opt/radiance/2.14.0".clone()
+        rad_info_path: "/opt/radiance/2.14.0/bin/rad-info".clone()
+    }
+}
+
+priv fn fake_plugin_paths() -> radyard.app.api.v1.PluginPaths {
+    radyard.app.api.v1.PluginPaths {
+        cache_dir: "/var/cache/radyard".clone()
+        install_root: "/var/lib/radyard/plugins".clone()
+        database_path: "/var/lib/radyard/radyard.db".clone()
+    }
+}
+
+priv fn fake_plugin_installation() -> radyard.app.api.v1.PluginInstallation {
+    radyard.app.api.v1.PluginInstallation {
+        id: 1u64
+        source_id: "radiance-ktq".clone()
+        version: "ktq-2.14.0-r0.7.16".clone()
+        revision: "ktq-2.14.0-r0.7.16".clone()
+        artifact: radyard.app.api.v1.PluginSelectedArtifact {
+            kind: .SourceBuild
+            uri: "https://example.invalid/radiance-ktq.tar.gz".clone()
+            sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef".clone()
+            reason: "deterministic fake source build".clone()
+        }
+        install_dir: "/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16".clone()
+        native_libraries: ["/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16/kernels/libktq.so".clone()]
+        engine: fake_plugin_engine()
+        paths: fake_plugin_paths()
+        status: .Installed
+    }
+}
+
+priv fn fake_plugin_compatibility() -> radyard.app.api.v1.PluginCompatibility {
+    radyard.app.api.v1.PluginCompatibility {
+        installation_id: 1u64
+        compatible: true
+        reasons: []
+        radiance_version: "2.14.0".clone()
+        radiance_abi: 54u64
+        radiance_home: "/var/lib/radyard/plugins/radiance-ktq/ktq-2.14.0-r0.7.16:/opt/radiance/2.14.0".clone()
+    }
+}
+
+priv fn fake_update_release() -> radyard.app.api.v1.UpdateRelease {
+    radyard.app.api.v1.UpdateRelease {
+        channel_id: "engine".clone()
+        name: "radiance".clone()
+        version: "2.14.1".clone()
+        source_commit: "fake-engine-commit".clone()
+        notes: "deterministic fake release".clone()
+        published_at_ns: 1i64
+        last_source_change_ns: .None
+        artifacts: []
+        engine_version: "2.14.1".clone()
+        engine_abi: 54u64
+        plugin_abi: 54u64
+        history_continued: .Some(true)
+    }
+}
+
+priv fn fake_update_channel() -> radyard.app.api.v1.UpdateChannel {
+    radyard.app.api.v1.UpdateChannel {
+        id: "engine".clone()
+        kind: .Engine
+        name: "radiance".clone()
+        repository_url: "https://git.stilldeadco.de/radiance/radiance-ro.git".clone()
+        configured: true
+        enabled: true
+        has_tagged_release: true
+        manual_approval: true
+        schedule: radyard.app.api.v1.manual_update_schedule()
+        last_source_change_ns: .None
+        last_checked_at_ns: .Some(1i64)
+    }
+}
+
+priv fn fake_update_candidate() -> radyard.app.api.v1.UpdateCandidate {
+    radyard.app.api.v1.UpdateCandidate {
+        id: 1u64
+        channel_id: "engine".clone()
+        kind: .Engine
+        name: "radiance".clone()
+        current_version: "2.14.0".clone()
+        release: fake_update_release()
+        status: .Available
+        approval_required: true
+        approved: false
+        blocked_reason: .None
+        warnings: []
+        install_prefix: "/var/lib/radyard/engine/2.14.1".clone()
+        plugin_releases: []
+        run_id: .None
+    }
+}
+
+priv fn fake_update_run() -> radyard.app.api.v1.UpdateRun {
+    radyard.app.api.v1.UpdateRun {
+        id: 1u64
+        candidate_id: 1u64
+        channel_id: "engine".clone()
+        status: .Committed
+        snapshot_id: .Some(1u64)
+        previous_version: "2.14.0".clone()
+        target_version: "2.14.1".clone()
+        install_prefix: "/var/lib/radyard/engine/2.14.1".clone()
+        artifact_paths: []
+        health: []
+        error: .None
+        created_at_ns: 1i64
+        updated_at_ns: 1i64
+    }
+}
+
+priv fn fake_update_active_set() -> radyard.app.api.v1.UpdateActiveComponentSet {
+    radyard.app.api.v1.UpdateActiveComponentSet {
+        app_version: "0.1.0".clone()
+        engine: radyard.app.api.v1.UpdateEngineInstallation {
+            version: "2.14.0".clone()
+            commit: "old-engine-commit".clone()
+            abi: 54u64
+            prefix: "/var/lib/radyard/engine/2.14.0".clone()
+        }
+        plugins: []
+    }
+}
+
+priv fn fake_simulated_view(title: str) -> radyard.app.api.v1.ViewModel {
+    radyard.app.api.v1.ViewModel {
+        status: .Simulated
+        title: title.clone()
+        description: "Simulated Phase 6 data; persistence=Volatile; not live domain state.".clone()
+        rows: [
+            radyard.app.api.v1.ViewRow { label: "Operation status", value: "Simulated".clone() },
+            radyard.app.api.v1.ViewRow { label: "Persistence", value: "Volatile".clone() },
+        ]
+    }
+}
+
 /// Configurable app fake for route tests. `setup_required` selects the first-run
 /// flow; the viewer session is denied ManageUsers to exercise server authorization.
 pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn models() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn presets() -> radyard.app.api.v1.OperationStatus { .Simulated }
-    fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn keys() -> radyard.app.api.v1.OperationStatus { .Simulated }
+    fn updates() -> radyard.app.api.v1.OperationStatus { .Simulated }
+    fn plugins() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn restore() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
@@ -306,6 +481,10 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else if session_token == "viewer-session" && permission is .ManagePresets {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManagePlugins {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManageUpdates {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else {
             radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
         }
@@ -313,14 +492,128 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn dashboard_view() -> radyard.app.api.v1.ViewModel { fake_view("Overview") }
     fn models_view() -> radyard.app.api.v1.ViewModel { fake_model_view() }
     fn presets_view() -> radyard.app.api.v1.ViewModel { fake_preset_view() }
-    fn updates_view() -> radyard.app.api.v1.ViewModel { fake_view("Updates & restore") }
+    fn gateway_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn migrate_gateway() fails { radyard.app.api.v1.GatewayError } { fail radyard.app.api.v1.GatewayError.Unsupported }
+    fn plugin_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn plugin_durable_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn migrate_plugins() fails { radyard.app.api.v1.PluginError } { fail radyard.app.api.v1.PluginError.PersistenceUnsupported }
+    fn update_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn update_durable_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn migrate_updates() fails { radyard.app.api.v1.UpdateError } { fail radyard.app.api.v1.UpdateError.PersistenceUnsupported }
+    fn create_gateway_key(request: radyard.app.api.v1.GatewayCreateApiKeyRequest) -> radyard.app.api.v1.GatewayIssuedApiKey fails { radyard.app.api.v1.GatewayError } {
+        radyard.app.api.v1.GatewayIssuedApiKey { key: fake_gateway_key(), raw_key: "rd_probe".clone() }
+    }
+    fn list_gateway_keys(user_id: u64) -> Vec<radyard.app.api.v1.GatewayApiKey> fails { radyard.app.api.v1.GatewayError } { [fake_gateway_key()] }
+    fn resolve_gateway_key(raw_key: str) -> radyard.app.api.v1.GatewayApiKey fails { radyard.app.api.v1.GatewayError } { fake_gateway_key() }
+    fn revoke_gateway_key(key_id: u64, user_id: u64) -> radyard.app.api.v1.GatewayApiKey fails { radyard.app.api.v1.GatewayError } { fake_gateway_key() }
+    fn update_gateway_key_policy(key_id: u64, user_id: u64, policy: radyard.app.api.v1.GatewayApiKeyPolicy) -> radyard.app.api.v1.GatewayApiKey fails { radyard.app.api.v1.GatewayError } {
+        fake_gateway_key()
+    }
+    fn connect_gateway_app(request: radyard.app.api.v1.GatewayConnectAppRequest) -> radyard.app.api.v1.GatewayConnectAppResult fails { radyard.app.api.v1.GatewayError } {
+        fake_gateway_connect_result()
+    }
+    fn proxy_gateway(request: radyard.app.api.v1.GatewayProxyRequest) -> radyard.app.api.v1.GatewayProxyResponse fails { radyard.app.api.v1.GatewayError } {
+        radyard.app.api.v1.GatewayProxyResponse {
+            status: 200u16
+            content_type: "application/json".clone()
+            body: "{\"fake\":true}".clone()
+            chunks: []
+            done: true
+        }
+    }
+    fn next_gateway_chunk(request_id: str) -> Option<radyard.app.api.v1.GatewayProxyChunk> fails { radyard.app.api.v1.GatewayError } {
+        .Some(radyard.app.api.v1.GatewayProxyChunk { data: "fake".clone(), done: true })
+    }
+    fn finish_gateway(request_id: str) fails { radyard.app.api.v1.GatewayError } {}
+    fn cancel_gateway(request_id: str) fails { radyard.app.api.v1.GatewayError } {}
+    fn set_gateway_content_storage(enabled: bool) {}
+    fn gateway_content_storage() -> bool { false }
+    fn list_gateway_usage_for_user(user_id: u64, limit: u64) -> Vec<radyard.app.api.v1.GatewayUsageRecord> fails { radyard.app.api.v1.GatewayError } { [] }
+    fn list_gateway_usage_for_key(key_id: u64, limit: u64) -> Vec<radyard.app.api.v1.GatewayUsageRecord> fails { radyard.app.api.v1.GatewayError } { [] }
+    fn gateway_usage_summary_for_user(user_id: u64) -> radyard.app.api.v1.GatewayUsageSummary fails { radyard.app.api.v1.GatewayError } {
+        radyard.app.api.v1.GatewayUsageSummary { requests: 0u64, tokens: 0u64, request_bytes: 0u64, response_bytes: 0u64 }
+    }
+    fn gateway_usage_summary_for_key(key_id: u64) -> radyard.app.api.v1.GatewayUsageSummary fails { radyard.app.api.v1.GatewayError } {
+        radyard.app.api.v1.GatewayUsageSummary { requests: 0u64, tokens: 0u64, request_bytes: 0u64, response_bytes: 0u64 }
+    }
+    fn set_gateway_user_quota(user_id: u64, quota: radyard.app.api.v1.GatewayQuota) -> radyard.app.api.v1.GatewayQuota fails { radyard.app.api.v1.GatewayError } { quota }
+    fn gateway_user_quota(user_id: u64) -> radyard.app.api.v1.GatewayQuota fails { radyard.app.api.v1.GatewayError } {
+        radyard.app.api.v1.GatewayQuota { requests_per_day: 0u64, tokens_per_day: 0u64 }
+    }
+    fn plugin_principal(session_token: str) -> radyard.app.api.v1.PluginPrincipal fails { radyard.app.api.v1.AuthError } {
+        if session_token == "session-probe" {
+            radyard.app.api.v1.PluginPrincipal { subject: "admin".clone(), admin: true }
+        } else if session_token == "viewer-session" {
+            radyard.app.api.v1.PluginPrincipal { subject: "viewer".clone(), admin: false }
+        } else {
+            fail radyard.app.api.v1.AuthError.InvalidSession
+        }
+    }
+    fn add_plugin_source(principal: radyard.app.api.v1.PluginPrincipal, source: radyard.app.api.v1.PluginSource) -> radyard.app.api.v1.PluginSource fails { radyard.app.api.v1.PluginError } {
+        fake_plugin_source()
+    }
+    fn trust_plugin_source(principal: radyard.app.api.v1.PluginPrincipal, source_id: str) -> radyard.app.api.v1.PluginSource fails { radyard.app.api.v1.PluginError } {
+        fake_plugin_source()
+    }
+    fn list_plugin_sources() -> Vec<radyard.app.api.v1.PluginSource> { [fake_plugin_source()] }
+    fn plan_plugin_install(request: radyard.app.api.v1.PluginInstallRequest) -> radyard.app.api.v1.PluginInstallPlan fails { radyard.app.api.v1.PluginError } {
+        let installation = fake_plugin_installation()
+        radyard.app.api.v1.PluginInstallPlan {
+            source_id: installation.source_id
+            version: installation.version
+            revision: installation.revision
+            artifact: installation.artifact
+            install_dir: installation.install_dir
+            engine: installation.engine
+            paths: installation.paths
+        }
+    }
+    fn install_plugin(principal: radyard.app.api.v1.PluginPrincipal, request: radyard.app.api.v1.PluginInstallRequest) -> radyard.app.api.v1.PluginInstallation fails { radyard.app.api.v1.PluginError } {
+        fake_plugin_installation()
+    }
+    fn list_plugin_installations() -> Vec<radyard.app.api.v1.PluginInstallation> { [fake_plugin_installation()] }
+    fn active_plugin_installation() -> Option<radyard.app.api.v1.PluginInstallation> { .Some(fake_plugin_installation()) }
+    fn check_plugin_compatibility(installation_id: u64, request: radyard.app.api.v1.PluginActivationRequest) -> radyard.app.api.v1.PluginCompatibility fails { radyard.app.api.v1.PluginError } {
+        fake_plugin_compatibility()
+    }
+    fn activate_plugin(principal: radyard.app.api.v1.PluginPrincipal, installation_id: u64, request: radyard.app.api.v1.PluginActivationRequest) -> radyard.app.api.v1.PluginActivationResult fails { radyard.app.api.v1.PluginError } {
+        radyard.app.api.v1.PluginActivationResult {
+            installation_id: 1u64
+            activated: true
+            radiance_home: fake_plugin_compatibility().radiance_home
+            previous_radiance_home: "".clone()
+            compatibility: fake_plugin_compatibility()
+        }
+    }
+    fn configure_update_channel(config: radyard.app.api.v1.UpdateSourceConfig) -> radyard.app.api.v1.UpdateChannel fails { radyard.app.api.v1.UpdateError } {
+        fake_update_channel()
+    }
+    fn set_update_schedule(channel_id: str, schedule: radyard.app.api.v1.UpdateSchedule) -> radyard.app.api.v1.UpdateChannel fails { radyard.app.api.v1.UpdateError } {
+        fake_update_channel()
+    }
+    fn check_updates(channel_id: str) -> Vec<radyard.app.api.v1.UpdateCandidate> fails { radyard.app.api.v1.UpdateError } { [fake_update_candidate()] }
+    fn check_scheduled_updates() -> Vec<radyard.app.api.v1.UpdateCandidate> fails { radyard.app.api.v1.UpdateError } { [fake_update_candidate()] }
+    fn list_update_candidates() -> Vec<radyard.app.api.v1.UpdateCandidate> { [fake_update_candidate()] }
+    fn approve_update(candidate_id: u64) -> radyard.app.api.v1.UpdateCandidate fails { radyard.app.api.v1.UpdateError } {
+        let candidate = fake_update_candidate()
+        candidate.approved = true
+        candidate
+    }
+    fn run_update(candidate_id: u64) -> radyard.app.api.v1.UpdateRun fails { radyard.app.api.v1.UpdateError } { fake_update_run() }
+    fn get_update_run(run_id: u64) -> radyard.app.api.v1.UpdateRun fails { radyard.app.api.v1.UpdateError } { fake_update_run() }
+    fn list_update_runs() -> Vec<radyard.app.api.v1.UpdateRun> { [fake_update_run()] }
+    fn active_update_set() -> radyard.app.api.v1.UpdateActiveComponentSet fails { radyard.app.api.v1.UpdateError } { fake_update_active_set() }
+    fn updates_view() -> radyard.app.api.v1.ViewModel { fake_simulated_view("Updates & restore") }
+    fn plugins_view() -> radyard.app.api.v1.ViewModel { fake_simulated_view("Plugins") }
     fn restore_view() -> radyard.app.api.v1.ViewModel { fake_restore_view() }
     fn connect_view() -> radyard.app.api.v1.ViewModel {
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status: .Simulated,
             title: "Connect an app",
-            description: "Explicit fake gateway state",
+            description: "Simulated gateway state; persistence=Volatile; not live transport data.",
             rows: [
+                radyard.app.api.v1.ViewRow { label: "Gateway status", value: "Simulated" },
+                radyard.app.api.v1.ViewRow { label: "Gateway persistence", value: "Volatile" },
                 radyard.app.api.v1.ViewRow { label: "Base URL", value: "http://127.0.0.1:8080/v1" },
                 radyard.app.api.v1.ViewRow { label: "API key", value: "rd_probe" },
             ],

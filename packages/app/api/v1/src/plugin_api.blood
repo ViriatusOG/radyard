@@ -1,0 +1,166 @@
+namespace radyard.app.api.v1
+
+// Web-facing plugin DTOs. Authentication and authorization remain server concerns;
+// PluginPrincipal is supplied by the composition root from the resolved session.
+@derive(Copy, Eq, Show)
+pub enum PluginError {
+    InvalidInput
+    NotAdmin
+    NotFound
+    Conflict
+    UntrustedSource
+    ChecksumMismatch
+    CompatibilityFailed
+    Unsupported
+    PersistenceUnsupported
+    HostFailed
+    InvalidTransition
+}
+
+@derive(Eq, Show)
+pub struct PluginPrincipal {
+    pub subject: str
+    pub admin: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum PluginSourceKind { Git, Forgejo }
+
+@derive(Eq, Show)
+pub struct PluginSource {
+    pub source_id: str
+    pub name: str
+    pub url: str
+    pub kind: PluginSourceKind
+    pub revision: str
+    pub trusted: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum PluginArtifactKind { ReleaseTarball, SourceBuild }
+
+@derive(Eq, Show)
+pub struct PluginReleaseTarball {
+    pub uri: str
+    pub sha256: str
+    pub gpu_targets: Vec<str>
+    pub rocm_version: Option<str>
+    pub glibc_version: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct PluginSourceArchive {
+    pub uri: str
+    pub sha256: str
+}
+
+@derive(Eq, Show)
+pub struct PluginRelease {
+    pub source_id: str
+    pub version: str
+    pub revision: str
+    pub radiance_version: str
+    pub radiance_abi: u64
+    pub tarball: Option<PluginReleaseTarball>
+    pub source: PluginSourceArchive
+}
+
+@derive(Eq, Show)
+pub struct PluginTargetPlatform {
+    pub gpu_targets: Vec<str>
+    pub rocm_version: str
+    pub glibc_version: str
+}
+
+@derive(Eq, Show)
+pub struct PluginSelectedArtifact {
+    pub kind: PluginArtifactKind
+    pub uri: str
+    pub sha256: str
+    pub reason: str
+}
+
+@derive(Eq, Show)
+pub struct PluginEngineIdentity {
+    pub radiance_version: str
+    pub radiance_abi: u64
+    pub install_dir: str
+    pub radiance_home: str
+    pub rad_info_path: str
+}
+
+@derive(Eq, Show)
+pub struct PluginPaths {
+    pub cache_dir: str
+    pub install_root: str
+    pub database_path: str
+}
+
+@derive(Eq, Show)
+pub struct PluginArtifactPayload {
+    pub uri: str
+    pub actual_sha256: str
+}
+
+@derive(Eq, Show)
+pub struct PluginInstallRequest {
+    pub source_id: str
+    pub release: PluginRelease
+    pub target: PluginTargetPlatform
+    pub engine: PluginEngineIdentity
+    pub paths: PluginPaths
+    pub payloads: Vec<PluginArtifactPayload>
+}
+
+@derive(Eq, Show)
+pub struct PluginInstallPlan {
+    pub source_id: str
+    pub version: str
+    pub revision: str
+    pub artifact: PluginSelectedArtifact
+    pub install_dir: str
+    pub engine: PluginEngineIdentity
+    pub paths: PluginPaths
+}
+
+@derive(Copy, Eq, Show)
+pub enum PluginInstallationStatus { Installed, Active }
+
+@derive(Eq, Show)
+pub struct PluginInstallation {
+    pub id: u64
+    pub source_id: str
+    pub version: str
+    pub revision: str
+    pub artifact: PluginSelectedArtifact
+    pub install_dir: str
+    pub native_libraries: Vec<str>
+    pub engine: PluginEngineIdentity
+    pub paths: PluginPaths
+    pub status: PluginInstallationStatus
+}
+
+@derive(Eq, Show)
+pub struct PluginCompatibility {
+    pub installation_id: u64
+    pub compatible: bool
+    pub reasons: Vec<str>
+    pub radiance_version: str
+    pub radiance_abi: u64
+    pub radiance_home: str
+}
+
+@derive(Eq, Show)
+pub struct PluginActivationRequest {
+    pub engine: PluginEngineIdentity
+    pub paths: PluginPaths
+}
+
+@derive(Eq, Show)
+pub struct PluginActivationResult {
+    pub installation_id: u64
+    pub activated: bool
+    pub radiance_home: str
+    pub previous_radiance_home: str
+    pub compatibility: PluginCompatibility
+}

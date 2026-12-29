@@ -1,0 +1,277 @@
+namespace radyard.gateway.runtime
+
+priv const DAY_NS: i64 = 86_400_000_000_000i64
+priv const RATE_WINDOW_NS: i64 = 60_000_000_000i64
+
+priv struct ApiKeyRecord {
+    key: radyard.gateway.api.v1.ApiKey,
+    key_hash: str,
+}
+
+priv struct ActiveRequest {
+    request_id: str,
+    key_id: u64,
+    user_id: u64,
+    usage_id: u64,
+}
+
+priv struct UserQuotaRecord {
+    user_id: u64,
+    quota: radyard.gateway.api.v1.Quota,
+}
+
+priv struct State {
+    keys: Vec<ApiKeyRecord>,
+    active: Vec<ActiveRequest>,
+    usage: Vec<radyard.gateway.api.v1.UsageRecord>,
+    user_quotas: Vec<UserQuotaRecord>,
+    next_id: u64,
+    content_storage: bool,
+}
+
+priv fn empty_state() -> State {
+    State {
+        keys: [],
+        active: [],
+        usage: [],
+        user_quotas: [],
+        next_id: 1u64,
+        content_storage: false,
+    }
+}
+
+priv fn next_id(mut state: State) -> u64 {
+    let id = state.next_id
+    state.next_id += 1u64
+    id
+}
+
+priv fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+priv fn random_text(n: u64) -> str
+    needs { std.sys.Random }
+    fails { radyard.gateway.api.v1.GatewayError }
+{
+    let raw: Vec<u8> = std.sys.Random.bytes(n) ?? fail radyard.gateway.api.v1.GatewayError.RandomFailed
+    if raw.len() != n { fail radyard.gateway.api.v1.GatewayError.RandomFailed }
+    std.enc.base64_str(raw.view_of(), std.enc.Base64.UrlNoPad)
+}
+
+priv fn find_key_by_hash(state: State, hash: str) -> Option<u64> {
+    for i in 0u64..state.keys.len() {
+        if state.keys[i].key_hash == hash { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_key_by_id(state: State, id: u64) -> Option<u64> {
+    for i in 0u64..state.keys.len() {
+        if state.keys[i].key.id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_active(state: State, request_id: str) -> Option<u64> {
+    for i in 0u64..state.active.len() {
+        if state.active[i].request_id == request_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_usage(state: State, id: u64) -> Option<u64> {
+    for i in 0u64..state.usage.len() {
+        if state.usage[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn find_user_quota(state: State, user_id: u64) -> Option<u64> {
+    for i in 0u64..state.user_quotas.len() {
+        if state.user_quotas[i].user_id == user_id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn remove_active(mut state: State, request_id: str) {
+    let .Some(index) = find_active(state, request_id) else { return }
+    let _removed = state.active.remove(index) ?? return
+}
+
+priv fn validate_policy(
+    policy: radyard.gateway.api.v1.ApiKeyPolicy,
+    at_ns: i64,
+) fails { radyard.gateway.api.v1.GatewayError } {
+    if !policy.allow_all_models && policy.allowed_models.len() == 0u64 {
+        fail radyard.gateway.api.v1.GatewayError.InvalidInput
+    }
+    if policy.expires_at_ns is .Some(expiry) && expiry <= at_ns {
+        fail radyard.gateway.api.v1.GatewayError.InvalidInput
+    }
+    for model in policy.allowed_models {
+        if model.is_empty() { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
+    }
+}
+
+priv fn model_allowed(key: radyard.gateway.api.v1.ApiKey, model: Option<str>) -> bool {
+    if key.policy.allow_all_models { return true }
+    match model {
+        .Some(name) => key.policy.allowed_models.contains(name),
+        .None => false,
+    }
+}
+
+priv fn valid_route_path(
+    route: radyard.gateway.api.v1.ProxyRoute,
+    protocol: radyard.gateway.api.v1.ProxyProtocol,
+    path: str,
+) -> bool {
+    if protocol is radyard.gateway.api.v1.ProxyProtocol.WebSocket {
+        return path == "/v1/ws" || path == "/v1/chat/completions"
+    }
+    match route {
+        .OpenAi => path == "/v1/chat/completions" || path == "/v1/completions" || path == "/v1/models",
+        .Anthropic => path == "/v1/messages" || path == "/v1/models",
+        .Rerank => path == "/v1/rerank",
+        .Embeddings => path == "/v1/embeddings",
+        .Audio => path == "/v1/audio/transcriptions" || path == "/v1/audio/speech",
+        .Image => path == "/v1/images/generations" || path == "/v1/images/edits",
+    }
+}
+
+priv fn header_removed(name: str) -> bool {
+    name == "Authorization" || name == "authorization" || name == "X-Api-Key" || name == "x-api-key"
+        || name == "Host" || name == "host" || name == "Content-Length" || name == "content-length"
+        || name == "Connection" || name == "connection"
+}
+
+priv fn filter_headers(headers: Vec<radyard.gateway.api.v1.HttpHeader>) -> Vec<radyard.gateway.api.v1.HttpHeader> {
+    let out: Vec<radyard.gateway.api.v1.HttpHeader> = []
+    for header in headers {
+        if !header_removed(header.name) { out.push(header.clone()) }
+    }
+    out
+}
+
+priv fn make_upstream(request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.UpstreamRequest {
+    radyard.gateway.api.v1.UpstreamRequest {
+        request_id: request.request_id.clone(),
+        route: request.route,
+        protocol: request.protocol,
+        method: request.method,
+        path: request.path.clone(),
+        query: request.query.clone(),
+        body: request.body.clone(),
+        headers: filter_headers(request.headers),
+        streaming: request.streaming,
+    }
+}
+
+priv fn estimate_tokens(text: str) -> u64 {
+    let len = text.len()
+    if len == 0u64 { return 0u64 }
+    (len + 3u64) / 4u64
+}
+
+priv fn response_size(response: radyard.gateway.api.v1.ProxyResponse) -> u64 {
+    let size = response.body.len()
+    for chunk in response.chunks { size += chunk.data.len() }
+    size
+}
+
+priv fn response_tokens(request_body: str, response: radyard.gateway.api.v1.ProxyResponse) -> u64 {
+    let total = estimate_tokens(request_body) + estimate_tokens(response.body)
+    for chunk in response.chunks { total += estimate_tokens(chunk.data) }
+    total
+}
+
+priv fn default_quota() -> radyard.gateway.api.v1.Quota {
+    radyard.gateway.api.v1.Quota { requests_per_day: 0u64, tokens_per_day: 0u64 }
+}
+
+priv fn quota_allows(quota: radyard.gateway.api.v1.Quota, requests: u64, tokens: u64) -> bool {
+    if quota.requests_per_day != 0u64 && requests > quota.requests_per_day { return false }
+    if quota.tokens_per_day != 0u64 && tokens > quota.tokens_per_day { return false }
+    true
+}
+
+priv fn day_start(at_ns: i64) -> i64 { at_ns - at_ns % DAY_NS }
+
+priv fn key_rate_count(state: State, key_id: u64, at_ns: i64) -> u64 {
+    let count = 0u64
+    for record in state.usage {
+        if record.key_id == key_id && record.at_ns <= at_ns && at_ns - record.at_ns < RATE_WINDOW_NS {
+            count += 1u64
+        }
+    }
+    count
+}
+
+priv fn key_day_requests(state: State, key_id: u64, at_ns: i64) -> u64 {
+    let count = 0u64
+    for record in state.usage {
+        if record.key_id == key_id && day_start(record.at_ns) == day_start(at_ns) { count += 1u64 }
+    }
+    count
+}
+
+priv fn key_day_tokens(state: State, key_id: u64, at_ns: i64) -> u64 {
+    let total = 0u64
+    for record in state.usage {
+        if record.key_id == key_id && day_start(record.at_ns) == day_start(at_ns) { total += record.tokens }
+    }
+    total
+}
+
+priv fn user_day_requests(state: State, user_id: u64, at_ns: i64) -> u64 {
+    let count = 0u64
+    for record in state.usage {
+        if record.user_id == user_id && day_start(record.at_ns) == day_start(at_ns) { count += 1u64 }
+    }
+    count
+}
+
+priv fn user_day_tokens(state: State, user_id: u64, at_ns: i64) -> u64 {
+    let total = 0u64
+    for record in state.usage {
+        if record.user_id == user_id && day_start(record.at_ns) == day_start(at_ns) { total += record.tokens }
+    }
+    total
+}
+
+priv fn active_count(state: State, key_id: u64) -> u64 {
+    let count = 0u64
+    for active in state.active {
+        if active.key_id == key_id { count += 1u64 }
+    }
+    count
+}
+
+priv fn curl_example(base_url: str, raw_key: str, path: str, body: str) -> str {
+    "curl -sS -H \"Authorization: Bearer ${raw_key}\" -H \"Content-Type: application/json\" -d '${body}' ${base_url}${path}"
+}
+
+priv fn connect_examples(base_url: str, raw_key: str) -> Vec<str> {
+    let out: Vec<str> = []
+    out.push(curl_example(base_url, raw_key, "/v1/chat/completions", "{\"model\":\"model\",\"messages\":[]}"))
+    out.push(curl_example(base_url, raw_key, "/v1/messages", "{\"model\":\"model\",\"messages\":[]}"))
+    out.push(curl_example(base_url, raw_key, "/v1/rerank", "{\"model\":\"model\",\"query\":\"q\",\"documents\":[]}"))
+    out.push(curl_example(base_url, raw_key, "/v1/embeddings", "{\"model\":\"model\",\"input\":\"text\"}"))
+    out.push(curl_example(base_url, raw_key, "/v1/audio/transcriptions", "{\"model\":\"model\"}"))
+    out.push(curl_example(base_url, raw_key, "/v1/images/generations", "{\"model\":\"model\",\"prompt\":\"p\"}"))
+    out
+}
+
+/// Deterministic OS-random stand-in for tests; live composition must provide std.sys.Random.Live.
+pub layer DeterministicRandom: std.sys.Random {
+    let counter: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex<u64>(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        let current = std.sync.Shared.with_mutex<u64, u64>(counter, |mut value: u64| -> u64 {
+            let current = value
+            value += 1u64
+            current
+        })
+        let out: Vec<u8> = Vec.with_capacity<u8>(n)
+        for i in 0u64..n { out.push(((current + i) & 255u64).to_u8()) }
+        out
+    }
+}

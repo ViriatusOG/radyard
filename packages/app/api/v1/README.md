@@ -12,7 +12,14 @@ makes the dashboard `Simulated`, and any unimplemented implementation makes it `
 Dashboard rows report engine health, fleet/model/card data, and monitor inventory/metrics; failed or
 unavailable reads are shown explicitly rather than converted into healthy values.
 
-Models, presets, updates, and gateway views remain `Unimplemented` until their corresponding modules are
-composed. Restore exposes snapshot IDs, status, last-known-good, database size, and explicit operation,
-persistence, and durable statuses. Create, restore, and rollback mutations use typed façade errors; a
-volatile or simulated result is never presented as durable live data.
+Models and presets retain their existing DTO boundaries. Phase 6 adds web-facing gateway, plugin, and
+update DTOs in `gateway_api.blood`, `plugin_api.blood`, and `update_api.blood`; the web package still has
+no direct domain dependency. The façade exposes key/proxy/usage operations, trusted plugin source and
+native installation/activation operations, and update channel/candidate/run operations. Operation,
+persistence, and durable statuses remain separate so simulated or volatile data is never presented as
+live durable state.
+
+Restore exposes snapshot IDs, status, last-known-good, database size, and explicit operation, persistence,
+and durable statuses. Create, restore, and rollback mutations use typed façade errors. Gateway, plugin,
+and update mutations likewise use typed errors, and plugin principals are resolved by the server from the
+authenticated session rather than trusted from a browser-supplied role.
