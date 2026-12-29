@@ -86,3 +86,11 @@ test "SQLite adapter rejects an image above 128 MiB before writing" {
         assert error == .Some(.TooLarge)
     }
 }
+
+test "SQLite native restore remains explicitly unsupported" {
+    provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, RetrySqlite, SqliteOnlineBackup } {
+        let error: Option<radyard.restore.api.v1.BackupError> =
+            (try radyard.restore.api.v1.DatabaseBackup.restore_image("/unused")).err()
+        assert error == .Some(.Unsupported)
+    }
+}

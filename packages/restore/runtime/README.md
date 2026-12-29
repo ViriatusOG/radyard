@@ -4,11 +4,18 @@ Volatile mutex-protected restore runtime. It implements the version 1 `RestoreSe
 shared internal state machine and injected participant, health-gate, backup, and artifact services.
 It also implements `BackupService` for portable export, inspection, and validated import.
 
+`DurableRuntime` is a separate opt-in layer. It requires an injected internal `RestoreJournal`,
+loads state during composition, saves each transition, reports `.Durable`, and maps restore results
+to durable persistence. The original `Runtime` remains `.Volatile` so existing compositions do not
+silently change persistence semantics.
+
 ## Persistence and native adapter boundary
 
-`persistence()` returns `.Volatile`; `durable_status()` returns `.Unimplemented`; and `migrate()`
-fails with `PersistenceUnsupported`. No durable success is claimed without a durable journal
-adapter. `recover()` supplies the pure interrupted-operation transition for such an adapter.
+`Runtime.persistence()` returns `.Volatile`; `Runtime.durable_status()` returns `.Unimplemented`;
+and `Runtime.migrate()` fails with `PersistenceUnsupported`. `DurableRuntime` instead reports
+`.Durable`/`.Ready` only when composed with a journal implementation. The legacy infallible
+`recover()` signature is preserved; durable recovery persists its transition through the journal
+and returns an empty list if that save cannot be completed.
 
 The native SQLite adapter is deliberately separate in `radyard.restore.sqlite` so this runtime keeps
 the capabilities granted by existing server/radctl composition roots. Compose

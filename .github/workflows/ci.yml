@@ -5,7 +5,7 @@ name: CI
 #   * Clang and LLD 22.1.8 are the validated local setup.  A compatible
 #     Clang 16+ installation may be supplied by the CI image; set BLOOD_CC
 #     and BLOOD_WASM_LD to absolute paths when it is not on PATH.
-#   * BLOOD_DB and BLOOD_PKG_CACHE are runner-temp paths, never repository
+#   * BLOOD_CACHE_DIR, BLOOD_DB, and BLOOD_PKG_CACHE are runner-temp paths, never repository
 #     state.  The verify command itself is offline.
 on:
   push:
@@ -22,6 +22,7 @@ jobs:
       BLOOD_SHA256: "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
       BLOOD_CC: clang
       BLOOD_WASM_LD: wasm-ld
+      BLOOD_CACHE_DIR: ${{ runner.temp }}/radyard-blood-cache
       BLOOD_DB: ${{ runner.temp }}/radyard-blood-db
       BLOOD_PKG_CACHE: ${{ runner.temp }}/radyard-blood-pkgs
       BLOOD_OFFLINE: "1"
@@ -54,7 +55,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld
+          sudo apt-get install -y clang lld libargon2-dev
 
       - name: Check Clang and LLD setup
         shell: bash
@@ -65,6 +66,47 @@ jobs:
           "$BLOOD_CC" --version
           "$BLOOD_WASM_LD" --version
 
+      - name: Fetch locked Blood packages
+        shell: bash
+        env:
+          BLOOD_OFFLINE: "0"
+        run: |
+          set -euo pipefail
+          blood pkg fetch
+
       - name: Verify without GPU or network
         shell: bash
         run: make verify
+
+      - name: Build release smoke binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/radyard-build"
+          blood --db "$BLOOD_DB" build --offline radyard.preflight.main -o "$RUNNER_TEMP/radyard-build/preflight"
+          blood --db "$BLOOD_DB" build --offline radyard.server.main -o "$RUNNER_TEMP/radyard-build/radyard-server"
+          blood --db "$BLOOD_DB" build --offline radyard.radctl.main -o "$RUNNER_TEMP/radyard-build/radctl"
+
+      - name: Smoke radctl simulated status
+        shell: bash
+        run: |
+          "$RUNNER_TEMP/radyard-build/radctl" --simulated status
+
+      - name: Smoke server health
+        shell: bash
+        run: |
+          set -euo pipefail
+          export RADYARD_PREFLIGHT_BIN="$RUNNER_TEMP/radyard-build/preflight"
+          export RADYARD_DATA_DIR="$RUNNER_TEMP/radyard-data"
+          mkdir -p "$RADYARD_DATA_DIR"
+          "$RUNNER_TEMP/radyard-build/radyard-server" >"$RUNNER_TEMP/radyard-server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for attempt in {1..30}; do
+            if curl --fail --silent --show-error http://127.0.0.1:8080/health; then
+              exit 0
+            fi
+            sleep 1
+          done
+          cat "$RUNNER_TEMP/radyard-server.log" >&2
+          exit 1

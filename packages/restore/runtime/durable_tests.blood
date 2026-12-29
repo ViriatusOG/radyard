@@ -1,0 +1,91 @@
+namespace radyard.restore.runtime
+
+priv fn durable_request() -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: "1",
+        engine_commit: "durable-commit",
+        engine_build_dir: "/build/durable",
+        rocm_version: "rocm",
+        compiler_version: "compiler",
+        kernel_version: "kernel",
+        generated_config: "generated",
+        handwritten_config: "handwritten",
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/tmp/durable-source.db",
+    }
+}
+
+test "durable runtime persists snapshots and operations across reopen" {
+    provide { std.sys.MemFs, radyard.restore.filesystem.FilesystemJournal("/journal/durable.json") } {
+        radyard.restore.internal.RestoreJournal.migrate()?
+        provide {
+            std.sys.Clock.Fixed,
+            DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+            radyard.restore.fake.FakeArtifacts,
+        } {
+            assert radyard.restore.api.v1.RestoreService.persistence() is .Durable
+            assert radyard.restore.api.v1.RestoreService.durable_status() is .Ready
+            let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(durable_request())?
+            let restored = radyard.restore.api.v1.RestoreService.restore(snapshot.id)?
+            assert restored.status is .Completed
+            assert restored.persistence is .Durable
+        }
+        provide {
+            std.sys.Clock.Fixed,
+            DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+            radyard.restore.fake.FakeArtifacts,
+        } {
+            assert radyard.restore.api.v1.RestoreService.list_snapshots().len() == 1u64
+            let operations = radyard.restore.api.v1.RestoreService.list_operations()
+            assert operations.len() == 1u64
+            assert operations[0].status is .Completed
+        }
+    }
+}
+
+test "durable runtime persists interrupted recovery" {
+    provide { std.sys.MemFs, radyard.restore.filesystem.FilesystemJournal("/journal/recovery.json") } {
+        radyard.restore.internal.RestoreJournal.migrate()?
+        let state = radyard.restore.internal.restore_state_new();
+        let snapshot = radyard.restore.internal.snapshot_begin(mut state, durable_request(), 1i64)?
+        let image: Vec<u8> = []
+        image.push_bytes(b"image")
+        let fragments: Vec<radyard.restore.api.v1.SnapshotFragment> = []
+        let _completed = radyard.restore.internal.snapshot_complete_with_image(mut state, snapshot.id, image, fragments)?
+        let _operation = radyard.restore.internal.restore_begin(mut state, snapshot.id, .Restore, 2i64)?
+        radyard.restore.internal.RestoreJournal.save(state)?
+        provide {
+            std.sys.Clock.Fixed,
+            DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+            radyard.restore.fake.FakeArtifacts,
+        } {
+            let recovered = radyard.restore.api.v1.RestoreService.recover()
+            assert recovered.len() == 1u64
+            assert recovered[0].status is .Interrupted
+        }
+        provide {
+            std.sys.Clock.Fixed,
+            DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+            radyard.restore.fake.FakeArtifacts,
+        } {
+            let operations = radyard.restore.api.v1.RestoreService.list_operations()
+            assert operations.len() == 1u64
+            assert operations[0].status is .Interrupted
+        }
+    }
+}

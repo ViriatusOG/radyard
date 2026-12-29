@@ -5,7 +5,10 @@ Package {
         Dep { name: "radyard.restore.api.v1", caps: [] },
         Dep { name: "radyard.restore.internal", caps: [] },
     ]
-    test_deps: [Dep { name: "radyard.restore.fake", caps: [.Clock] }]
+    test_deps: [
+        Dep { name: "radyard.restore.fake", caps: [.Clock] },
+        Dep { name: "radyard.restore.filesystem", caps: [.Fs] },
+    ]
     caps: [.Clock]
-    test_caps: [.Clock]
+    test_caps: [.Clock, .Fs, .Env, .Scheduler]
 }

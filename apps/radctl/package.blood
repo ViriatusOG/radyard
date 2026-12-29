@@ -8,5 +8,5 @@ Package {
         Dep { name: "radyard.restore.fake", caps: [.Clock] },
     ]
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]
-    test_caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
 }

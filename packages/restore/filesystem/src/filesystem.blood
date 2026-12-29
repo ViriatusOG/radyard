@@ -1,0 +1,70 @@
+namespace radyard.restore.filesystem
+
+priv fn ensure_parent(path: str, error: radyard.restore.api.v1.RestoreError) needs { std.sys.Fs } fails { radyard.restore.api.v1.RestoreError } {
+    let parent = std.path.parent(path) ?? "";
+    if parent.len() == 0u64 || parent == "." || parent == "/" { return }
+    std.sys.Fs.make_dir_all(parent) catch { _ => fail error }
+}
+
+priv fn safe_absolute_path(path: str) -> bool {
+    if path.len() <= 1u64 || !path.starts_with("/") { return false }
+    if path.contains("\\") || path.contains("\0") || path.contains("//") { return false }
+    let parts = std.text.split(path, "/")
+    for part in parts {
+        if part == ".." || part == "." { return false }
+    }
+    true
+}
+
+/// Atomic, versioned journal storage. `migrate` initializes a missing journal and verifies an
+/// existing one; `load` returns fresh state only for a missing file and never replaces corrupt or
+/// unreadable durable state.
+pub layer FilesystemJournal(path: str): radyard.restore.internal.RestoreJournal
+    needs { std.sys.Fs } {
+    fn migrate() fails { radyard.restore.api.v1.RestoreError } {
+        let exists = std.sys.Fs.exists(path) catch { _ => fail .ArtifactFailed };
+        if exists {
+            let bytes = std.sys.Fs.read(path) catch { _ => fail .ArtifactFailed };
+            let _verified = radyard.restore.internal.decode_journal(bytes.view_of())?;
+            return
+        }
+        ensure_parent(path, .ArtifactFailed)?
+        let initial = radyard.restore.internal.restore_state_new();
+        let encoded = radyard.restore.internal.encode_journal(initial)?;
+        std.sys.Fs.write(path, encoded) catch { _ => fail .ArtifactFailed }
+    }
+
+    fn load() -> radyard.restore.internal.RestoreState fails { radyard.restore.api.v1.RestoreError } {
+        let exists = std.sys.Fs.exists(path) catch { _ => fail .ArtifactFailed };
+        if !exists { return radyard.restore.internal.restore_state_new() }
+        let bytes = std.sys.Fs.read(path) catch { _ => fail .ArtifactFailed };
+        radyard.restore.internal.decode_journal(bytes.view_of())?
+    }
+
+    fn save(state: radyard.restore.internal.RestoreState) fails { radyard.restore.api.v1.RestoreError } {
+        ensure_parent(path, .ArtifactFailed)?
+        let encoded = radyard.restore.internal.encode_journal(state)?;
+        std.sys.Fs.write(path, encoded) catch { _ => fail .ArtifactFailed }
+    }
+}
+
+/// Filesystem retention adapter. Snapshot artifacts live below `root`; installed build and plugin
+/// paths are validated absolute paths supplied by the snapshot manifest.
+pub layer FilesystemArtifacts(root: str): radyard.restore.api.v1.ArtifactStore
+    needs { std.sys.Fs } {
+    fn delete_snapshot(snapshot_id: u64) fails { radyard.restore.api.v1.RestoreError } {
+        if snapshot_id == 0u64 || !safe_absolute_path(root) { fail .InvalidInput }
+        let path = std.path.join(root, "snapshots/${snapshot_id}");
+        std.sys.Fs.remove_tree(path) catch { _ => fail .ArtifactFailed }
+    }
+
+    fn delete_installed_build(path: str) fails { radyard.restore.api.v1.RestoreError } {
+        if !safe_absolute_path(path) || path == root { fail .InvalidInput }
+        std.sys.Fs.remove_tree(path) catch { _ => fail .ArtifactFailed }
+    }
+
+    fn delete_plugin_file(path: str) fails { radyard.restore.api.v1.RestoreError } {
+        if !safe_absolute_path(path) || path == root { fail .InvalidInput }
+        std.sys.Fs.remove_tree(path) catch { _ => fail .ArtifactFailed }
+    }
+}

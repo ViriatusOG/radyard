@@ -1,0 +1,19 @@
+# `radyard.restore.filesystem`
+
+Opt-in filesystem adapters for the restore domain. This package does not change the versioned
+`RestoreService` or `BackupService` contracts and does not make the original volatile `Runtime`
+durable.
+
+- `FilesystemJournal(path)` implements the internal `RestoreJournal` boundary. It stores a
+  versioned, BLAKE3-checksummed JSON envelope containing the complete internal restore state,
+  including database images. `migrate` verifies an existing journal or initializes a missing one;
+  `load` returns fresh state only when the file is absent and rejects corrupt/unreadable state.
+  Writes use `std.sys.Fs.write`, which is atomic with fsync on `SystemFs`.
+- `FilesystemArtifacts(root)` implements `ArtifactStore`. Snapshot artifacts are deleted below
+  `root/snapshots/<id>`; installed build and plugin paths must be safe absolute paths. Filesystem
+  failures map to the existing typed `ArtifactFailed` error.
+
+The journal is a filesystem implementation, not a SQL migration runner. The SQL files under
+`runtime/migrations` remain available for a future SQL journal adapter. Native SQLite
+`restore_image` remains explicitly `BackupError.Unsupported`; no live hardware or external
+participant behavior is claimed by these adapters.

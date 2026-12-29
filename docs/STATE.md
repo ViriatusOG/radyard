@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Phase 8 — playground/backup/hardening checkpoint committed; awaiting user approval. Phase 7 checkpoint `8330ec701aed36aa387adb72e3e44de8f8651440` and Option B design are approved by the user.
+Release-gate integration checkpoint on `next`; awaiting user approval. This is a pre-release integration state, not production approval. Phase 7 checkpoint `8330ec701aed36aa387adb72e3e44de8f8651440` and Option B design remain approved by the user.
 
 ## Repository rules
 
@@ -77,13 +77,18 @@ Phase 8 — playground/backup/hardening checkpoint committed; awaiting user appr
   explicitly unsupported and volatile.
 - Passed the complete offline `make verify` gate: architecture check OK, `blood check` OK, and 157/157 tests.
   Built preflight, server, and `radctl`; live smoke returned health 200 and dashboard/`/backups` 303 to setup.
+- Added portable `radctl backup export`, `backup inspect`, and `backup import` commands with deterministic tests and documentation.
+- Added opt-in restore `DurableRuntime`, filesystem journal/artifact adapters, native SQLite online-backup tests, and the clean-cache CI package fetch/argon2 setup.
+- Kept app composition roots volatile because Blood 0.0.26 does not permit these apps to name the internal `RestoreJournal` package and `DurableRuntime` initializes before an app migration call. Added a fresh-data-directory test that deliberately verifies `PersistenceUnsupported`, `Volatile`, and `Unimplemented` rather than hiding that boundary.
+- Added persistent external cache configuration and feasible preflight/server/radctl build and loopback smoke steps to CI; no hardware, browser E2E, external live adapter, portable packaging, or production approval is claimed.
+- Release-gate verification passed the full offline `make verify` gate: architecture check OK, `blood check` OK, and 169/169 tests passed (167 executed, 2 cached). Preflight, server, and `radctl` builds succeeded; CLI smoke exited 0, server health returned 200 with security headers, and dashboard/`/backups` returned 303 to `/setup`.
 
 ## Next
 
-- Await user approval of the verified Phase 8 checkpoint committed on `next` with its pre-release identifier.
-- Compose live durable restore/backup/filesystem adapters and native `restore_image` before production integration.
-- Add portable backup export/import commands to `radctl` or document a separate CLI workflow; the current CLI
-  exposes snapshot/restore/rollback/health commands only and keeps state volatile per process.
+- Await user approval of the verified release-gate checkpoint committed on `next` with its pre-release identifier.
+- Provide a public initialization boundary and compose the package-level durable journal/artifact adapters in the app roots before production integration. The current deliberate failure mode is tested; it is not a durable app claim.
+- Implement and validate native `SqliteOnlineBackup.restore_image`; it remains explicitly unsupported.
+- Compose live restore/backup participant, database, health-gate, and artifact adapters in the server and radctl roots before production integration. The current roots retain explicit unsupported adapters and volatile state.
 - Compose live BetterBench subprocess, harness CLI/network/systemd, and benchmark/harness durable persistence adapters before production integration; do not promote to `main` without `make verify` and approval.
 - Compose live gateway transport/hash, plugin native/rad-info, and update release/artifact/platform/restore/health adapters plus durable persistence before production integration; do not promote to `main` without `make verify` and approval.
 
@@ -109,4 +114,4 @@ Phase 8 — playground/backup/hardening checkpoint committed; awaiting user appr
 - AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
 - Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
 - GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
-- Core, auth, engine, monitor, restore, models, presets, gateway, plugins, updates, benchmark, and harness runtimes are volatile/in-memory; auth persistence and the durable restore journal are explicitly unsupported, and migrations are placeholders not applied by an adapter. Native SQLite `restore_image` remains explicitly unsupported. The live server's restore composition uses unsupported host adapters, so portable backup export/import can fail with typed errors despite passing deterministic fake round trips. `radctl` has no backup export/import subcommands and its live adapters are unsupported. Models and presets have no live Hugging Face, filesystem, cipher, or Radiance adapters composed. Gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health adapters, BetterBench subprocess/standalone Python/numpy, and harness CLI/network/systemd adapters remain explicitly unsupported. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Real Hugging Face integration, GPU, browser E2E, portable packaging, full concurrent-writer/power-loss restore testing, and production feature tests remain future work.
+- Core, auth, engine, monitor, restore, models, presets, gateway, plugins, updates, benchmark, and harness app composition roots remain volatile/in-memory. The restore package contains opt-in durable journal and filesystem adapters, but the apps deliberately do not select `DurableRuntime` until a public pre-initialization migration boundary exists; the fresh-directory test records the deliberate `PersistenceUnsupported` mode. Native SQLite `restore_image` remains explicitly unsupported. The live server's restore composition uses unsupported host adapters, so portable backup export/import can fail with typed errors despite passing deterministic fake round trips. `radctl` now exposes portable backup export/inspect/import commands, but its default live adapters remain unsupported and its state is volatile per process. Models and presets have no live Hugging Face, filesystem, cipher, or Radiance adapters composed. Gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health adapters, BetterBench subprocess/standalone Python/numpy, and harness CLI/network/systemd adapters remain explicitly unsupported. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Real Hugging Face integration, GPU, browser E2E, portable packaging, full concurrent-writer/power-loss restore testing, and production feature tests remain future work.

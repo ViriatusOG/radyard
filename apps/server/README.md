@@ -21,6 +21,12 @@ and import DTOs cross the façade with typed errors. The backup view distinguish
 unimplemented, and unsupported states; the live composition still uses `UnsupportedRestoreAdapters`, so a
 missing host adapter produces an explicit failure rather than a fabricated archive or restore.
 
+The restore package also contains opt-in `DurableRuntime` and filesystem journal/artifact adapters. The server
+deliberately keeps its volatile root because Blood 0.0.26 does not permit this app to name the internal
+`RestoreJournal` package needed for a pre-initialization migration layer. Native `SqliteOnlineBackup.restore_image`
+remains unsupported. A future durable composition must migrate before providing `DurableRuntime`, invoke
+`recover()` at startup, and propagate startup failures; no durable server claim is made here.
+
 Build with the pinned Blood 0.0.26 compiler and Clang/LLD. On a host without system argon2, supply the
 existing library through `LIBRARY_PATH` and `LD_LIBRARY_PATH` (the research-local probe uses
 `.research/toolchain-local/argon2/usr/lib/x86_64-linux-gnu`). No install script, sudo, Docker, Node, or npm

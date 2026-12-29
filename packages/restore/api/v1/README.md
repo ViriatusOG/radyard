@@ -37,8 +37,9 @@ a checksum. Import verifies the format, metadata, entry checksums, fragment payl
 path before publishing a snapshot. The resulting snapshot uses the existing
 `RestoreService.restore(snapshot_id)` workflow.
 
-`BACKUP_ARCHIVE_CAP_BYTES` is 134,217,728 bytes. Archive and snapshot state remain volatile; no live
-filesystem or durable archive adapter is implied.
+`BACKUP_ARCHIVE_CAP_BYTES` is 134,217,728 bytes. The original `Runtime` and fake remain volatile;
+no live filesystem or durable archive adapter is implied by those implementations. An opt-in
+`DurableRuntime` can report durable persistence only when composed with an internal journal adapter.
 
 `SnapshotParticipant` and `HealthGateParticipant` are individual provider contracts. The
 composition root aggregates them through `SnapshotParticipantRegistry` and `HealthGateRegistry`.

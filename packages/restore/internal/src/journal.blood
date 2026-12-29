@@ -1,0 +1,55 @@
+namespace radyard.restore.internal
+
+/// Versioned, checksummed representation used by durable journal adapters.
+pub const JOURNAL_SCHEMA_VERSION: u64 = 1u64
+pub const JOURNAL_CAP_BYTES: u64 = 134_217_728u64
+
+@derive(std.Json)
+priv struct JournalEnvelope {
+    schema_version: u64,
+    checksum: str,
+    state_json: str,
+}
+
+/// Internal persistence boundary. The versioned RestoreService/BackupService contracts do not
+/// change; durable runtimes opt into this service explicitly.
+pub service RestoreJournal {
+    fn migrate() fails { radyard.restore.api.v1.RestoreError }
+    fn load() -> RestoreState fails { radyard.restore.api.v1.RestoreError }
+    fn save(state: RestoreState) fails { radyard.restore.api.v1.RestoreError }
+}
+
+priv fn journal_checksum(bytes: [u8]) -> str { std.enc.hex_str(std.hash.blake3(bytes)) }
+
+pub fn encode_journal(state: RestoreState) -> Result<Vec<u8>, radyard.restore.api.v1.RestoreError> {
+    let state_json = std.json.encode(state);
+    let state_bytes = std.bytes.of_str(state_json);
+    if state_bytes.len() > JOURNAL_CAP_BYTES { return .Err(.ArtifactFailed) }
+    let envelope = JournalEnvelope {
+        schema_version: JOURNAL_SCHEMA_VERSION,
+        checksum: journal_checksum(state_bytes.view_of()),
+        state_json,
+    };
+    let bytes = std.bytes.of_str(std.json.encode(envelope));
+    if bytes.len() > JOURNAL_CAP_BYTES { return .Err(.ArtifactFailed) }
+    .Ok(bytes)
+}
+
+pub fn decode_journal(
+    bytes: [u8],
+) -> Result<RestoreState, radyard.restore.api.v1.RestoreError> {
+    if bytes.len() == 0u64 || bytes.len() > JOURNAL_CAP_BYTES { return .Err(.ArtifactFailed) }
+    let decoded: Result<JournalEnvelope, radyard.restore.api.v1.RestoreError> = try {
+        let envelope: JournalEnvelope = std.json.decode_bytes(bytes)?
+        .Ok(envelope)
+    } catch { _ => .Err(.ArtifactFailed) };
+    let envelope = decoded?;
+    if envelope.schema_version != JOURNAL_SCHEMA_VERSION { return .Err(.ArtifactFailed) }
+    let state_bytes = std.bytes.of_str(envelope.state_json);
+    if journal_checksum(state_bytes.view_of()) != envelope.checksum { return .Err(.ArtifactFailed) }
+    let decoded_state: Result<RestoreState, radyard.restore.api.v1.RestoreError> = try {
+        let state: RestoreState = std.json.decode_bytes(state_bytes.view_of())?
+        .Ok(state)
+    } catch { _ => .Err(.ArtifactFailed) };
+    decoded_state
+}

@@ -28,9 +28,38 @@ pub struct SnapshotArgs {
     pub database_path: str,
 }
 
+/// Portable backup operations. The nested enum keeps these commands separate
+/// from the existing restore administration commands.
+@derive(cli.Command)
+pub enum BackupCommand {
+    @cli.Command(help: "Export a snapshot to a portable backup file")
+    Export {
+        @cli.Command(positional: true, value_name: "SNAPSHOT_ID", help: "Snapshot ID to export")
+        snapshot_id: u64,
+        @cli.Command(positional: true, value_name: "OUTPUT_PATH", help: "Portable backup file to write")
+        output_path: str,
+    },
+    @cli.Command(help: "Validate and show portable backup metadata")
+    Inspect {
+        @cli.Command(positional: true, value_name: "BACKUP_PATH", help: "Portable backup file to inspect")
+        backup_path: str,
+    },
+    @cli.Command(help: "Validate and import a portable backup")
+    Import {
+        @cli.Command(positional: true, value_name: "BACKUP_PATH", help: "Portable backup file to import")
+        backup_path: str,
+        @cli.Command(positional: true, value_name: "DATABASE_PATH", help: "Absolute destination database path")
+        database_path: str,
+        @cli.Command(long: "checksum", value_name: "CHECKSUM", help: "Expected BLAKE3 hexadecimal archive checksum")
+        expected_checksum: Option<str>,
+    },
+}
+
 /// Commands available when the web app cannot be started.
 @derive(cli.Command)
 pub enum CliCommand {
+    @cli.Command(help: "Export, inspect, or import a portable backup")
+    Backup(BackupCommand),
     @cli.Command(help: "Restore a snapshot by numeric ID")
     Restore {
         @cli.Command(positional: true, value_name: "SNAPSHOT_ID", help: "Snapshot ID to restore")
@@ -221,11 +250,53 @@ priv fn run_health(snapshot_id: u64) -> u8 needs { radyard.restore.api.v1.Restor
     }
 }
 
+priv fn run_backup_export(snapshot_id: u64, output_path: str) -> u8 needs { radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let exported = radyard.restore.api.v1.BackupService.export_backup(snapshot_id) catch {
+        error => return report_error("backup export failed", error),
+    }
+    std.sys.Fs.write(output_path.clone(), exported.bytes.clone())?
+    std.sys.Stdio.write_out("backup snapshot=${exported.snapshot_id} path=${output_path} bytes=${exported.bytes.len()} checksum=${exported.checksum} format=${exported.metadata.format} version=${exported.metadata.format_version}\n")?
+    0
+}
+
+priv fn run_backup_inspect(backup_path: str) -> u8 needs { radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(backup_path.clone())?
+    let metadata = radyard.restore.api.v1.BackupService.inspect_backup(bytes.view_of()) catch {
+        error => return report_error("backup inspection failed", error),
+    }
+    std.sys.Stdio.write_out("backup path=${backup_path} format=${metadata.format} version=${metadata.format_version} source_snapshot=${metadata.source_snapshot_id} created_at_ns=${metadata.created_at_ns} entries=${metadata.entry_count} payload_bytes=${metadata.payload_bytes}\n")?
+    std.sys.Stdio.write_out("snapshot app=${metadata.manifest.app_version} engine=${metadata.manifest.engine_commit} database=${metadata.manifest.database_path}\n")?
+    0
+}
+
+priv fn run_backup_import(backup_path: str, database_path: str, expected_checksum: Option<str>) -> u8 needs { radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(backup_path.clone())?
+    let imported = radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
+        bytes,
+        expected_checksum: expected_checksum.clone(),
+        database_path: database_path.clone(),
+    }) catch {
+        error => return report_error("backup import failed", error),
+    }
+    let ready = imported.snapshot.status is .Ready
+    std.sys.Stdio.write_out("backup imported snapshot=${imported.snapshot.id} status=${std.text.show(imported.snapshot.status)} database=${imported.snapshot.manifest.database_path} checksum=${imported.checksum}\n")?
+    if ready { 0 } else { 1 }
+}
+
+priv fn run_backup(command: BackupCommand) -> u8 needs { radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    match command {
+        .Export { snapshot_id, output_path } => run_backup_export(snapshot_id, output_path)?,
+        .Inspect { backup_path } => run_backup_inspect(backup_path)?,
+        .Import { backup_path, database_path, expected_checksum } => run_backup_import(backup_path, database_path, expected_checksum)?,
+    }
+}
+
 /// Execute one parsed command against whichever RestoreService the composition
 /// root provided. Simulated and volatile modes are announced on stderr.
-pub fn execute(command: CliCommand) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn execute(command: CliCommand) -> u8 needs { radyard.restore.api.v1.RestoreService, radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     announce_mode()
     match command {
+        .Backup(command) => run_backup(command)?,
         .Restore { snapshot_id } => run_restore(snapshot_id)?,
         .Snapshot(args) => run_snapshot(args)?,
         .Snapshots => run_snapshots()?,

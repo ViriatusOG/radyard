@@ -1,6 +1,6 @@
 # Installing Radyard
 
-Status: pre-release integration documentation for the Phase 8 `next` branch. Radyard is not yet a production release. The commands below use Blood 0.0.26 and external compiler/package caches; no Docker, Node, or npm runtime is required.
+Status: pre-release integration documentation for the release-gate checkpoint on `next`. Radyard is not yet a production release or an approved production deployment. The commands below use Blood 0.0.26 and external compiler/package caches; no Docker, Node, or npm runtime is required.
 
 ## 1. Supported host baseline
 
@@ -37,7 +37,7 @@ sudo install -d -o radyard -g radyard /var/lib/radyard
 sudo install -d -o radyard -g radyard /var/cache/radyard
 ```
 
-Set `RADYARD_DATA_DIR=/var/lib/radyard` for the preflight disk-space check. Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. The current domain runtimes are volatile/in-memory, so setting this variable does **not** claim that all state is durable or that migrations have been applied. A durable store and live filesystem adapters remain production gates.
+Set `RADYARD_DATA_DIR=/var/lib/radyard` for the preflight disk-space check. Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. The app composition roots currently use volatile/in-memory domain runtimes, so setting this variable does **not** claim that all state is durable or that migrations have been applied. The restore package contains opt-in filesystem journal/artifact adapters, but app selection of `DurableRuntime` remains a deliberate unsupported mode until a public pre-initialization migration boundary is available.
 
 ## 4. Localhost, reverse proxy, and TLS
 
@@ -61,6 +61,7 @@ Set absolute tool paths and external caches, then run the no-GPU gate from the r
 export BLOOD=/path/to/blood-0.0.26
 export BLOOD_CC=/path/to/clang
 export BLOOD_WASM_LD=/path/to/wasm-ld
+export BLOOD_CACHE_DIR=/path/outside/checkout/blood-cache
 export BLOOD_DB=/path/outside/checkout/blood-db
 export BLOOD_PKG_CACHE=/path/outside/checkout/blood-pkgs
 export BLOOD_OFFLINE=1
@@ -103,7 +104,7 @@ Open `/backups` as a user with `ManageRestores`. The page and all backup mutatio
 
 The portable archive has a **128 MiB** cap and contains `database.sqlite` and `fragments.json` entries with BLAKE3 checksums. It is an online-backup envelope, not a raw WAL-file copy. The Base64 form is capped at 178,956,972 bytes before decoding. Archive and adapter errors remain typed and are shown as HTTP errors rather than successful fake restores.
 
-The live server currently composes `UnsupportedRestoreAdapters`; therefore live export/import can fail with explicit unsupported/persistence errors even though deterministic fake composition tests exercise a complete export → inspect → import → restore round trip. No durable restore claim is made until a live database/filesystem adapter and durable journal are composed.
+The live server currently composes `UnsupportedRestoreAdapters`; therefore live export/import can fail with explicit unsupported/persistence errors even though deterministic fake composition tests exercise a complete export → inspect → import → restore round trip. The restore package also provides opt-in `DurableRuntime` and filesystem journal/artifact adapters, but the app roots deliberately remain volatile because the internal journal cannot be named by these apps and must be migrated before `DurableRuntime` initialization. Native `SqliteOnlineBackup.restore_image` remains unsupported.
 
 ## 7. `radctl` limitations
 
@@ -116,15 +117,21 @@ radctl [--simulated] snapshot [OPTIONS] DATABASE_PATH
 radctl [--simulated] restore SNAPSHOT_ID
 radctl [--simulated] rollback
 radctl [--simulated] health SNAPSHOT_ID
+radctl [--simulated] backup export SNAPSHOT_ID OUTPUT_PATH
+radctl [--simulated] backup inspect BACKUP_PATH
+radctl [--simulated] backup import BACKUP_PATH DATABASE_PATH [--checksum CHECKSUM]
 ```
 
-The default composition uses the volatile restore runtime with explicit unsupported participant, health-gate, database-backup, and artifact-store adapters. `--simulated` selects the deterministic in-memory fake and prints a simulated/volatile warning. The current CLI has **no backup export/import subcommands**; portable archive workflows are available through the web façade and public `BackupService`, not through a claimed `radctl backup` command. State does not survive the process, and native `restore_image` plus durable journal migration remain unsupported.
+The default composition uses the volatile restore runtime with explicit unsupported participant, health-gate, database-backup, and artifact-store adapters. `--simulated` selects the deterministic in-memory fake and prints a simulated/volatile warning. Portable archive workflows are available through both the web façade and the `radctl backup` commands. State does not survive the process, and native `restore_image` remains unsupported.
+
+Durable app selection is deliberately unsupported in this checkpoint. Blood 0.0.26 restricts `radyard.restore.internal` to the restore package subtree, so the apps cannot provide the required pre-initialization `RestoreJournal.migrate()` layer. A fresh-data-directory test in `radctl` verifies that the volatile root reports `PersistenceUnsupported`, `Volatile`, and `Unimplemented` without creating a journal. A future public initialization boundary must migrate the journal before providing `DurableRuntime`, invoke `recover()` at startup, and propagate migration/recovery failures. Proposed configuration for that boundary is `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT`, with defaults below `RADYARD_DATA_DIR`; no durable selection is claimed today.
 
 ## 8. Known production gates
 
 Do not promote this pre-release to `main` until the following are addressed and the complete `make verify` gate plus user approval pass:
 
-- Compose and validate durable journal, live snapshot participants, SQLite online-backup, filesystem, artifact, and native `restore_image` adapters.
+- Provide a public pre-initialization journal boundary and compose the existing durable journal/filesystem adapters in the app roots; validate startup migration/recovery and failure propagation.
+- Compose and validate live snapshot participants, SQLite online-backup, filesystem, artifact, and native `restore_image` adapters. The package-level online export/write/verify adapter exists, but native restore remains unsupported.
 - Validate the 128 MiB backup cap, writer contention, active transactions, power-loss recovery, retention, and real SQLite databases.
 - Compose and test live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
 - Validate Radiance, ROCm, AMD GPU, plugin ABI, and model requests on the supported host baseline; this environment has no exposed KFD/DRI hardware.

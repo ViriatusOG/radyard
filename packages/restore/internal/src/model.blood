@@ -1,11 +1,13 @@
 namespace radyard.restore.internal
 
+@derive(std.Json)
 priv struct StoredImage {
     snapshot_id: u64,
     image: Vec<u8>,
 }
 
 /// Volatile journal state. A durable adapter must persist each transition before publishing it.
+@derive(std.Json)
 pub struct RestoreState {
     priv snapshots: Vec<radyard.restore.api.v1.Snapshot> = [],
     priv operations: Vec<radyard.restore.api.v1.RestoreOperation> = [],

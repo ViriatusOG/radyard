@@ -45,10 +45,17 @@ test "unsupported backup has a distinct exit code and diagnostic" {
     assert restore_error_message(error).contains("online-backup")
 }
 
+test "artifact failure uses the operation failure exit code" {
+    let error = radyard.restore.api.v1.RestoreError.ArtifactFailed
+    assert error_exit_code(error) == 1u8
+    assert restore_error_message(error).contains("artifact")
+}
+
 test "default root fails instead of silently simulating a snapshot" {
     provide {
         std.sys.Clock.Fixed,
         CompositionRoot,
+        std.sys.MemFs,
         std.sys.Stdio.Capture,
     } {
         let code = execute(.Snapshot(snapshot_args()))?
@@ -62,6 +69,7 @@ test "simulated fake can create and restore without claiming durability" {
     provide {
         std.sys.Clock.Fixed,
         radyard.restore.fake.Fake,
+        std.sys.MemFs,
         std.sys.Stdio.Capture,
     } {
         let request = radyard.restore.api.v1.SnapshotRequest {
@@ -85,5 +93,104 @@ test "simulated fake can create and restore without claiming durability" {
         assert std.sys.Stdio.Capture.stderr_text()?.contains("simulated")
         assert std.sys.Stdio.Capture.stderr_text()?.contains("volatile")
         assert std.sys.Stdio.Capture.stdout_text()?.contains("status=completed")
+    }
+}
+
+test "nested backup commands parse paths and optional checksum" {
+    let exported = cli.parse<Cli>(["--simulated", "backup", "export", "42", "/tmp/portable.radyard"])?
+    assert exported.command is .Backup(.Export { snapshot_id, output_path }) && snapshot_id == 42u64 && output_path == "/tmp/portable.radyard"
+    let inspected = cli.parse<Cli>(["backup", "inspect", "/tmp/portable.radyard"])?
+    assert inspected.command is .Backup(.Inspect { backup_path }) && backup_path == "/tmp/portable.radyard"
+    let imported = cli.parse<Cli>(["backup", "import", "/tmp/portable.radyard", "/tmp/imported.db", "--checksum", "abc123"])?
+    assert imported.command is .Backup(.Import { backup_path, database_path, expected_checksum })
+        && backup_path == "/tmp/portable.radyard" && database_path == "/tmp/imported.db"
+        && expected_checksum is .Some(checksum) && checksum == "abc123"
+}
+
+test "backup usage errors retain the CLI exit code" {
+    assert usage_code(["backup"]) == 2u8
+    assert usage_code(["backup", "export", "not-a-number", "/tmp/portable.radyard"]) == 2u8
+    assert usage_code(["backup", "import", "/tmp/portable.radyard"]) == 2u8
+}
+
+test "backup commands export inspect and import through the public service" {
+    provide {
+        std.sys.Clock.Fixed,
+        radyard.restore.fake.Fake,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+    } {
+        let request = radyard.restore.api.v1.SnapshotRequest {
+            app_version: "1.0.0",
+            engine_commit: "abc123",
+            engine_build_dir: "/opt/radyard/engine",
+            rocm_version: "6.0",
+            compiler_version: "clang-18",
+            kernel_version: "6.8",
+            generated_config: "",
+            handwritten_config: "",
+            presets: [],
+            model_revisions: [],
+            plugins: [],
+            harnesses: [],
+            database_path: "/var/lib/radyard/radyard.db",
+        }
+        let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(request)?
+        std.sys.Fs.make_dir_all("/backups".clone())?
+        let output = "/backups/portable.radyard".clone()
+        let export_code = execute(.Backup(.Export { snapshot_id: snapshot.id, output_path: output.clone() }))?
+        assert export_code == 0u8
+        let bytes = std.sys.Fs.read(output.clone())?
+        let checksum = std.enc.hex_str(std.hash.blake3(bytes.view_of()))
+        let inspected = radyard.restore.api.v1.BackupService.inspect_backup(bytes.view_of())?
+        assert inspected.source_snapshot_id == snapshot.id
+        let inspect_code = execute(.Backup(.Inspect { backup_path: output.clone() }))?
+        assert inspect_code == 0u8
+        let import_code = execute(.Backup(.Import {
+            backup_path: output.clone(),
+            database_path: "/imported.db".clone(),
+            expected_checksum: .Some(checksum),
+        }))?
+        assert import_code == 0u8
+        let writes = radyard.restore.fake.BackupControl.writes()
+        // The original snapshot capture and the import each write one image.
+        assert writes.len() == 2u64 && writes[1] == "/imported.db"
+        let stdout = std.sys.Stdio.Capture.stdout_text()?
+        assert stdout.contains("backup snapshot=") && stdout.contains("format=radyard-backup")
+            && stdout.contains("backup imported snapshot=") && stdout.contains("database=/imported.db")
+    }
+}
+
+test "backup inspect keeps filesystem failures typed" {
+    provide {
+        std.sys.Clock.Fixed,
+        radyard.restore.fake.Fake,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+    } {
+        let error: Option<std.sys.IoError> = (try execute(.Backup(.Inspect {
+            backup_path: "/missing.radyard".clone(),
+        }))).err()
+        assert error is .Some(std.sys.IoError { kind: .NotFound, .. })
+    }
+}
+
+test "volatile root deliberately rejects durable migration with a fresh data directory" {
+    // Apps cannot name the internal RestoreJournal package. Until a public
+    // initialization boundary is provided, durable selection remains an explicit
+    // unsupported mode rather than a bootstrap that loads before migration.
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("radyard-radctl-volatile")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let journal_path = std.path.join(root, "fresh/restore-journal.json")
+        provide { std.sys.Clock.Fixed, CompositionRoot } {
+            let error: Option<radyard.restore.api.v1.RestoreError> =
+                (try radyard.restore.api.v1.RestoreService.migrate()).err()
+            assert error == .Some(.PersistenceUnsupported)
+            assert radyard.restore.api.v1.RestoreService.persistence() is .Volatile
+            assert radyard.restore.api.v1.RestoreService.durable_status() is .Unimplemented
+            assert !std.sys.Fs.exists(journal_path)?
+        }
     }
 }

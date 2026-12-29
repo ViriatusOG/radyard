@@ -1,6 +1,6 @@
 # Radyard
 
-Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server. This repository is currently in the Phase 1 architecture and workspace-skeleton stage; it is not a production release.
+Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server. This repository contains an integrated pre-release checkpoint on `next`; it is not a production release or an approved production deployment.
 
 ## Approved direction
 
@@ -12,7 +12,7 @@ Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server.
 ## Documentation
 
 - [Build brief](docs/BRIEF.md)
-- [Phase 0 findings](docs/FINDINGS.md)
+- [Research and release-gate findings](docs/FINDINGS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Approved UI design](docs/DESIGN.md)
 - [UI mockup comparison](docs/mockups/README.md)
@@ -26,4 +26,6 @@ All phase work, commits, and pushes belong on `next`. `main` is production-ready
 
 ## Current verification
 
-Phase 0 research and the Phase 1 through Phase 8 checkpoints are implemented. The integrated `make verify` gate passed the architecture check, `blood check`, and 157/157 tests. The preflight, server, and `radctl` binaries build; live smoke returned health 200 with security headers and redirected both the dashboard and `/backups` to first-run setup with 303. Restore snapshots, portable backup export/inspection/checksum-verified import, model downloads/library operations, typed preset YAML/history/validation boundaries, gateway API keys/proxy/quota/usage contracts, trusted plugin installation/activation, health-gated update workflows, BetterBench runs/history/comparisons, harness adapter lifecycle contracts, and the permission-aware playground are covered by deterministic and native tests. Domain runtimes remain explicitly volatile; live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health adapters, BetterBench subprocess, harness CLI/network/systemd, durable journal migration, native `restore_image`, and the live server's restore/backup host adapters remain unsupported or unimplemented. `radctl` currently exposes snapshot/restore/rollback/health commands but no backup export/import subcommands. No hardware, browser E2E, power-loss, or production release pass is claimed yet. See [Installation](docs/INSTALL.md) for the supported baseline, build/run commands, backup workflow, and production gates.
+The Phase 0 research and Phase 1 through Phase 8 checkpoints are historical milestones; the current checkpoint is the release-gate integration on `next`. The integrated offline `make verify` gate passed the architecture check, `blood check`, and 169/169 tests (167 executed, 2 cached). The preflight, server, and `radctl` binaries build, and feasible loopback smoke checks do not constitute browser E2E, hardware validation, portable packaging, or production approval. Restore snapshots, portable backup export/inspection/checksum-verified import (including `radctl backup` commands), model downloads/library operations, typed preset YAML/history/validation boundaries, gateway API keys/proxy/quota/usage contracts, trusted plugin installation/activation, health-gated update workflows, BetterBench runs/history/comparisons, harness adapter lifecycle contracts, and the permission-aware playground are covered by deterministic and native tests.
+
+The restore package now includes opt-in `DurableRuntime`, filesystem journal/artifact adapters, and a native SQLite online-backup adapter. The app composition roots deliberately retain the volatile runtime: Blood 0.0.26 does not allow these apps to name the internal `RestoreJournal` package, and `DurableRuntime` loads state during layer initialization before an app can call `migrate()`. The fresh-data-directory test in `radctl` records the deliberate `PersistenceUnsupported` failure mode instead of hiding that boundary. Native `SqliteOnlineBackup.restore_image` remains explicitly unsupported. Live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health adapters, BetterBench subprocess, harness CLI/network/systemd, and the live server's restore/backup host adapters remain unsupported or unimplemented. No real GPU, browser E2E, external live adapter, power-loss, portable packaging, or production release pass is claimed. See [Installation](docs/INSTALL.md) for the supported baseline, build/run commands, backup workflow, and exact remaining production gates.

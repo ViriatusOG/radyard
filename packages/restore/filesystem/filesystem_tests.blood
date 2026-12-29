@@ -1,0 +1,83 @@
+namespace radyard.restore.filesystem
+
+priv fn request() -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: "1",
+        engine_commit: "commit",
+        engine_build_dir: "/build/one",
+        rocm_version: "rocm",
+        compiler_version: "compiler",
+        kernel_version: "kernel",
+        generated_config: "generated",
+        handwritten_config: "handwritten",
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/tmp/source.db",
+    }
+}
+
+test "filesystem journal round trips state and rejects tampering" {
+    provide { std.sys.MemFs, FilesystemJournal("/journal/state.json") } {
+        radyard.restore.internal.RestoreJournal.migrate()?
+        let state = radyard.restore.internal.restore_state_new();
+        let snapshot = radyard.restore.internal.snapshot_begin(mut state, request(), 42i64)?
+        let image: Vec<u8> = []
+        image.push_bytes(b"online-image")
+        let fragments: Vec<radyard.restore.api.v1.SnapshotFragment> = []
+        fragments.push(radyard.restore.api.v1.SnapshotFragment { participant: "test", payload: "payload" })
+        let _completed = radyard.restore.internal.snapshot_complete_with_image(mut state, snapshot.id, image, fragments)?
+        radyard.restore.internal.RestoreJournal.save(state)?
+        let loaded = radyard.restore.internal.RestoreJournal.load()?
+        assert radyard.restore.internal.snapshot_list(loaded).len() == 1u64
+        let bytes = std.sys.Fs.read("/journal/state.json")?
+        bytes[0] = 0u8
+        std.sys.Fs.write("/journal/state.json", bytes)?
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.internal.RestoreJournal.load()).err()
+        assert error == .Some(.ArtifactFailed)
+    }
+}
+
+test "filesystem artifacts delete only validated paths" {
+    provide { std.sys.MemFs, FilesystemArtifacts("/artifacts") } {
+        std.sys.Fs.make_dir_all("/artifacts/snapshots/1")?
+        std.sys.Fs.write("/artifacts/snapshots/1/data", [1u8])?
+        std.sys.Fs.make_dir_all("/build/one")?
+        std.sys.Fs.write("/build/one/bin", [2u8])?
+        std.sys.Fs.make_dir_all("/plugin")?
+        std.sys.Fs.write("/plugin/one.so", [3u8])?
+        radyard.restore.api.v1.ArtifactStore.delete_snapshot(1u64)?
+        radyard.restore.api.v1.ArtifactStore.delete_installed_build("/build/one")?
+        radyard.restore.api.v1.ArtifactStore.delete_plugin_file("/plugin/one.so")?
+        assert !std.sys.Fs.exists("/artifacts/snapshots/1")?
+        assert !std.sys.Fs.exists("/build/one")?
+        assert !std.sys.Fs.exists("/plugin/one.so")?
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.ArtifactStore.delete_plugin_file("../unsafe")).err()
+        assert error == .Some(.InvalidInput)
+    }
+}
+
+test "filesystem adapters operate on a real temporary directory" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("radyard-restore-filesystem")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let journal_path = std.path.join(root, "journal/state.json")
+        provide { FilesystemJournal(journal_path), FilesystemArtifacts(root) } {
+            radyard.restore.internal.RestoreJournal.migrate()?
+            let state = radyard.restore.internal.restore_state_new();
+            radyard.restore.internal.RestoreJournal.save(state)?
+            let loaded = radyard.restore.internal.RestoreJournal.load()?
+            assert radyard.restore.internal.snapshot_list(loaded).len() == 0u64
+            let snapshot_dir = std.path.join(root, "snapshots/1")
+            std.sys.Fs.make_dir_all(snapshot_dir)?
+            let artifact = std.path.join(snapshot_dir, "data")
+            std.sys.Fs.write(artifact, [1u8])?
+            radyard.restore.api.v1.ArtifactStore.delete_snapshot(1u64)?
+            assert !std.sys.Fs.exists(snapshot_dir)?
+        }
+    }
+}

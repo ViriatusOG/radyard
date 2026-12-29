@@ -1,6 +1,6 @@
 # Radyard architecture
 
-Status: **Phase 8 integrated architecture**. This document defines boundaries and contracts; application code and deterministic integration tests exist, but browser tests, hardware tests, live host adapters, and production release gates remain open.
+Status: **Integrated pre-release architecture on `next`**. This document defines boundaries and contracts; application code and deterministic integration tests exist, but browser tests, hardware tests, live host adapters, durable app composition, portable packaging, and production release gates remain open.
 
 Sources: the saved build brief and the approved Phase 0 findings in [FINDINGS.md](FINDINGS.md). Blood package and effect syntax was checked against Blood 0.0.26's package/effects guides in the local research checkout.
 
@@ -63,6 +63,8 @@ The `<module>` set is exactly `core`, `auth`, `gateway`, `engine`, `models`, `pr
 Package names use dots rather than path separators, for example `radyard.core.api.v1`, `radyard.core`, and `radyard.core.fake`. Each package has a `package.blood`; fetched dependencies are pinned by the applicable `package.lock` files. The workspace pins one exact Blood compiler/toolchain and a deliberately matched standard-library store. Capabilities are declared narrowly on every package; host access is granted only where needed.
 
 Tests are sibling `*_tests.blood` files or inline test blocks, as supported by Blood. Production packages never import another module's `fake` package; tests may use fakes as test-only dependencies and provide them at the root.
+
+The restore subtree additionally contains `internal`, `filesystem`, and `sqlite` package boundaries. `internal` is intentionally visible only within `packages/restore`; applications cannot declare it as a dependency. `filesystem` provides opt-in journal/artifact layers, and `sqlite` provides the native online-backup adapter. These package boundaries do not imply that an app composition root has selected them.
 
 ## 3. Module contracts, persistence, and dependencies
 
@@ -128,9 +130,11 @@ The update flow is download, verify, snapshot through `restore`, apply, health c
 
 Restore owns snapshot metadata and the backup/restore state machine. `SnapshotParticipant` is a public service interface in `restore/api/v1`; engine, models, presets, plugins, benchmark, harness, monitor, and the app composition root provide their own fragments without restore importing their internals. This inversion keeps restore low-level and acyclic. Each participant declares what it captures, what it restores, and how it validates the result. The version 1 `BackupService` adds portable archive export, inspection, and validated import; import registers a snapshot and the existing restore state machine performs the later restore/rollback transition.
 
-The snapshot manifest contains app version, engine source commit and installed build directory, ROCm/compiler/kernel versions, plugin versions and files, generated and hand-written config, presets, harness versions/plugins/lockfiles/configs, and a consistent database backup. Model weights are referenced by revision rather than copied. Restore never deletes the last known good snapshot, never prunes installed builds or plugin files needed by a snapshot, and uses atomic state transitions that survive power loss. `radctl restore` uses the same public restore contract when the web app cannot start.
+The snapshot manifest contains app version, engine source commit and installed build directory, ROCm/compiler/kernel versions, plugin versions and files, generated and hand-written config, presets, harness versions/plugins/lockfiles/configs, and a consistent database backup. Model weights are referenced by revision rather than copied. Restore never deletes the last known good snapshot and never prunes installed builds or plugin files needed by a snapshot. Durable transitions are designed to survive power loss, but power-loss validation and durable app composition remain production gates. `radctl restore` uses the same public restore contract when the web app cannot start.
 
-**SQLite backup qualification.** The application database runs in WAL mode and is backed up with `VACUUM INTO` or the SQLite online backup API, never by raw file copying. Blood's `bsqlite` does not support `VACUUM INTO` or `ATTACH`; the focused Phase 0 probe passed with `export_bytes`, so `export_bytes` is a candidate online-backup mechanism, not an unqualified raw copy. The backup adapter must handle the documented **128 MiB cap**, writer contention (`sql.Error.Busy`), and active-transaction export (`sql.Error.Transaction`). It must commit or roll back the active transaction before export, retry contention with bounded backoff, enforce or explicitly handle the cap, reopen and verify the resulting image, and fail the snapshot rather than silently accepting an incomplete backup. If the cap or concurrency behavior cannot meet the release gate, the implementation must use a verified online-backup alternative or report the blocker; it must not silently substitute a raw WAL file copy.
+**SQLite backup qualification.** The application database runs in WAL mode and is backed up with the SQLite online backup API, never by raw file copying. Blood's `bsqlite` does not support `VACUUM INTO` or `ATTACH`; the native `SqliteOnlineBackup` adapter uses `export_bytes`, retries bounded writer contention, handles active transactions, enforces the **128 MiB cap**, and reopens images for integrity verification. Native `restore_image` remains explicitly `BackupError.Unsupported`. The adapter is package-level and is not silently composed by the current app roots; live database and participant adapters remain production gates.
+
+**Durable initialization boundary.** `DurableRuntime` loads its initial state during layer initialization, while `FilesystemJournal.migrate()` creates and verifies a missing journal. Blood 0.0.26 does not allow `apps/server` or `apps/radctl` to depend on the internal `RestoreJournal` package, so the apps cannot provide the required pre-initialization migration layer without changing that package boundary. The current roots deliberately retain `Runtime` (volatile) and explicit unsupported adapters. A fresh-data-directory `radctl` test records the deliberate `PersistenceUnsupported` failure mode. A future public initialization boundary must call `migrate()` before providing `DurableRuntime`, invoke `recover()` at startup, and propagate migration/recovery failures.
 
 ### `benchmark`
 
@@ -242,13 +246,14 @@ The checker exists and passed as part of the Phase 8 offline `make verify` gate;
 
 ## 8. Test and release gates carried forward
 
-Phase 0 was a conditional Blood go, not a production go. This architecture preserves the remaining gates rather than hiding them:
+Phase 0 was a conditional Blood go, not a production go. The release-gate checkpoint preserves the approved Option B presentation design, existing web route IDs, CLI behavior, and acyclic package boundaries. The exact remaining production gates are:
 
 - Pin a deliberately matched Blood compiler and standard-library store, run native full suites, and resolve the compiler/std-store mismatch.
 - Complete application-level HTTP/SSE/WebSocket, reverse-proxy, and real Radiance integration tests; loopback probes do not prove those integrations.
-- Choose and test glibc or musl packaging and prove portable linking before claiming a self-contained portable binary.
-- Run real-browser E2E for the server-rendered fallback and for optional `ui.web`; keep Playwright or another browser runner dev/CI-only.
-- Review and test the SQLite backup adapter, including the `export_bytes` cap and error cases, before marking snapshots production-ready.
-- Verify Radiance runtime endpoints, KTQ native build/runtime ABI behavior, and hardware behavior on the supported OS/ROCm baselines. Source review and the absence of exposed KFD/DRI devices do not constitute runtime verification.
-
-Phase 8 updated the app/server/web integration and documentation while preserving the approved Option B presentation design and the acyclic package boundaries.
+- Provide a public pre-initialization journal boundary and compose durable journal/filesystem adapters in the app roots; validate startup migration, recovery, and failure propagation.
+- Implement native `SqliteOnlineBackup.restore_image` and compose live restore participants, database, health-gate, and artifact adapters.
+- Compose and validate live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
+- Validate Radiance, ROCm, AMD GPU, plugin ABI, model requests, concurrent writers, retention, and power-loss recovery on the supported host baseline; this environment has no exposed KFD/DRI hardware.
+- Test the reverse proxy, HTTPS, real browser interactions, streaming/cancellation, accessibility, and untrusted report rendering; no browser E2E is claimed.
+- Choose and test glibc/musl packaging and audit `libargon2` deployment packaging; no portable packaging or production approval is claimed.
+- Run clean-install/upgrade tests and the full production suite, then obtain user approval for promotion to `main`.

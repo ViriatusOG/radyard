@@ -44,13 +44,13 @@ pub enum BackupError {
 /// Blood 0.0.26 `sql.sqlite.Sqlite.export_bytes` hard limit (128 MiB).
 pub const SQLITE_EXPORT_CAP_BYTES: u64 = 134_217_728u64
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum SnapshotStatus { Capturing, Ready, Failed }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum RestoreKind { Restore, Rollback }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum RestoreStatus { Pending, Running, Completed, RolledBack, Failed, Interrupted }
 
 /// A referenced file is never copied into a snapshot unless a participant explicitly captures it.
@@ -175,7 +175,7 @@ pub struct BackupImportResult {
     pub checksum: str,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Snapshot {
     pub id: u64,
     pub manifest: SnapshotManifest,
@@ -184,7 +184,7 @@ pub struct Snapshot {
     pub last_known_good: bool,
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct RestoreOperation {
     pub id: u64,
     pub snapshot_id: u64,
