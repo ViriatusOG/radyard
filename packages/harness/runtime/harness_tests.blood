@@ -1,7 +1,31 @@
 namespace radyard.harness.runtime
 
-test "harness runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.harness.api.v1.HarnessService.status() is .Unimplemented
+test "harness runtime exposes explicit unsupported live and durable adapters" {
+    provide { std.sys.Clock.Fixed, UnsupportedLive } {
+        assert radyard.harness.api.v1.HarnessService.status() is .Ready
+        assert radyard.harness.api.v1.HarnessService.live_status() is .Unimplemented
+        assert radyard.harness.api.v1.HarnessService.persistence() is .Volatile
+        assert radyard.harness.api.v1.HarnessService.durable_status() is .Unimplemented
+        let migrate_rejected: bool = try {
+            radyard.harness.api.v1.HarnessService.migrate()?
+            false
+        } catch {
+            radyard.harness.api.v1.HarnessError.PersistenceUnsupported => true,
+            _ => ?,
+        }
+        assert migrate_rejected
+        let cli_rejected: bool = try {
+            radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+                operation: .Detect,
+                manifest: radyard.harness.api.v1.deepseek_harness_manifest(),
+                installation: .None,
+                payload: "".clone(),
+            })?
+            false
+        } catch {
+            radyard.harness.api.v1.HarnessError.Unsupported => true,
+            _ => ?,
+        }
+        assert cli_rejected
     }
 }

@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 43u64
+        assert routes.len() == 62u64
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
         assert routes[24].path == "/restore/rollback" && routes[24].permission == .Some(.ManageRestores)
@@ -28,6 +28,11 @@ test "web runtime exposes the complete route contract" {
         assert routes[29].path == "/plugins" && routes[29].permission == .Some(.ReadDashboard)
         assert routes[30].path == "/plugins/sources" && routes[30].permission == .Some(.ManagePlugins)
         assert routes[42].path == "/gateway/proxy" && routes[42].permission == .Some(.ManageUsers)
+        assert routes[43].path == "/benchmarks" && routes[43].permission == .Some(.ManageBenchmarks)
+        assert routes[44].path == "/benchmarks/runs" && routes[44].permission == .Some(.ManageBenchmarks)
+        assert routes[49].path == "/harnesses" && routes[49].permission == .Some(.UseHarnesses)
+        assert routes[51].path == "/harnesses/install" && routes[51].permission == .Some(.ManageHarnesses)
+        assert routes[61].path == "/harnesses/data" && routes[61].permission == .Some(.UseHarnesses)
     }
 }
 
@@ -169,5 +174,27 @@ test "Phase 6 routes preserve CSRF permissions and simulated labels" {
         assert checked.status == 200u16 && body_text(checked).contains("Update check completed") && body_text(checked).contains("Simulated")
         let connected = http.call(.Post, "/connect/keys", admin_headers(), "csrf_token=csrf-probe&app_name=probe-app")
         assert connected.status == 200u16 && body_text(connected).contains("Application connected") && body_text(connected).contains("rd_probe")
+    }
+}
+
+test "Phase 7 routes preserve CSRF permissions and honest labels" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let benchmarks = http.call(.Get, "/benchmarks", admin_headers())
+        assert benchmarks.status == 200u16
+        assert body_text(benchmarks).contains("Benchmarks") && body_text(benchmarks).contains("Simulated") && body_text(benchmarks).contains("Volatile")
+        assert http.call(.Get, "/benchmarks", viewer_headers()).status == 403u16
+        assert http.call(.Post, "/benchmarks/runs", admin_headers(), "csrf_token=wrong").status == 403u16
+        let benchmark_mutation = http.call(.Post, "/benchmarks/runs", admin_headers(), "csrf_token=csrf-probe")
+        assert benchmark_mutation.status == 503u16 && body_text(benchmark_mutation).contains("Unsupported")
+
+        let harnesses = http.call(.Get, "/harnesses", admin_headers())
+        assert harnesses.status == 200u16
+        assert body_text(harnesses).contains("Harnesses") && body_text(harnesses).contains("Simulated") && body_text(harnesses).contains("Volatile")
+        assert http.call(.Get, "/harnesses", viewer_headers()).status == 403u16
+        assert http.call(.Post, "/harnesses/start", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+        assert http.call(.Post, "/harnesses/start", admin_headers(), "csrf_token=wrong").status == 403u16
+        let harness_mutation = http.call(.Post, "/harnesses/start", admin_headers(), "csrf_token=csrf-probe&harness_id=deepseek-harness")
+        assert harness_mutation.status == 503u16 && body_text(harness_mutation).contains("Unsupported")
+        assert http.call(.Post, "/harnesses/install", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
     }
 }

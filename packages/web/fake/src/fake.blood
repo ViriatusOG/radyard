@@ -330,8 +330,8 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn updates() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn plugins() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn restore() -> radyard.app.api.v1.OperationStatus { .Simulated }
-    fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn benchmark() -> radyard.app.api.v1.OperationStatus { .Simulated }
+    fn harness() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn model_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
     fn model_network_status() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn search_models(query: radyard.app.api.v1.SearchQuery) -> Vec<radyard.app.api.v1.ModelSearchResult> fails { radyard.app.api.v1.ModelsError } {
@@ -485,6 +485,12 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else if session_token == "viewer-session" && permission is .ManageUpdates {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManageHarnesses {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManageBenchmarks {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .UseHarnesses {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else {
             radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
         }
@@ -616,6 +622,135 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
                 radyard.app.api.v1.ViewRow { label: "Gateway persistence", value: "Volatile" },
                 radyard.app.api.v1.ViewRow { label: "Base URL", value: "http://127.0.0.1:8080/v1" },
                 radyard.app.api.v1.ViewRow { label: "API key", value: "rd_probe" },
+            ],
+        }
+    }
+    fn benchmark_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn benchmark_live_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn benchmark_durable_status() -> radyard.app.api.v1.OperationStatus { .Unsupported }
+    fn benchmark_restore_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn migrate_benchmarks() fails { radyard.app.api.v1.BenchmarkError } { fail radyard.app.api.v1.BenchmarkError.PersistenceUnsupported }
+    fn benchmark_environment() -> radyard.app.api.v1.BenchmarkEnvironment fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn prepare_benchmark_run(request: radyard.app.api.v1.BenchmarkRunRequest, affected: radyard.app.api.v1.BenchmarkQuietGpuContext) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn confirm_benchmark_run(run_id: u64, confirmation: radyard.app.api.v1.BenchmarkQuietGpuConfirmation) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn execute_benchmark_run(run_id: u64) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn cancel_benchmark_run(run_id: u64) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn get_benchmark_run(run_id: u64) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.NotFound
+    }
+    fn list_benchmark_runs() -> Vec<radyard.app.api.v1.BenchmarkRun> { [] }
+    fn benchmark_history(model: str, limit: u64) -> Vec<radyard.app.api.v1.BenchmarkRun> { [] }
+    fn get_benchmark_reports(run_id: u64) -> Vec<radyard.app.api.v1.BenchmarkRetainedReport> fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.NotFound
+    }
+    fn admit_benchmark_request(request: radyard.app.api.v1.BenchmarkAdmissionRequest) -> radyard.app.api.v1.BenchmarkRequestDecision {
+        radyard.app.api.v1.BenchmarkRequestDecision { allowed: false, reason: .Some(radyard.app.api.v1.BenchmarkError.Unsupported) }
+    }
+    fn compare_benchmark_runs(left_run_id: u64, right_run_id: u64) -> radyard.app.api.v1.BenchmarkComparison fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.NotFound
+    }
+    fn run_benchmark_ab(request: radyard.app.api.v1.BenchmarkAbRequest) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn benchmark_tuning_queue(requests: Vec<radyard.app.api.v1.BenchmarkRunRequest>, affected: radyard.app.api.v1.BenchmarkQuietGpuContext, confirmed_by: str) -> radyard.app.api.v1.BenchmarkTuningResult fails { radyard.app.api.v1.BenchmarkError } {
+        fail radyard.app.api.v1.BenchmarkError.Unsupported
+    }
+    fn harness_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn harness_live_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn harness_durable_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn migrate_harnesses() fails { radyard.app.api.v1.HarnessError } { fail radyard.app.api.v1.HarnessError.PersistenceUnsupported }
+    fn harness_principal(session_token: str) -> radyard.app.api.v1.HarnessPrincipal fails { radyard.app.api.v1.AuthError } {
+        if session_token == "session-probe" {
+            radyard.app.api.v1.HarnessPrincipal { subject: "admin".clone(), admin: true, can_use_harness: true }
+        } else if session_token == "viewer-session" {
+            radyard.app.api.v1.HarnessPrincipal { subject: "viewer".clone(), admin: false, can_use_harness: false }
+        } else {
+            fail radyard.app.api.v1.AuthError.InvalidSession
+        }
+    }
+    fn register_harness_adapter(principal: radyard.app.api.v1.HarnessPrincipal, manifest: radyard.app.api.v1.HarnessAdapterManifest) -> radyard.app.api.v1.HarnessAdapterManifest fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn detect_harness(principal: radyard.app.api.v1.HarnessPrincipal, harness_id: str) -> radyard.app.api.v1.HarnessDetectionResult fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn install_harness(principal: radyard.app.api.v1.HarnessPrincipal, request: radyard.app.api.v1.HarnessInstallRequest) -> radyard.app.api.v1.HarnessInstallation fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn list_harness_installations() -> Vec<radyard.app.api.v1.HarnessInstallation> { [] }
+    fn active_harness_installation(harness_id: str) -> Option<radyard.app.api.v1.HarnessInstallation> { .None }
+    fn configure_harness(principal: radyard.app.api.v1.HarnessPrincipal, request: radyard.app.api.v1.HarnessConfigureRequest) -> radyard.app.api.v1.HarnessProfile fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn start_harness(principal: radyard.app.api.v1.HarnessPrincipal, harness_id: str) -> radyard.app.api.v1.HarnessOperationReceipt fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn stop_harness(principal: radyard.app.api.v1.HarnessPrincipal, harness_id: str) -> radyard.app.api.v1.HarnessOperationReceipt fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn harness_health(principal: radyard.app.api.v1.HarnessPrincipal, harness_id: str) -> radyard.app.api.v1.HarnessHealth fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn harness_version(principal: radyard.app.api.v1.HarnessPrincipal, harness_id: str) -> radyard.app.api.v1.HarnessVersionResult fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn list_harness_releases(harness_id: str) -> Vec<radyard.app.api.v1.HarnessRelease> fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn update_harness(principal: radyard.app.api.v1.HarnessPrincipal, request: radyard.app.api.v1.HarnessUpdateRequest) -> radyard.app.api.v1.HarnessUpdateResult fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn harness_plugin_operation(principal: radyard.app.api.v1.HarnessPrincipal, request: radyard.app.api.v1.HarnessPluginOperationRequest) -> radyard.app.api.v1.HarnessPluginOperationResult fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn list_harness_plugins(harness_id: str) -> Vec<radyard.app.api.v1.HarnessPlugin> { [] }
+    fn list_harness_profiles(harness_id: str) -> Vec<radyard.app.api.v1.HarnessProfile> { [] }
+    fn record_harness_data(principal: radyard.app.api.v1.HarnessPrincipal, data: radyard.app.api.v1.HarnessData) -> radyard.app.api.v1.HarnessData fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn list_harness_data(harness_id: str) -> Vec<radyard.app.api.v1.HarnessData> { [] }
+    fn snapshot_harness(principal: radyard.app.api.v1.HarnessPrincipal, harness_id: str) -> radyard.app.api.v1.HarnessSnapshot fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn restore_harness_snapshot(principal: radyard.app.api.v1.HarnessPrincipal, request: radyard.app.api.v1.HarnessRestoreRequest) -> radyard.app.api.v1.HarnessRestoreResult fails { radyard.app.api.v1.HarnessError } {
+        fail radyard.app.api.v1.HarnessError.Unsupported
+    }
+    fn benchmark_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Simulated
+            title: "Benchmarks"
+            description: "Simulated benchmark data; persistence=Volatile; live=Unimplemented; durable=Unsupported.".clone()
+            rows: [
+                radyard.app.api.v1.ViewRow { label: "Benchmark operation", value: "Simulated" },
+                radyard.app.api.v1.ViewRow { label: "Benchmark live adapter", value: "Unimplemented" },
+                radyard.app.api.v1.ViewRow { label: "Benchmark persistence", value: "Volatile" },
+                radyard.app.api.v1.ViewRow { label: "Benchmark durable artifacts", value: "Unsupported" },
+                radyard.app.api.v1.ViewRow { label: "Benchmark runs", value: "No runs recorded; no live benchmark result is claimed." },
+            ],
+        }
+    }
+    fn harness_view() -> radyard.app.api.v1.ViewModel {
+        radyard.app.api.v1.ViewModel {
+            status: .Simulated
+            title: "Harnesses"
+            description: "Simulated harness data; persistence=Volatile; live=Unimplemented; durable=Unimplemented.".clone()
+            rows: [
+                radyard.app.api.v1.ViewRow { label: "Harness operation", value: "Simulated" },
+                radyard.app.api.v1.ViewRow { label: "Harness live adapters", value: "Unimplemented" },
+                radyard.app.api.v1.ViewRow { label: "Harness persistence", value: "Volatile" },
+                radyard.app.api.v1.ViewRow { label: "Harness durable state", value: "Unimplemented" },
+                radyard.app.api.v1.ViewRow { label: "Harness adapters", value: "No adapters registered; no live harness is claimed." },
+                radyard.app.api.v1.ViewRow { label: "Harness installations", value: "No installations recorded; volatile state is not durable." },
             ],
         }
     }

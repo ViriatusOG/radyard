@@ -1,7 +1,27 @@
 namespace radyard.benchmark.runtime
 
-test "benchmark runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.benchmark.api.v1.BenchmarkService.status() is .Unimplemented
+test "benchmark runtime reports volatile simulated state and unsupported adapters" {
+    provide { Runtime, UnsupportedAdapters } {
+        assert radyard.benchmark.api.v1.BenchmarkService.status() is .Simulated
+        assert radyard.benchmark.api.v1.BenchmarkService.live_status() is .Unimplemented
+        assert radyard.benchmark.api.v1.BenchmarkService.persistence() is .Volatile
+        assert radyard.benchmark.api.v1.BenchmarkService.durable_status() is .Unsupported
+        assert radyard.benchmark.api.v1.BenchmarkService.restore_status() is .Unimplemented
+        let environment_rejected: bool = try {
+            let _ = radyard.benchmark.api.v1.BenchmarkService.environment()?
+            false
+        } catch {
+            radyard.benchmark.api.v1.BenchmarkError.Unsupported => true,
+            err => fail err,
+        }
+        assert environment_rejected
+        let migration_rejected: bool = try {
+            radyard.benchmark.api.v1.BenchmarkService.migrate()?
+            false
+        } catch {
+            radyard.benchmark.api.v1.BenchmarkError.PersistenceUnsupported => true,
+            _ => ?,
+        }
+        assert migration_rejected
     }
 }

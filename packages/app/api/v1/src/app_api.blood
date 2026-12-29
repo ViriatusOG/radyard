@@ -81,6 +81,8 @@ pub enum Permission {
     ManageUpdates
     ManageRestores
     ManageHarnesses
+    ManageBenchmarks
+    UseHarnesses
     ReadAudit
     ReadMetrics
 }
@@ -248,6 +250,42 @@ pub service AppApi {
     fn restore_snapshot(snapshot_id: u64) -> RestoreResult fails { RestoreError }
     fn rollback() -> RestoreResult fails { RestoreError }
 
+    // Benchmark use cases cross the façade as application-owned DTOs. Operation,
+    // live-adapter, durable, restore, and persistence statuses remain separate.
+    fn benchmark_persistence() -> PersistenceStatus
+    fn benchmark_live_status() -> OperationStatus
+    fn benchmark_durable_status() -> OperationStatus
+    fn benchmark_restore_status() -> OperationStatus
+    fn migrate_benchmarks() fails { BenchmarkError }
+    fn benchmark_environment() -> BenchmarkEnvironment fails { BenchmarkError }
+    fn prepare_benchmark_run(
+        request: BenchmarkRunRequest,
+        affected: BenchmarkQuietGpuContext,
+    ) -> BenchmarkRun fails { BenchmarkError }
+    fn confirm_benchmark_run(
+        run_id: u64,
+        confirmation: BenchmarkQuietGpuConfirmation,
+    ) -> BenchmarkRun fails { BenchmarkError }
+    fn execute_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn cancel_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn get_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn list_benchmark_runs() -> Vec<BenchmarkRun>
+    fn benchmark_history(model: str, limit: u64) -> Vec<BenchmarkRun>
+    fn get_benchmark_reports(run_id: u64) -> Vec<BenchmarkRetainedReport> fails { BenchmarkError }
+    fn admit_benchmark_request(
+        request: BenchmarkAdmissionRequest,
+    ) -> BenchmarkRequestDecision
+    fn compare_benchmark_runs(
+        left_run_id: u64,
+        right_run_id: u64,
+    ) -> BenchmarkComparison fails { BenchmarkError }
+    fn run_benchmark_ab(request: BenchmarkAbRequest) -> BenchmarkRun fails { BenchmarkError }
+    fn benchmark_tuning_queue(
+        requests: Vec<BenchmarkRunRequest>,
+        affected: BenchmarkQuietGpuContext,
+        confirmed_by: str,
+    ) -> BenchmarkTuningResult fails { BenchmarkError }
+
     // Gateway use cases cross the façade as web-facing DTOs. The composition root
     // supplies the authenticated user ID and translates all domain errors.
     fn create_gateway_key(request: GatewayCreateApiKeyRequest) -> GatewayIssuedApiKey fails { GatewayError }
@@ -293,6 +331,73 @@ pub service AppApi {
         request: PluginActivationRequest,
     ) -> PluginActivationResult fails { PluginError }
 
+    // Harness use cases use a server-resolved principal. Install, configuration,
+    // plugin, snapshot, and restore mutations additionally require admin; start,
+    // stop, health, version, detection, and data use require UseHarnesses.
+    fn harness_persistence() -> PersistenceStatus
+    fn harness_live_status() -> OperationStatus
+    fn harness_durable_status() -> OperationStatus
+    fn migrate_harnesses() fails { HarnessError }
+    fn harness_principal(session_token: str) -> HarnessPrincipal fails { AuthError }
+    fn register_harness_adapter(
+        principal: HarnessPrincipal,
+        manifest: HarnessAdapterManifest,
+    ) -> HarnessAdapterManifest fails { HarnessError }
+    fn detect_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessDetectionResult fails { HarnessError }
+    fn install_harness(
+        principal: HarnessPrincipal,
+        request: HarnessInstallRequest,
+    ) -> HarnessInstallation fails { HarnessError }
+    fn list_harness_installations() -> Vec<HarnessInstallation>
+    fn active_harness_installation(harness_id: str) -> Option<HarnessInstallation>
+    fn configure_harness(
+        principal: HarnessPrincipal,
+        request: HarnessConfigureRequest,
+    ) -> HarnessProfile fails { HarnessError }
+    fn start_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessOperationReceipt fails { HarnessError }
+    fn stop_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessOperationReceipt fails { HarnessError }
+    fn harness_health(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessHealth fails { HarnessError }
+    fn harness_version(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessVersionResult fails { HarnessError }
+    fn list_harness_releases(harness_id: str) -> Vec<HarnessRelease> fails { HarnessError }
+    fn update_harness(
+        principal: HarnessPrincipal,
+        request: HarnessUpdateRequest,
+    ) -> HarnessUpdateResult fails { HarnessError }
+    fn harness_plugin_operation(
+        principal: HarnessPrincipal,
+        request: HarnessPluginOperationRequest,
+    ) -> HarnessPluginOperationResult fails { HarnessError }
+    fn list_harness_plugins(harness_id: str) -> Vec<HarnessPlugin>
+    fn list_harness_profiles(harness_id: str) -> Vec<HarnessProfile>
+    fn record_harness_data(
+        principal: HarnessPrincipal,
+        data: HarnessData,
+    ) -> HarnessData fails { HarnessError }
+    fn list_harness_data(harness_id: str) -> Vec<HarnessData>
+    fn snapshot_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessSnapshot fails { HarnessError }
+    fn restore_harness_snapshot(
+        principal: HarnessPrincipal,
+        request: HarnessRestoreRequest,
+    ) -> HarnessRestoreResult fails { HarnessError }
+
     // Update use cases retain candidate/run status and persistence distinctions.
     fn configure_update_channel(config: UpdateSourceConfig) -> UpdateChannel fails { UpdateError }
     fn set_update_schedule(channel_id: str, schedule: UpdateSchedule) -> UpdateChannel fails { UpdateError }
@@ -325,6 +430,8 @@ pub service AppApi {
     fn plugins_view() -> ViewModel
     fn restore_view() -> ViewModel
     fn connect_view() -> ViewModel
+    fn benchmark_view() -> ViewModel
+    fn harness_view() -> ViewModel
 
     // Model and preset use cases cross the façade as web-facing DTOs. The server
     // owns all domain imports and translations; web never imports a domain API.

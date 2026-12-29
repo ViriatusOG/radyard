@@ -20,3 +20,16 @@ test "auth api v1 fake contract covers setup session permission and audit" {
         assert !PermissionService.authorize(login.session_token, .ManageUsers, Option.None).allowed
     }
 }
+
+test "auth api v1 separates benchmark management and harness use permissions" {
+    assert role_permissions(.Admin).contains(.ManageBenchmarks)
+    assert role_permissions(.Admin).contains(.UseHarnesses)
+    assert role_permissions(.Admin).contains(.ManageHarnesses)
+    assert role_permissions(.Operator).contains(.ManageBenchmarks)
+    assert role_permissions(.Operator).contains(.UseHarnesses)
+    assert !role_permissions(.Operator).contains(.ManageHarnesses)
+    assert role_permissions(.User).contains(.UseHarnesses)
+    assert !role_permissions(.User).contains(.ManageBenchmarks)
+    assert !role_permissions(.Viewer).contains(.UseHarnesses)
+    assert !role_permissions(.Viewer).contains(.ManageBenchmarks)
+}

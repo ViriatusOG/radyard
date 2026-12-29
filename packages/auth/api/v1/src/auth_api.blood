@@ -21,6 +21,8 @@ pub enum Permission {
     ManageUpdates
     ManageRestores
     ManageHarnesses
+    ManageBenchmarks
+    UseHarnesses
     ReadAudit
     ReadMetrics
 }
@@ -152,6 +154,8 @@ pub fn role_permissions(role: Role) -> Vec<Permission> {
             out.push(.ManageUpdates)
             out.push(.ManageRestores)
             out.push(.ManageHarnesses)
+            out.push(.ManageBenchmarks)
+            out.push(.UseHarnesses)
             out.push(.ReadAudit)
             out.push(.ReadMetrics)
         }
@@ -163,6 +167,8 @@ pub fn role_permissions(role: Role) -> Vec<Permission> {
             out.push(.ManagePresets)
             out.push(.UseModels)
             out.push(.LoadModels)
+            out.push(.ManageBenchmarks)
+            out.push(.UseHarnesses)
             out.push(.ReadMetrics)
         }
         Role.User => {
@@ -170,6 +176,7 @@ pub fn role_permissions(role: Role) -> Vec<Permission> {
             out.push(.ReadModels)
             out.push(.ReadPresets)
             out.push(.UseModels)
+            out.push(.UseHarnesses)
         }
         Role.Viewer => {
             out.push(.ReadDashboard)

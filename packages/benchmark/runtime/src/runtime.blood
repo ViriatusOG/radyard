@@ -1,6 +1,763 @@
 namespace radyard.benchmark.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.benchmark.api.v1.BenchmarkService {
-    fn status() -> radyard.benchmark.api.v1.OperationStatus { .Unimplemented }
+priv fn now_ns() -> i64 needs { radyard.benchmark.api.v1.BenchmarkClock } {
+    radyard.benchmark.api.v1.BenchmarkClock.now_ns()
+}
+
+priv fn environment_effect() -> Result<radyard.benchmark.api.v1.EnvironmentMetadata, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BetterBenchSubprocess }
+{
+    try {
+        let value = radyard.benchmark.api.v1.BetterBenchSubprocess.environment()?
+        .Ok(value)
+    } catch { err => .Err(err) }
+}
+
+priv fn run_effect(execution: radyard.benchmark.api.v1.BetterBenchExecution) -> Result<radyard.benchmark.api.v1.BetterBenchOutput, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BetterBenchSubprocess }
+{
+    try {
+        let value = radyard.benchmark.api.v1.BetterBenchSubprocess.run(execution)?
+        .Ok(value)
+    } catch { err => .Err(err) }
+}
+
+priv fn ab_effect(execution: radyard.benchmark.api.v1.AbExecution) -> Result<radyard.benchmark.api.v1.AbOutput, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BetterBenchSubprocess }
+{
+    try {
+        let value = radyard.benchmark.api.v1.BetterBenchSubprocess.ab(execution)?
+        .Ok(value)
+    } catch { err => .Err(err) }
+}
+
+priv fn send_effect(request: radyard.benchmark.api.v1.BenchmarkTransportRequest) -> Result<radyard.benchmark.api.v1.BenchmarkTransportResponse, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BenchmarkTransport }
+{
+    try {
+        let value = radyard.benchmark.api.v1.BenchmarkTransport.send(request)?
+        .Ok(value)
+    } catch { err => .Err(err) }
+}
+
+priv fn snapshot_effect() -> Result<radyard.benchmark.api.v1.BenchmarkFleet, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BenchmarkModelControl }
+{
+    try {
+        let value = radyard.benchmark.api.v1.BenchmarkModelControl.snapshot()?
+        .Ok(value)
+    } catch { err => .Err(err) }
+}
+
+priv fn control_effect(model: str, action: radyard.benchmark.api.v1.BenchmarkModelAction, wait: bool) -> Result<radyard.benchmark.api.v1.BenchmarkModelState, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BenchmarkModelControl }
+{
+    try {
+        let value = radyard.benchmark.api.v1.BenchmarkModelControl.control(model, action, wait)?
+        .Ok(value)
+    } catch { err => .Err(err) }
+}
+
+priv fn write_effect(path: str, content: str) -> Result<(), radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BenchmarkFileSystem }
+{
+    try {
+        radyard.benchmark.api.v1.BenchmarkFileSystem.write(path, content)?
+        .Ok(())
+    } catch { err => .Err(err) }
+}
+
+priv fn load_run(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run_id: u64,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError> {
+    state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError> {
+        radyard.benchmark.internal.benchmark_get_run(st, run_id)
+    })
+}
+
+priv fn store_run(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run: radyard.benchmark.api.v1.BenchmarkRun,
+) -> Result<(), radyard.benchmark.api.v1.BenchmarkError> {
+    state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> Result<(), radyard.benchmark.api.v1.BenchmarkError> {
+        radyard.benchmark.internal.benchmark_update_run(mut st, run)
+    })
+}
+
+priv fn insert_run(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run: radyard.benchmark.api.v1.BenchmarkRun,
+) {
+    state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> () {
+        radyard.benchmark.internal.benchmark_insert_run(mut st, run)
+    })
+}
+
+priv fn block_cards(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    cards: Vec<str>,
+) {
+    state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> () {
+        radyard.benchmark.internal.benchmark_block_cards(mut st, cards)
+    })
+}
+
+priv fn unblock_cards(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    cards: Vec<str>,
+) {
+    state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> () {
+        radyard.benchmark.internal.benchmark_unblock_cards(mut st, cards)
+    })
+}
+
+priv fn mark_failed(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run_id: u64,
+    error: radyard.benchmark.api.v1.BenchmarkError,
+) needs { radyard.benchmark.api.v1.BenchmarkClock } {
+    let existing = load_run(state, run_id)
+    let .Ok(run) = existing else { return }
+    let failed = run.clone()
+    failed.status = .Failed
+    failed.error = .Some(error)
+    failed.updated_at_ns = now_ns()
+    let _stored = store_run(state, failed.clone())
+    unblock_cards(state, failed.quiet_review.cards.clone())
+}
+
+priv fn execution_for(
+    run_id: u64,
+    request: radyard.benchmark.api.v1.BenchmarkRunRequest,
+    preset: radyard.benchmark.api.v1.BenchmarkPreset,
+    environment: radyard.benchmark.api.v1.EnvironmentMetadata,
+    note: str,
+    out_dir: str,
+) -> radyard.benchmark.api.v1.BetterBenchExecution {
+    radyard.benchmark.api.v1.BetterBenchExecution {
+        run_id,
+        model: request.model.clone(),
+        preset: preset.clone(),
+        phases: request.phases.clone(),
+        pass_mode: request.pass_mode,
+        passes: request.passes,
+        concurrency: request.concurrency,
+        endpoint: request.endpoint.clone(),
+        api_key: request.api_key.clone(),
+        note: note.clone(),
+        out_dir: out_dir.clone(),
+        environment: environment.clone(),
+    }
+}
+
+priv fn prepare_run_impl(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    request: radyard.benchmark.api.v1.BenchmarkRunRequest,
+    affected: radyard.benchmark.api.v1.QuietGpuContext,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BenchmarkClock }
+{
+    let validation = radyard.benchmark.api.v1.validate_run_request(request.clone())
+    if validation is .Err(err) { return .Err(err) }
+    let at_ns = now_ns()
+    state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError> {
+        let id = radyard.benchmark.internal.benchmark_allocate_id(mut st)
+        let run = radyard.benchmark.api.v1.BenchmarkRun {
+            id,
+            status: .AwaitingConfirmation,
+            kind: .Standard,
+            request: request.clone(),
+            ab_right: .None,
+            ab_conditions: .None,
+            quiet_review: radyard.benchmark.api.v1.quiet_review(request.clone(), affected.clone()),
+            confirmed_by: "".clone(),
+            created_at_ns: at_ns,
+            updated_at_ns: at_ns,
+            note: radyard.benchmark.api.v1.build_run_note(request.clone()),
+            results: [],
+            reports: [],
+            error: .None,
+        }
+        radyard.benchmark.internal.benchmark_insert_run(mut st, run.clone())
+        .Ok(run)
+    })
+}
+
+priv fn confirm_run_impl(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run_id: u64,
+    confirmation: radyard.benchmark.api.v1.QuietGpuConfirmation,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError>
+    needs { radyard.benchmark.api.v1.BenchmarkClock }
+{
+    let existing = load_run(state, run_id)
+    let run = match existing {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    if !(run.status is .AwaitingConfirmation) { return .Err(.InvalidTransition) }
+    if confirmation.run_id != run_id || !confirmation.confirmed || confirmation.confirmed_by.is_empty() {
+        return .Err(.ConfirmationRequired)
+    }
+    let at_ns = now_ns()
+    let confirmed = run.clone()
+    confirmed.status = .Running
+    confirmed.confirmed_by = confirmation.confirmed_by.clone()
+    confirmed.updated_at_ns = at_ns
+    let stored = store_run(state, confirmed.clone())
+    if stored is .Err(err) { return .Err(err) }
+    block_cards(state, confirmed.quiet_review.cards.clone())
+    .Ok(confirmed)
+}
+
+priv fn execute_run_impl(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run_id: u64,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError>
+    needs {
+        radyard.benchmark.api.v1.BenchmarkClock,
+        radyard.benchmark.api.v1.BetterBenchSubprocess,
+        radyard.benchmark.api.v1.BenchmarkTransport,
+        radyard.benchmark.api.v1.BenchmarkFileSystem,
+    }
+{
+    let existing = load_run(state, run_id)
+    let run = match existing {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    if !(run.status is .Running) { return .Err(.InvalidTransition) }
+    let environment = match environment_effect() {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    let validation = radyard.benchmark.api.v1.validate_environment(environment.clone())
+    if validation is .Err(err) { return .Err(err) }
+    let completed = run.clone()
+    for preset in run.request.presets {
+        let request_id: str = "benchmark-${run_id}-${preset.name}".clone()
+        let body: str = "{\"model\":\"".clone()
+        body.push(run.request.model.name.clone())
+        body.push("\",\"messages\":[],\"max_tokens\":1,\"stream\":false}")
+        let warmup = match send_effect(radyard.benchmark.api.v1.BenchmarkTransportRequest {
+            request_id: request_id.clone(),
+            model: run.request.model.name.clone(),
+            path: "/v1/chat/completions".clone(),
+            body: body.clone(),
+            api_key: run.request.api_key.clone(),
+        }) {
+            .Ok(value) => value,
+            .Err(err) => return .Err(err),
+        }
+        if warmup.status != 200u16 { return .Err(.TransportFailed) }
+        let out_dir: str = "benchmarks/${run_id}/${preset.name}".clone()
+        let execution = execution_for(
+            run_id,
+            run.request.clone(),
+            preset.clone(),
+            environment.clone(),
+            run.note.clone(),
+            out_dir.clone(),
+        )
+        let output = match run_effect(execution) {
+            .Ok(value) => value,
+            .Err(err) => return .Err(err),
+        }
+        if output.exit_code != 0u64 { return .Err(.SubprocessFailed) }
+        let results_path: str = "${out_dir}/results.json".clone()
+        let report_path: str = "${out_dir}/report.html".clone()
+        let stored_results = write_effect(results_path.clone(), output.results_json.clone())
+        if stored_results is .Err(err) { return .Err(err) }
+        let stored_report = write_effect(report_path.clone(), output.report_html.clone())
+        if stored_report is .Err(err) { return .Err(err) }
+        let report = radyard.benchmark.api.v1.make_retained_report(
+            run_id,
+            output.clone(),
+            results_path.clone(),
+            report_path.clone(),
+        )
+        completed.results.push(radyard.benchmark.api.v1.make_result(
+            run_id,
+            preset.clone(),
+            output,
+            .Sequential,
+        ))
+        completed.reports.push(report)
+    }
+    completed.status = .Completed
+    completed.error = .None
+    completed.updated_at_ns = now_ns()
+    let stored = store_run(state, completed.clone())
+    if stored is .Err(err) { return .Err(err) }
+    unblock_cards(state, completed.quiet_review.cards.clone())
+    .Ok(completed)
+}
+
+priv fn cancel_impl(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    run_id: u64,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError>
+    needs {
+        radyard.benchmark.api.v1.BenchmarkClock,
+        radyard.benchmark.api.v1.BetterBenchSubprocess,
+        radyard.benchmark.api.v1.BenchmarkTransport,
+    }
+{
+    let existing = load_run(state, run_id)
+    let run = match existing {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    if run.status is .Completed || run.status is .Failed || run.status is .Cancelled {
+        return .Err(.InvalidTransition)
+    }
+    if run.status is .Running {
+        let cancelled = radyard.benchmark.api.v1.BetterBenchSubprocess.cancel(run_id)
+        if !cancelled { return .Err(.EffectFailed) }
+        for preset in run.request.presets {
+            let request_id: str = "benchmark-${run_id}-${preset.name}".clone()
+            radyard.benchmark.api.v1.BenchmarkTransport.cancel(request_id)
+        }
+    }
+    let at_ns = now_ns()
+    let cancelled = run.clone()
+    cancelled.status = .Cancelled
+    cancelled.error = .Some(.Cancelled)
+    cancelled.updated_at_ns = at_ns
+    let stored = store_run(state, cancelled.clone())
+    if stored is .Err(err) { return .Err(err) }
+    unblock_cards(state, cancelled.quiet_review.cards.clone())
+    .Ok(cancelled)
+}
+
+priv fn merge_review(
+    left: radyard.benchmark.api.v1.QuietGpuReview,
+    right: radyard.benchmark.api.v1.QuietGpuReview,
+) -> radyard.benchmark.api.v1.QuietGpuReview {
+    let merged = left.clone()
+    for card in right.cards {
+        if !merged.cards.contains(card) { merged.cards.push(card.clone()) }
+    }
+    for user in right.affected_users {
+        if !merged.affected_users.contains(user) { merged.affected_users.push(user) }
+    }
+    for model in right.affected_models {
+        if !merged.affected_models.contains(model) { merged.affected_models.push(model.clone()) }
+    }
+    merged.requires_confirmation = true
+    merged
+}
+
+priv fn run_ab_impl(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    request: radyard.benchmark.api.v1.AbRequest,
+    run_id: u64,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError>
+    needs {
+        radyard.benchmark.api.v1.BenchmarkClock,
+        radyard.benchmark.api.v1.BetterBenchSubprocess,
+        radyard.benchmark.api.v1.BenchmarkFileSystem,
+    }
+{
+    let validation = radyard.benchmark.api.v1.validate_ab_request(request.clone())
+    if validation is .Err(err) { return .Err(err) }
+    let left_review = radyard.benchmark.api.v1.quiet_review(request.left.clone(), request.affected.clone())
+    let right_review = radyard.benchmark.api.v1.quiet_review(request.right.clone(), request.affected.clone())
+    let review = merge_review(left_review, right_review)
+    let at_ns = now_ns()
+    let note: str = radyard.benchmark.api.v1.build_run_note(request.left.clone())
+    note.push("; ab_right=")
+    note.push(radyard.benchmark.api.v1.build_run_note(request.right.clone()))
+    let run = radyard.benchmark.api.v1.BenchmarkRun {
+        id: run_id,
+        status: .Running,
+        kind: .Ab,
+        request: request.left.clone(),
+        ab_right: .Some(request.right.clone()),
+        ab_conditions: .Some(radyard.benchmark.api.v1.AbConditions {
+            simultaneously_loadable: request.simultaneously_loadable,
+            equal_conditions: request.equal_conditions,
+        }),
+        quiet_review: review.clone(),
+        confirmed_by: request.confirmed_by.clone(),
+        created_at_ns: at_ns,
+        updated_at_ns: at_ns,
+        note: note.clone(),
+        results: [],
+        reports: [],
+        error: .None,
+    }
+    insert_run(state, run.clone())
+    block_cards(state, review.cards.clone())
+    let environment = match environment_effect() {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    let env_validation = radyard.benchmark.api.v1.validate_environment(environment.clone())
+    if env_validation is .Err(err) { return .Err(err) }
+    let left_execution = execution_for(
+        run_id,
+        request.left.clone(),
+        request.left.presets[0].clone(),
+        environment.clone(),
+        note.clone(),
+        "benchmarks/${run_id}/ab/left".clone(),
+    )
+    let right_execution = execution_for(
+        run_id,
+        request.right.clone(),
+        request.right.presets[0].clone(),
+        environment.clone(),
+        note.clone(),
+        "benchmarks/${run_id}/ab/right".clone(),
+    )
+    let output = match ab_effect(radyard.benchmark.api.v1.AbExecution {
+        run_id,
+        left: left_execution,
+        right: right_execution,
+        environment: environment.clone(),
+    }) {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    if output.exit_code != 0u64 { return .Err(.SubprocessFailed) }
+    let results_path: str = "benchmarks/${run_id}/ab/results.json".clone()
+    let report_path: str = "benchmarks/${run_id}/ab/report.html".clone()
+    let stored_results = write_effect(results_path.clone(), output.results_json.clone())
+    if stored_results is .Err(err) { return .Err(err) }
+    let stored_report = write_effect(report_path.clone(), output.report_html.clone())
+    if stored_report is .Err(err) { return .Err(err) }
+    let left_output = radyard.benchmark.api.v1.BetterBenchOutput {
+        exit_code: output.exit_code,
+        results_json: output.results_json.clone(),
+        report_html: output.report_html.clone(),
+        corpus_version: output.corpus_version.clone(),
+        metrics: output.left_metrics.clone(),
+    }
+    let right_output = radyard.benchmark.api.v1.BetterBenchOutput {
+        exit_code: output.exit_code,
+        results_json: output.results_json.clone(),
+        report_html: output.report_html.clone(),
+        corpus_version: output.corpus_version.clone(),
+        metrics: output.right_metrics.clone(),
+    }
+    let report = radyard.benchmark.api.v1.make_retained_report(
+        run_id,
+        left_output.clone(),
+        results_path.clone(),
+        report_path.clone(),
+    )
+    let completed = run.clone()
+    completed.results.push(radyard.benchmark.api.v1.make_result(
+        run_id,
+        request.left.presets[0].clone(),
+        left_output,
+        .Ab,
+    ))
+    completed.results.push(radyard.benchmark.api.v1.make_result(
+        run_id,
+        request.right.presets[0].clone(),
+        right_output,
+        .Ab,
+    ))
+    completed.reports.push(report)
+    completed.status = .Completed
+    completed.updated_at_ns = now_ns()
+    let stored = store_run(state, completed.clone())
+    if stored is .Err(err) { return .Err(err) }
+    unblock_cards(state, completed.quiet_review.cards.clone())
+    .Ok(completed)
+}
+
+priv fn contains_name(names: Vec<str>, wanted: str) -> bool {
+    for name in names {
+        if name == wanted { return true }
+    }
+    false
+}
+
+priv fn restore_loaded_models(
+    fleet: radyard.benchmark.api.v1.BenchmarkFleet,
+    unloaded_models: Vec<str>,
+) -> Vec<str>
+    needs { radyard.benchmark.api.v1.BenchmarkModelControl }
+{
+    let restored: Vec<str> = []
+    for model in fleet.models {
+        if model.status is .Loaded && contains_name(unloaded_models.clone(), model.name.clone()) {
+            let result = control_effect(model.name.clone(), .Load, true)
+            if result is .Ok(_) { restored.push(model.name.clone()) }
+        }
+    }
+    restored
+}
+
+priv fn tuning_queue_impl(
+    state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState>,
+    requests: Vec<radyard.benchmark.api.v1.BenchmarkRunRequest>,
+    affected: radyard.benchmark.api.v1.QuietGpuContext,
+    confirmed_by: str,
+) -> Result<radyard.benchmark.api.v1.TuningResult, radyard.benchmark.api.v1.BenchmarkError>
+    needs {
+        radyard.benchmark.api.v1.BenchmarkClock,
+        radyard.benchmark.api.v1.BetterBenchSubprocess,
+        radyard.benchmark.api.v1.BenchmarkTransport,
+        radyard.benchmark.api.v1.BenchmarkModelControl,
+        radyard.benchmark.api.v1.BenchmarkFileSystem,
+    }
+{
+    if requests.len() == 0u64 || confirmed_by.is_empty() { return .Err(.ConfirmationRequired) }
+    let fleet = match snapshot_effect() {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    let run_ids: Vec<u64> = []
+    let steps: Vec<radyard.benchmark.api.v1.TuningStepRecord> = []
+    let restored_models: Vec<str> = []
+    let unloaded_models: Vec<str> = []
+    for request in requests {
+        // A tuning queue item is one preset at a time, even when the public request
+        // contains several presets for a standard run.
+        for preset in request.presets {
+            let single_request = request.clone()
+            single_request.presets = [preset.clone()]
+            let prepared = prepare_run_impl(state, single_request.clone(), affected.clone())
+            let prepared_run = match prepared {
+                .Ok(value) => value,
+                .Err(err) => return .Err(err),
+            }
+            let confirmed = confirm_run_impl(state, prepared_run.id, radyard.benchmark.api.v1.QuietGpuConfirmation {
+                run_id: prepared_run.id,
+                confirmed_by: confirmed_by.clone(),
+                confirmed: true,
+            })
+            let confirmed_run = match confirmed {
+                .Ok(value) => value,
+                .Err(err) => return .Err(err),
+            }
+            run_ids.push(confirmed_run.id)
+            let loaded = match control_effect(single_request.model.name.clone(), .Load, true) {
+                .Ok(value) => value,
+                .Err(err) => return .Err(err),
+            }
+            let _loaded_state = loaded
+            steps.push(radyard.benchmark.api.v1.TuningStepRecord {
+                step: .Load,
+                run_id: confirmed_run.id,
+                preset: single_request.presets[0].clone().name,
+                detail: single_request.model.name.clone(),
+            })
+            steps.push(radyard.benchmark.api.v1.TuningStepRecord {
+                step: .Warmup,
+                run_id: confirmed_run.id,
+                preset: single_request.presets[0].clone().name,
+                detail: "OpenAI-compatible warmup".clone(),
+            })
+            let executed = execute_run_impl(state, confirmed_run.id)
+            let executed_run = match executed {
+                .Ok(value) => value,
+                .Err(err) => {
+                    mark_failed(state, confirmed_run.id, err)
+                    let _restored = restore_loaded_models(fleet.clone(), unloaded_models.clone())
+                    return .Err(err)
+                }
+            }
+            let _executed_state = executed_run
+            steps.push(radyard.benchmark.api.v1.TuningStepRecord {
+                step: .Benchmark,
+                run_id: confirmed_run.id,
+                preset: single_request.presets[0].clone().name,
+                detail: "BetterBench subprocess completed".clone(),
+            })
+            let unloaded = control_effect(single_request.model.name.clone(), .Unload, true)
+            let unloaded_state = match unloaded {
+                .Ok(value) => value,
+                .Err(err) => return .Err(err),
+            }
+            let _unloaded_state = unloaded_state
+            if !contains_name(unloaded_models.clone(), single_request.model.name.clone()) {
+                unloaded_models.push(single_request.model.name.clone())
+            }
+            steps.push(radyard.benchmark.api.v1.TuningStepRecord {
+                step: .Unload,
+                run_id: confirmed_run.id,
+                preset: single_request.presets[0].clone().name,
+                detail: single_request.model.name.clone(),
+            })
+            steps.push(radyard.benchmark.api.v1.TuningStepRecord {
+                step: .Next,
+                run_id: confirmed_run.id,
+                preset: single_request.presets[0].clone().name,
+                detail: "next preset".clone(),
+            })
+        }
+    }
+    for model in fleet.models {
+        if model.status is .Loaded && contains_name(unloaded_models.clone(), model.name.clone()) {
+            let restored = control_effect(model.name.clone(), .Load, true)
+            match restored {
+                .Ok(_) => restored_models.push(model.name.clone()),
+                .Err(err) => return .Err(err),
+            }
+            steps.push(radyard.benchmark.api.v1.TuningStepRecord {
+                step: .Restore,
+                run_id: 0u64,
+                preset: "restore".clone(),
+                detail: model.name.clone(),
+            })
+        }
+    }
+    .Ok(radyard.benchmark.api.v1.TuningResult {
+        run_ids,
+        steps,
+        restored_models,
+        status: .Completed,
+        error: .None,
+    })
+}
+
+/// Volatile domain runtime. Live subprocess, transport, model-control, filesystem, and clock
+/// adapters are supplied by the composition root; no host operation is implicitly claimed.
+pub layer Runtime: radyard.benchmark.api.v1.BenchmarkService
+    needs {
+        radyard.benchmark.api.v1.BenchmarkClock,
+        radyard.benchmark.api.v1.BetterBenchSubprocess,
+        radyard.benchmark.api.v1.BenchmarkTransport,
+        radyard.benchmark.api.v1.BenchmarkModelControl,
+        radyard.benchmark.api.v1.BenchmarkFileSystem,
+    } {
+    let state: std.sync.Mutex<radyard.benchmark.internal.BenchmarkState> =
+        std.sync.Mutex.new(radyard.benchmark.internal.benchmark_state_new())
+
+    fn status() -> radyard.benchmark.api.v1.OperationStatus { .Simulated }
+    fn live_status() -> radyard.benchmark.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.benchmark.api.v1.PersistenceStatus { .Volatile }
+    fn durable_status() -> radyard.benchmark.api.v1.OperationStatus { .Unsupported }
+    fn restore_status() -> radyard.benchmark.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.benchmark.api.v1.BenchmarkError } {
+        fail .PersistenceUnsupported
+    }
+
+    fn environment() -> radyard.benchmark.api.v1.EnvironmentMetadata
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        let metadata = environment_effect()?
+        radyard.benchmark.api.v1.validate_environment(metadata.clone())?
+        metadata
+    }
+
+    fn prepare_run(
+        request: radyard.benchmark.api.v1.BenchmarkRunRequest,
+        affected: radyard.benchmark.api.v1.QuietGpuContext,
+    ) -> radyard.benchmark.api.v1.BenchmarkRun fails { radyard.benchmark.api.v1.BenchmarkError } {
+        prepare_run_impl(state, request, affected)?
+    }
+
+    fn confirm_run(
+        run_id: u64,
+        confirmation: radyard.benchmark.api.v1.QuietGpuConfirmation,
+    ) -> radyard.benchmark.api.v1.BenchmarkRun fails { radyard.benchmark.api.v1.BenchmarkError } {
+        confirm_run_impl(state, run_id, confirmation)?
+    }
+
+    fn execute_run(run_id: u64) -> radyard.benchmark.api.v1.BenchmarkRun
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        let result = execute_run_impl(state, run_id)
+        match result {
+            .Ok(run) => run,
+            .Err(err) => {
+                mark_failed(state, run_id, err)
+                fail err
+            }
+        }
+    }
+
+    fn cancel(run_id: u64) -> radyard.benchmark.api.v1.BenchmarkRun
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        cancel_impl(state, run_id)?
+    }
+
+    fn get_run(run_id: u64) -> radyard.benchmark.api.v1.BenchmarkRun
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        load_run(state, run_id)?
+    }
+
+    fn list_runs() -> Vec<radyard.benchmark.api.v1.BenchmarkRun> {
+        state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> Vec<radyard.benchmark.api.v1.BenchmarkRun> {
+            radyard.benchmark.internal.benchmark_list_runs(st)
+        })
+    }
+
+    fn history(model: str, limit: u64) -> Vec<radyard.benchmark.api.v1.BenchmarkRun> {
+        state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> Vec<radyard.benchmark.api.v1.BenchmarkRun> {
+            let out: Vec<radyard.benchmark.api.v1.BenchmarkRun> = []
+            for run in radyard.benchmark.internal.benchmark_list_runs(st) {
+                if run.request.model.name == model && out.len() < limit { out.push(run.clone()) }
+            }
+            out
+        })
+    }
+
+    fn get_reports(run_id: u64) -> Vec<radyard.benchmark.api.v1.RetainedReport>
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        let run = load_run(state, run_id)?
+        run.reports
+    }
+
+    fn admit_request(request: radyard.benchmark.api.v1.BenchmarkAdmissionRequest) -> radyard.benchmark.api.v1.BenchmarkRequestDecision {
+        state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> radyard.benchmark.api.v1.BenchmarkRequestDecision {
+            let allowed = true
+            let reason: Option<radyard.benchmark.api.v1.BenchmarkError> = .None
+            for card in request.cards {
+                if radyard.benchmark.internal.benchmark_card_blocked(st, card.clone()) {
+                    allowed = false
+                    reason = .Some(.QuietGpuRequired)
+                    break
+                }
+            }
+            radyard.benchmark.api.v1.BenchmarkRequestDecision { allowed, reason }
+        })
+    }
+
+    fn compare(left_run_id: u64, right_run_id: u64) -> radyard.benchmark.api.v1.BenchmarkComparison
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        let left = load_run(state, left_run_id)?
+        let right = load_run(state, right_run_id)?
+        if left.results.len() == 0u64 || right.results.len() == 0u64 {
+            fail .InvalidTransition
+        }
+        radyard.benchmark.api.v1.compare_results(left.results[0].clone(), right.results[0].clone())
+    }
+
+    fn run_ab(request: radyard.benchmark.api.v1.AbRequest) -> radyard.benchmark.api.v1.BenchmarkRun
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        let validation = radyard.benchmark.api.v1.validate_ab_request(request.clone())
+        if validation is .Err(err) { fail err }
+        let run_id = state.with(|mut st: radyard.benchmark.internal.BenchmarkState| -> u64 {
+            radyard.benchmark.internal.benchmark_allocate_id(mut st)
+        })
+        let result = run_ab_impl(state, request, run_id)
+        match result {
+            .Ok(run) => run,
+            .Err(err) => {
+                mark_failed(state, run_id, err)
+                fail err
+            }
+        }
+    }
+
+    fn tuning_queue(
+        requests: Vec<radyard.benchmark.api.v1.BenchmarkRunRequest>,
+        affected: radyard.benchmark.api.v1.QuietGpuContext,
+        confirmed_by: str,
+    ) -> radyard.benchmark.api.v1.TuningResult fails { radyard.benchmark.api.v1.BenchmarkError } {
+        tuning_queue_impl(state, requests, affected, confirmed_by)?
+    }
 }

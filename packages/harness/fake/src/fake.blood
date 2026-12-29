@@ -1,6 +1,365 @@
 namespace radyard.harness.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.harness.api.v1.HarnessService {
+priv struct FakeCliState {
+    requests: Vec<radyard.harness.api.v1.HarnessCliRequest> = [],
+    releases: Vec<radyard.harness.api.v1.HarnessRelease> = [],
+    failed_operations: Vec<radyard.harness.api.v1.AdapterOperation> = [],
+}
+
+pub service FakeCliControl {
+    fn requests() -> Vec<radyard.harness.api.v1.HarnessCliRequest>
+    fn set_releases(releases: Vec<radyard.harness.api.v1.HarnessRelease>)
+    fn set_failed_operations(operations: Vec<radyard.harness.api.v1.AdapterOperation>)
+}
+
+pub layer FakeCli: radyard.harness.api.v1.HarnessCli, FakeCliControl {
+    let state: std.sync.Mutex<FakeCliState> = std.sync.Mutex.new(FakeCliState {})
+
+    fn run(
+        request: radyard.harness.api.v1.HarnessCliRequest,
+    ) -> radyard.harness.api.v1.HarnessCliResult fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeCliState) -> radyard.harness.api.v1.HarnessCliResult => {
+            st.requests.push(request.clone())
+            let exit_code = if st.failed_operations.contains(request.operation) { 1u64 } else { 0u64 }
+            radyard.harness.api.v1.HarnessCliResult {
+                exit_code,
+                stdout: "fake ${request.operation}\n".clone(),
+                detected: true,
+                version: "fake-1.0.0".clone(),
+                releases: st.releases.clone(),
+            }
+        } })
+    }
+
+    fn requests() -> Vec<radyard.harness.api.v1.HarnessCliRequest> {
+        state.with({ (mut st: FakeCliState) -> Vec<radyard.harness.api.v1.HarnessCliRequest> => st.requests.clone() })
+    }
+
+    fn set_releases(releases: Vec<radyard.harness.api.v1.HarnessRelease>) {
+        state.with({ (mut st: FakeCliState) -> () => { st.releases = releases.clone() } })
+    }
+
+    fn set_failed_operations(operations: Vec<radyard.harness.api.v1.AdapterOperation>) {
+        state.with({ (mut st: FakeCliState) -> () => { st.failed_operations = operations.clone() } })
+    }
+}
+
+priv struct FakeNetworkState {
+    models: Vec<radyard.harness.api.v1.DiscoveredModel>,
+    failed: bool,
+}
+
+priv fn initial_network_state() -> FakeNetworkState {
+    FakeNetworkState {
+        models: [radyard.harness.api.v1.DiscoveredModel {
+            name: "fake-model".clone(),
+            loaded: true,
+            streaming: true,
+            tool_calls: true,
+            developer_role: true,
+        }],
+        failed: false,
+    }
+}
+
+pub service FakeNetworkControl {
+    fn set_models(models: Vec<radyard.harness.api.v1.DiscoveredModel>)
+    fn set_failed(failed: bool)
+}
+
+pub layer FakeNetwork: radyard.harness.api.v1.HarnessNetwork, FakeNetworkControl {
+    let state: std.sync.Mutex<FakeNetworkState> = std.sync.Mutex.new(initial_network_state())
+
+    fn discover(
+        _installation: radyard.harness.api.v1.HarnessInstallation,
+    ) -> Vec<radyard.harness.api.v1.DiscoveredModel> fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeNetworkState) -> Vec<radyard.harness.api.v1.DiscoveredModel> => {
+            if st.failed { fail radyard.harness.api.v1.HarnessError.HostFailed }
+            st.models.clone()
+        } })
+    }
+
+    fn set_models(models: Vec<radyard.harness.api.v1.DiscoveredModel>) {
+        state.with({ (mut st: FakeNetworkState) -> () => { st.models = models.clone() } })
+    }
+
+    fn set_failed(failed: bool) {
+        state.with({ (mut st: FakeNetworkState) -> () => { st.failed = failed } })
+    }
+}
+
+priv struct FakeConfigState {
+    writes: Vec<radyard.harness.api.v1.ConfigWriteRequest> = [],
+    failed: bool = false,
+}
+
+pub service FakeConfigControl {
+    fn writes() -> Vec<radyard.harness.api.v1.ConfigWriteRequest>
+    fn set_failed(failed: bool)
+}
+
+pub layer FakeConfigStore: radyard.harness.api.v1.HarnessConfigStore, FakeConfigControl {
+    let state: std.sync.Mutex<FakeConfigState> = std.sync.Mutex.new(FakeConfigState {})
+
+    fn write(
+        request: radyard.harness.api.v1.ConfigWriteRequest,
+    ) -> radyard.harness.api.v1.ConfigWriteResult fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeConfigState) -> radyard.harness.api.v1.ConfigWriteResult => {
+            st.writes.push(request.clone())
+            if st.failed { fail radyard.harness.api.v1.HarnessError.HostFailed }
+            radyard.harness.api.v1.ConfigWriteResult { path: request.path.clone(), written: true }
+        } })
+    }
+
+    fn writes() -> Vec<radyard.harness.api.v1.ConfigWriteRequest> {
+        state.with({ (mut st: FakeConfigState) -> Vec<radyard.harness.api.v1.ConfigWriteRequest> => st.writes.clone() })
+    }
+
+    fn set_failed(failed: bool) {
+        state.with({ (mut st: FakeConfigState) -> () => { st.failed = failed } })
+    }
+}
+
+priv struct FakeFileState {
+    writes: Vec<radyard.harness.api.v1.FileWriteRequest> = [],
+    symlinks: Vec<radyard.harness.api.v1.SymlinkRequest> = [],
+    discards: Vec<str> = [],
+    copies: Vec<radyard.harness.api.v1.FileCopyRequest> = [],
+    fail_symlink: bool = false,
+}
+
+pub service FakeFileControl {
+    fn writes() -> Vec<radyard.harness.api.v1.FileWriteRequest>
+    fn symlinks() -> Vec<radyard.harness.api.v1.SymlinkRequest>
+    fn discards() -> Vec<str>
+    fn copies() -> Vec<radyard.harness.api.v1.FileCopyRequest>
+    fn set_fail_symlink(failed: bool)
+}
+
+pub layer FakeFileSystem: radyard.harness.api.v1.HarnessFileSystem, FakeFileControl {
+    let state: std.sync.Mutex<FakeFileState> = std.sync.Mutex.new(FakeFileState {})
+
+    fn write(
+        request: radyard.harness.api.v1.FileWriteRequest,
+    ) -> radyard.harness.api.v1.FileOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeFileState) -> radyard.harness.api.v1.FileOperationResult => {
+            st.writes.push(request.clone())
+            radyard.harness.api.v1.FileOperationResult { path: request.path.clone(), succeeded: true }
+        } })
+    }
+
+    fn symlink(
+        request: radyard.harness.api.v1.SymlinkRequest,
+    ) -> radyard.harness.api.v1.SymlinkResult fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeFileState) -> radyard.harness.api.v1.SymlinkResult => {
+            st.symlinks.push(request.clone())
+            if st.fail_symlink { fail radyard.harness.api.v1.HarnessError.HostFailed }
+            radyard.harness.api.v1.SymlinkResult {
+                link_path: request.link_path.clone(),
+                target: request.target.clone(),
+                activated: true,
+            }
+        } })
+    }
+
+    fn discard(path: str) -> radyard.harness.api.v1.FileOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeFileState) -> radyard.harness.api.v1.FileOperationResult => {
+            st.discards.push(path.clone())
+            radyard.harness.api.v1.FileOperationResult { path: path.clone(), succeeded: true }
+        } })
+    }
+
+    fn copy(
+        request: radyard.harness.api.v1.FileCopyRequest,
+    ) -> radyard.harness.api.v1.FileOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        state.with({ (mut st: FakeFileState) -> radyard.harness.api.v1.FileOperationResult => {
+            st.copies.push(request.clone())
+            radyard.harness.api.v1.FileOperationResult { path: request.destination.clone(), succeeded: true }
+        } })
+    }
+
+    fn writes() -> Vec<radyard.harness.api.v1.FileWriteRequest> {
+        state.with({ (mut st: FakeFileState) -> Vec<radyard.harness.api.v1.FileWriteRequest> => st.writes.clone() })
+    }
+
+    fn symlinks() -> Vec<radyard.harness.api.v1.SymlinkRequest> {
+        state.with({ (mut st: FakeFileState) -> Vec<radyard.harness.api.v1.SymlinkRequest> => st.symlinks.clone() })
+    }
+
+    fn discards() -> Vec<str> {
+        state.with({ (mut st: FakeFileState) -> Vec<str> => st.discards.clone() })
+    }
+
+    fn copies() -> Vec<radyard.harness.api.v1.FileCopyRequest> {
+        state.with({ (mut st: FakeFileState) -> Vec<radyard.harness.api.v1.FileCopyRequest> => st.copies.clone() })
+    }
+
+    fn set_fail_symlink(failed: bool) {
+        state.with({ (mut st: FakeFileState) -> () => { st.fail_symlink = failed } })
+    }
+}
+
+priv struct FakeGatewayState {
+    next_key_id: u64 = 1u64,
+    keys: Vec<radyard.gateway.api.v1.IssuedApiKey> = [],
+    proxy_requests: Vec<radyard.gateway.api.v1.ProxyRequest> = [],
+    response_status: u16 = 200u16,
+    response_body: str = "{\"tool_call\":true}",
+    fail_proxy: bool = false,
+}
+
+pub service FakeGatewayControl {
+    fn keys() -> Vec<radyard.gateway.api.v1.IssuedApiKey>
+    fn proxy_requests() -> Vec<radyard.gateway.api.v1.ProxyRequest>
+    fn set_response(status: u16, body: str)
+    fn set_fail_proxy(failed: bool)
+}
+
+pub layer FakeGateway: radyard.gateway.api.v1.ApiKeyService, radyard.gateway.api.v1.GatewayService, FakeGatewayControl {
+    let state: std.sync.Mutex<FakeGatewayState> = std.sync.Mutex.new(FakeGatewayState {})
+
+    fn create(
+        request: radyard.gateway.api.v1.CreateApiKeyRequest,
+    ) -> radyard.gateway.api.v1.IssuedApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeGatewayState) -> radyard.gateway.api.v1.IssuedApiKey => {
+            if request.app_name.is_empty() || request.user_id == 0u64 { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
+            let id = st.next_key_id
+            st.next_key_id += 1u64
+            let key = radyard.gateway.api.v1.ApiKey {
+                id,
+                user_id: request.user_id,
+                app_name: request.app_name.clone(),
+                created_at_ns: 0i64,
+                revoked_at_ns: .None,
+                policy: request.policy.clone(),
+            }
+            let issued = radyard.gateway.api.v1.IssuedApiKey { key, raw_key: "fake-key-${id}".clone() }
+            st.keys.push(issued.clone())
+            issued
+        } })
+    }
+
+    fn list(_user_id: u64) -> Vec<radyard.gateway.api.v1.ApiKey> fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeGatewayState) -> Vec<radyard.gateway.api.v1.ApiKey> => {
+            let out: Vec<radyard.gateway.api.v1.ApiKey> = []
+            for issued in st.keys { out.push(issued.key.clone()) }
+            out
+        } })
+    }
+
+    fn resolve(raw_key: str) -> radyard.gateway.api.v1.ApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeGatewayState) -> radyard.gateway.api.v1.ApiKey => {
+            for issued in st.keys {
+                if issued.raw_key == raw_key { return issued.key.clone() }
+            }
+            fail radyard.gateway.api.v1.GatewayError.InvalidApiKey
+        } })
+    }
+
+    fn revoke(key_id: u64, _user_id: u64) -> radyard.gateway.api.v1.ApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeGatewayState) -> radyard.gateway.api.v1.ApiKey => {
+            for i in 0u64..st.keys.len() {
+                if st.keys[i].key.id == key_id {
+                    st.keys[i].key.revoked_at_ns = .Some(0i64)
+                    return st.keys[i].key.clone()
+                }
+            }
+            fail radyard.gateway.api.v1.GatewayError.NotFound
+        } })
+    }
+
+    fn update_policy(
+        key_id: u64,
+        _user_id: u64,
+        policy: radyard.gateway.api.v1.ApiKeyPolicy,
+    ) -> radyard.gateway.api.v1.ApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeGatewayState) -> radyard.gateway.api.v1.ApiKey => {
+            for i in 0u64..st.keys.len() {
+                if st.keys[i].key.id == key_id {
+                    st.keys[i].key.policy = policy.clone()
+                    return st.keys[i].key.clone()
+                }
+            }
+            fail radyard.gateway.api.v1.GatewayError.NotFound
+        } })
+    }
+
+    fn connect_app(
+        _request: radyard.gateway.api.v1.ConnectAppRequest,
+    ) -> radyard.gateway.api.v1.ConnectAppResult fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+
+    fn status() -> radyard.gateway.api.v1.OperationStatus { .Simulated }
+    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Volatile }
+    fn migrate() fails { radyard.gateway.api.v1.GatewayError } { fail radyard.gateway.api.v1.GatewayError.Unsupported }
+
+    fn proxy(
+        request: radyard.gateway.api.v1.ProxyRequest,
+    ) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        state.with({ (mut st: FakeGatewayState) -> radyard.gateway.api.v1.ProxyResponse => {
+            st.proxy_requests.push(request.clone())
+            let found = false
+            for issued in st.keys {
+                if issued.raw_key == request.api_key {
+                    found = true
+                    if !issued.key.policy.allow_all_models {
+                        let .Some(model) = request.model.clone() else { fail radyard.gateway.api.v1.GatewayError.Forbidden }
+                        if !issued.key.policy.allowed_models.contains(model) { fail radyard.gateway.api.v1.GatewayError.Forbidden }
+                    }
+                }
+            }
+            if !found { fail radyard.gateway.api.v1.GatewayError.InvalidApiKey }
+            if st.fail_proxy { fail radyard.gateway.api.v1.GatewayError.Transport }
+            radyard.gateway.api.v1.ProxyResponse {
+                status: st.response_status,
+                content_type: "application/json".clone(),
+                body: st.response_body.clone(),
+                chunks: [],
+                done: true,
+            }
+        } })
+    }
+
+    fn next(_request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } { .None }
+    fn finish(_request_id: str) fails { radyard.gateway.api.v1.GatewayError } { () }
+    fn cancel(_request_id: str) fails { radyard.gateway.api.v1.GatewayError } { () }
+
+    fn keys() -> Vec<radyard.gateway.api.v1.IssuedApiKey> {
+        state.with({ (mut st: FakeGatewayState) -> Vec<radyard.gateway.api.v1.IssuedApiKey> => st.keys.clone() })
+    }
+
+    fn proxy_requests() -> Vec<radyard.gateway.api.v1.ProxyRequest> {
+        state.with({ (mut st: FakeGatewayState) -> Vec<radyard.gateway.api.v1.ProxyRequest> => st.proxy_requests.clone() })
+    }
+
+    fn set_response(status: u16, body: str) {
+        state.with({ (mut st: FakeGatewayState) -> () => {
+            st.response_status = status
+            st.response_body = body.clone()
+        } })
+    }
+
+    fn set_fail_proxy(failed: bool) {
+        state.with({ (mut st: FakeGatewayState) -> () => { st.fail_proxy = failed } })
+    }
+}
+
+priv layer FakeStatus: radyard.harness.api.v1.HarnessService
+    needs { radyard.harness.api.v1.HarnessService }
+{
     fn status() -> radyard.harness.api.v1.OperationStatus { .Simulated }
+    ..
+}
+
+/// Complete deterministic host. Each provide gets fresh state and no real capabilities.
+pub layer Fake = {
+    radyard.harness.runtime.Runtime,
+    FakeCli,
+    FakeNetwork,
+    FakeConfigStore,
+    FakeFileSystem,
+    FakeGateway,
+    FakeStatus,
+    std.sys.Clock.Test,
 }

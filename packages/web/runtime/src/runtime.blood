@@ -184,6 +184,8 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
         .Plugins => radyard.app.api.v1.AppApi.plugins_view(),
         .Restore => radyard.app.api.v1.AppApi.restore_view(),
         .Connect => radyard.app.api.v1.AppApi.connect_view(),
+        .Benchmarks => radyard.app.api.v1.AppApi.benchmark_view(),
+        .Harnesses => radyard.app.api.v1.AppApi.harness_view(),
     }
     render_workspace(200, context, page, model)
 }
@@ -1030,6 +1032,390 @@ priv fn handle_plugin_mutation(req: http.Request, operation: str) -> http.Respon
     render_message(404, context, "Not found", "The requested plugin operation does not exist.")
 }
 
+priv fn benchmark_error_status(error: radyard.app.api.v1.BenchmarkError) -> u16 {
+    match error {
+        .InvalidInput | .ConfirmationRequired | .QuietGpuRequired => 400u16
+        .NotFound => 404u16
+        .InvalidTransition | .Cancelled => 409u16
+        .Unsupported | .PersistenceUnsupported | .SubprocessFailed | .FilesystemFailed |
+        .TransportFailed | .ModelControlFailed | .EffectFailed => 503u16
+    }
+}
+
+priv fn benchmark_run_request_from_pairs(
+    pairs: [(str, str)],
+) -> radyard.app.api.v1.BenchmarkRunRequest {
+    let phases: Vec<radyard.app.api.v1.BenchmarkPhase> = []
+    let phase_text = form_value(pairs, "phases")
+    if phase_text.is_empty() {
+        phases.push(.Decode)
+    } else {
+        for item in phase_text.split(",") {
+            let phase = item.trim()
+            if phase == "prefill" {
+                phases.push(.Prefill)
+            } else if phase == "concurrency" {
+                phases.push(.Concurrency)
+            } else if !phase.is_empty() {
+                phases.push(.Decode)
+            }
+        }
+    }
+    let cards = form_string_list(pairs, "cards")
+    let model_name = form_value(pairs, "model_name")
+    radyard.app.api.v1.BenchmarkRunRequest {
+        model: radyard.app.api.v1.BenchmarkModel {
+            name: model_name.clone()
+            repo_id: form_value(pairs, "repo_id")
+            revision: form_value(pairs, "revision")
+        }
+        presets: [radyard.app.api.v1.BenchmarkPreset {
+            model: model_name
+            name: form_value(pairs, "preset_name")
+            version: form_u64(pairs, "preset_version", 1u64)
+            cards: cards.clone()
+            tensor_parallel_width: form_u64(pairs, "tensor_parallel_width", cards.len())
+            power_limit_watts: 150.0
+        }]
+        phases
+        pass_mode: if form_value(pairs, "pass_mode") == "full" { .Full } else { .Quick }
+        passes: form_u64(pairs, "passes", 1u64)
+        concurrency: form_u64(pairs, "concurrency", 1u64)
+        endpoint: form_value(pairs, "endpoint")
+        api_key: optional_form_value(pairs, "api_key")
+        context: radyard.app.api.v1.BenchmarkRunContext {
+            engine_commit: form_value(pairs, "engine_commit")
+            plugin_version: form_value(pairs, "plugin_version")
+        }
+    }
+}
+
+priv fn benchmark_run_response(
+    context: PageContext,
+    outcome: Result<radyard.app.api.v1.BenchmarkRun, radyard.app.api.v1.BenchmarkError>,
+) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    match outcome {
+        .Ok(run) => render_message(
+            200,
+            context,
+            "Benchmark run updated",
+            "run_id=${run.id}; status=${std.text.show(run.status)}; kind=${std.text.show(run.kind)}; results=${run.results.len()}; reports=${run.reports.len()}; error=${std.text.show(run.error)}; persistence=${std.text.show(radyard.app.api.v1.AppApi.benchmark_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.benchmark_live_status())}",
+        ),
+        .Err(error) => render_message(
+            benchmark_error_status(error),
+            context,
+            "Benchmark mutation failed",
+            std.text.show(error),
+        ),
+    }
+}
+
+priv fn handle_benchmark_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageBenchmarks) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The benchmark request did not pass its CSRF check.")
+    }
+    if operation == "prepare" {
+        let affected = radyard.app.api.v1.BenchmarkQuietGpuContext {
+            affected_users: []
+            affected_models: form_string_list(pairs, "affected_models")
+        }
+        let outcome: Result<radyard.app.api.v1.BenchmarkRun, radyard.app.api.v1.BenchmarkError> =
+            try radyard.app.api.v1.AppApi.prepare_benchmark_run(benchmark_run_request_from_pairs(pairs), affected)
+        return benchmark_run_response(context, outcome)
+    }
+    if operation == "confirm" {
+        let outcome: Result<radyard.app.api.v1.BenchmarkRun, radyard.app.api.v1.BenchmarkError> =
+            try radyard.app.api.v1.AppApi.confirm_benchmark_run(
+                form_u64(pairs, "run_id", 0u64),
+                radyard.app.api.v1.BenchmarkQuietGpuConfirmation {
+                    run_id: form_u64(pairs, "run_id", 0u64)
+                    confirmed_by: context.username.clone()
+                    confirmed: form_bool(pairs, "confirmed")
+                },
+            )
+        return benchmark_run_response(context, outcome)
+    }
+    if operation == "execute" || operation == "cancel" {
+        let run_id = form_u64(pairs, "run_id", 0u64)
+        let outcome: Result<radyard.app.api.v1.BenchmarkRun, radyard.app.api.v1.BenchmarkError> = if operation == "execute" {
+            try radyard.app.api.v1.AppApi.execute_benchmark_run(run_id)
+        } else {
+            try radyard.app.api.v1.AppApi.cancel_benchmark_run(run_id)
+        }
+        return benchmark_run_response(context, outcome)
+    }
+    if operation == "compare" {
+        let outcome: Result<radyard.app.api.v1.BenchmarkComparison, radyard.app.api.v1.BenchmarkError> =
+            try radyard.app.api.v1.AppApi.compare_benchmark_runs(
+                form_u64(pairs, "left_run_id", 0u64),
+                form_u64(pairs, "right_run_id", 0u64),
+            )
+        return match outcome {
+            .Ok(comparison) => render_message(
+                200,
+                context,
+                "Benchmark comparison",
+                "left_run_id=${comparison.left_run_id}; right_run_id=${comparison.right_run_id}; kind=${std.text.show(comparison.kind)}; noise=${std.text.show(comparison.noise_label)}; corpus_versions_match=${comparison.corpus_versions_match}; rows=${comparison.rows.len()}; warnings=${std.text.join(comparison.warnings.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.benchmark_persistence())}",
+            ),
+            .Err(error) => render_message(benchmark_error_status(error), context, "Benchmark comparison failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested benchmark operation does not exist.")
+}
+
+priv fn harness_error_status(error: radyard.app.api.v1.HarnessError) -> u16 {
+    match error {
+        .InvalidInput | .ChecksumMismatch => 400u16
+        .NotAdmin | .PermissionDenied => 403u16
+        .NotFound => 404u16
+        .Conflict | .InvalidTransition => 409u16
+        .Unsupported | .PersistenceUnsupported | .HostFailed | .HealthFailed | .SnapshotFailed | .RestoreFailed => 503u16
+    }
+}
+
+priv fn harness_release_from_pairs(
+    pairs: [(str, str)],
+) -> radyard.app.api.v1.HarnessRelease {
+    radyard.app.api.v1.HarnessRelease {
+        harness_id: form_value(pairs, "harness_id")
+        version: form_value(pairs, "version")
+        revision: form_value(pairs, "revision")
+        runtime: radyard.app.api.v1.HarnessRuntimePin {
+            name: form_value(pairs, "runtime_name")
+            version: form_value(pairs, "runtime_version")
+            revision: form_value(pairs, "runtime_revision")
+            path: form_value(pairs, "runtime_path")
+        }
+        artifacts: [radyard.app.api.v1.HarnessReleaseArtifact {
+            uri: form_value(pairs, "source_uri")
+            sha256: form_value(pairs, "source_sha256")
+        }]
+        published_at_ns: 0i64
+    }
+}
+
+priv fn harness_paths_from_pairs(pairs: [(str, str)]) -> radyard.app.api.v1.HarnessPaths {
+    radyard.app.api.v1.HarnessPaths {
+        cache_dir: form_value(pairs, "cache_dir")
+        install_root: form_value(pairs, "install_root")
+        database_path: form_value(pairs, "database_path")
+        approved_workspaces: form_string_list(pairs, "approved_workspaces")
+    }
+}
+
+priv fn harness_payloads_from_pairs(pairs: [(str, str)]) -> Vec<radyard.app.api.v1.HarnessArtifactPayload> {
+    let payloads: Vec<radyard.app.api.v1.HarnessArtifactPayload> = []
+    let uri = form_value(pairs, "payload_uri")
+    if !uri.is_empty() {
+        payloads.push(radyard.app.api.v1.HarnessArtifactPayload {
+            uri
+            actual_sha256: form_value(pairs, "payload_sha256")
+        })
+    }
+    payloads
+}
+
+priv fn harness_install_request_from_pairs(
+    pairs: [(str, str)],
+    user_id: u64,
+) -> radyard.app.api.v1.HarnessInstallRequest {
+    radyard.app.api.v1.HarnessInstallRequest {
+        harness_id: form_value(pairs, "harness_id")
+        release: harness_release_from_pairs(pairs)
+        paths: harness_paths_from_pairs(pairs)
+        payloads: harness_payloads_from_pairs(pairs)
+        user_id
+        profile: form_value(pairs, "profile")
+        selected_models: form_string_list(pairs, "selected_models")
+    }
+}
+
+priv fn harness_update_request_from_pairs(
+    pairs: [(str, str)],
+    user_id: u64,
+) -> radyard.app.api.v1.HarnessUpdateRequest {
+    radyard.app.api.v1.HarnessUpdateRequest {
+        harness_id: form_value(pairs, "harness_id")
+        release: harness_release_from_pairs(pairs)
+        paths: harness_paths_from_pairs(pairs)
+        payloads: harness_payloads_from_pairs(pairs)
+        user_id
+        profile: form_value(pairs, "profile")
+        selected_models: form_string_list(pairs, "selected_models")
+    }
+}
+
+priv fn harness_plugin_request_from_pairs(
+    pairs: [(str, str)],
+) -> radyard.app.api.v1.HarnessPluginOperationRequest {
+    let operation: radyard.app.api.v1.HarnessPluginOperation = if form_value(pairs, "operation") == "add" {
+        .Add
+    } else if form_value(pairs, "operation") == "update" {
+        .Update
+    } else if form_value(pairs, "operation") == "remove" {
+        .Remove
+    } else {
+        .List
+    }
+    radyard.app.api.v1.HarnessPluginOperationRequest {
+        installation_id: form_u64(pairs, "installation_id", 0u64)
+        profile: form_value(pairs, "profile")
+        operation
+        plugin: radyard.app.api.v1.HarnessPlugin {
+            harness_id: form_value(pairs, "harness_id")
+            installation_id: form_u64(pairs, "installation_id", 0u64)
+            profile: form_value(pairs, "profile")
+            name: form_value(pairs, "plugin_name")
+            version: form_value(pairs, "plugin_version")
+            revision: form_value(pairs, "plugin_revision")
+            compatibility: radyard.app.api.v1.HarnessCompatibility {
+                status: .Unknown
+                reason: "compatibility is not verified by the web form".clone()
+            }
+            lockfile_version: 1u64
+            lockfile_path: "".clone()
+            requires_rebuild: false
+        }
+    }
+}
+
+priv fn handle_harness_mutation(
+    req: http.Request,
+    permission: radyard.app.api.v1.Permission,
+    operation: str,
+) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+    fails { radyard.app.api.v1.AuthError }
+{
+    let context = match authorize_request(req, permission) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The harness request did not pass its CSRF check.")
+    }
+    let principal = radyard.app.api.v1.AppApi.harness_principal(context.session_token)?
+    let harness_id = form_value(pairs, "harness_id")
+    if operation == "detect" {
+        let outcome: Result<radyard.app.api.v1.HarnessDetectionResult, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.detect_harness(principal, harness_id)
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness detection", "harness=${result.harness_id}; detected=${result.detected}; version=${result.version}; detail=${result.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness detection failed", std.text.show(error)),
+        }
+    }
+    if operation == "install" {
+        let outcome: Result<radyard.app.api.v1.HarnessInstallation, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.install_harness(principal, harness_install_request_from_pairs(pairs, context.user_id))
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness installed", "installation_id=${result.id}; status=${std.text.show(result.status)}; version=${result.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness installation failed", std.text.show(error)),
+        }
+    }
+    if operation == "configure" {
+        let outcome: Result<radyard.app.api.v1.HarnessProfile, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.configure_harness(principal, radyard.app.api.v1.HarnessConfigureRequest {
+                installation_id: form_u64(pairs, "installation_id", 0u64)
+                profile: form_value(pairs, "profile")
+                user_id: context.user_id
+                selected_models: form_string_list(pairs, "selected_models")
+            })
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness configured", "installation_id=${result.installation_id}; profile=${result.profile}; lockfile_version=${result.lockfile_version}; warnings=${std.text.join(result.config.warnings.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness configuration failed", std.text.show(error)),
+        }
+    }
+    if operation == "start" || operation == "stop" {
+        let outcome: Result<radyard.app.api.v1.HarnessOperationReceipt, radyard.app.api.v1.HarnessError> = if operation == "start" {
+            try radyard.app.api.v1.AppApi.start_harness(principal, harness_id)
+        } else {
+            try radyard.app.api.v1.AppApi.stop_harness(principal, harness_id)
+        }
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness operation finished", "harness=${result.harness_id}; operation=${std.text.show(result.operation)}; succeeded=${result.succeeded}; detail=${result.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness operation failed", std.text.show(error)),
+        }
+    }
+    if operation == "health" {
+        let outcome: Result<radyard.app.api.v1.HarnessHealth, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.harness_health(principal, harness_id)
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness health", "harness=${result.harness_id}; passed=${result.passed}; gateway=${result.gateway_passed}; tool_call=${result.tool_call_passed}; checks=${result.checks.len()}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness health failed", std.text.show(error)),
+        }
+    }
+    if operation == "version" {
+        let outcome: Result<radyard.app.api.v1.HarnessVersionResult, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.harness_version(principal, harness_id)
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness version", "harness=${result.harness_id}; version=${result.version}; detail=${result.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness version failed", std.text.show(error)),
+        }
+    }
+    if operation == "update" {
+        let outcome: Result<radyard.app.api.v1.HarnessUpdateResult, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.update_harness(principal, harness_update_request_from_pairs(pairs, context.user_id))
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness update finished", "installation_id=${result.installation_id}; activated=${result.activated}; discarded=${result.discarded}; snapshot_id=${result.snapshot_id}; warnings=${std.text.join(result.warnings.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness update failed", std.text.show(error)),
+        }
+    }
+    if operation == "plugins" {
+        let outcome: Result<radyard.app.api.v1.HarnessPluginOperationResult, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.harness_plugin_operation(principal, harness_plugin_request_from_pairs(pairs))
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness plugin operation", "operation=${std.text.show(result.operation)}; changed=${result.changed}; plugins=${result.plugins.len()}; snapshot_id=${result.snapshot_id}; compatibility=${std.text.show(result.compatibility.status)}; requires_rebuild=${result.requires_rebuild}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness plugin operation failed", std.text.show(error)),
+        }
+    }
+    if operation == "snapshot" {
+        let outcome: Result<radyard.app.api.v1.HarnessSnapshot, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.snapshot_harness(principal, harness_id)
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness snapshot", "snapshot_id=${result.id}; harness=${result.harness_id}; plugins=${result.plugins.len()}; profiles=${result.profiles.len()}; data=${result.data.len()}; warnings=${std.text.join(result.warnings.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness snapshot failed", std.text.show(error)),
+        }
+    }
+    if operation == "restore" {
+        let outcome: Result<radyard.app.api.v1.HarnessRestoreResult, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.restore_harness_snapshot(principal, radyard.app.api.v1.HarnessRestoreRequest {
+                snapshot_id: form_u64(pairs, "snapshot_id", 0u64)
+                harness_id
+            })
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness restore finished", "snapshot_id=${result.snapshot_id}; restored=${result.restored}; preserved=${result.preserved_data.len()}; copied_incompatible=${result.copied_incompatible_data.len()}; warnings=${std.text.join(result.warnings.clone(), " | ")}; persistence=${std.text.show(result.persistence)}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness restore failed", std.text.show(error)),
+        }
+    }
+    if operation == "data" {
+        let outcome: Result<radyard.app.api.v1.HarnessData, radyard.app.api.v1.HarnessError> =
+            try radyard.app.api.v1.AppApi.record_harness_data(principal, radyard.app.api.v1.HarnessData {
+                id: 0u64
+                harness_id
+                kind: if form_value(pairs, "kind") == "user" { .UserData } else { .Session }
+                version: form_value(pairs, "version")
+                created_at_ns: 0i64
+                compatible: form_bool(pairs, "compatible")
+                content: form_value(pairs, "content")
+            })
+        return match outcome {
+            .Ok(result) => render_message(200, context, "Harness data recorded", "data_id=${result.id}; kind=${std.text.show(result.kind)}; compatible=${result.compatible}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
+            .Err(error) => render_message(harness_error_status(error), context, "Harness data failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested harness operation does not exist.")
+}
+
 priv fn dispatch(req: http.Request) -> http.Response
     needs { radyard.app.api.v1.AppApi, std.sys.Random }
     fails { radyard.app.api.v1.AuthError, std.os.Errno }
@@ -1083,6 +1469,26 @@ priv fn dispatch(req: http.Request) -> http.Response
         40u32 => handle_gateway_mutation(req, "policy"),
         41u32 => handle_gateway_mutation(req, "usage"),
         42u32 => handle_gateway_mutation(req, "proxy"),
+        // Phase 7 routes are appended; IDs 0-42 are unchanged.
+        43u32 => handle_workspace(req, .Benchmarks, .ManageBenchmarks),
+        44u32 => handle_benchmark_mutation(req, "prepare"),
+        45u32 => handle_benchmark_mutation(req, "confirm"),
+        46u32 => handle_benchmark_mutation(req, "execute"),
+        47u32 => handle_benchmark_mutation(req, "cancel"),
+        48u32 => handle_benchmark_mutation(req, "compare"),
+        49u32 => handle_workspace(req, .Harnesses, .UseHarnesses),
+        50u32 => handle_harness_mutation(req, .UseHarnesses, "detect")?,
+        51u32 => handle_harness_mutation(req, .ManageHarnesses, "install")?,
+        52u32 => handle_harness_mutation(req, .ManageHarnesses, "configure")?,
+        53u32 => handle_harness_mutation(req, .UseHarnesses, "start")?,
+        54u32 => handle_harness_mutation(req, .UseHarnesses, "stop")?,
+        55u32 => handle_harness_mutation(req, .UseHarnesses, "health")?,
+        56u32 => handle_harness_mutation(req, .UseHarnesses, "version")?,
+        57u32 => handle_harness_mutation(req, .ManageHarnesses, "update")?,
+        58u32 => handle_harness_mutation(req, .ManageHarnesses, "plugins")?,
+        59u32 => handle_harness_mutation(req, .ManageHarnesses, "snapshot")?,
+        60u32 => handle_harness_mutation(req, .ManageHarnesses, "restore")?,
+        61u32 => handle_harness_mutation(req, .UseHarnesses, "data")?,
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -1142,6 +1548,26 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("POST", "/connect/policy", .ManageUsers),
         protected_route("POST", "/connect/usage", .ManageUsers),
         protected_route("POST", "/gateway/proxy", .ManageUsers),
+        // Phase 7 routes are appended; existing route IDs 0-42 remain stable.
+        protected_route("GET", "/benchmarks", .ManageBenchmarks),
+        protected_route("POST", "/benchmarks/runs", .ManageBenchmarks),
+        protected_route("POST", "/benchmarks/confirm", .ManageBenchmarks),
+        protected_route("POST", "/benchmarks/execute", .ManageBenchmarks),
+        protected_route("POST", "/benchmarks/cancel", .ManageBenchmarks),
+        protected_route("POST", "/benchmarks/compare", .ManageBenchmarks),
+        protected_route("GET", "/harnesses", .UseHarnesses),
+        protected_route("POST", "/harnesses/detect", .UseHarnesses),
+        protected_route("POST", "/harnesses/install", .ManageHarnesses),
+        protected_route("POST", "/harnesses/configure", .ManageHarnesses),
+        protected_route("POST", "/harnesses/start", .UseHarnesses),
+        protected_route("POST", "/harnesses/stop", .UseHarnesses),
+        protected_route("POST", "/harnesses/health", .UseHarnesses),
+        protected_route("POST", "/harnesses/version", .UseHarnesses),
+        protected_route("POST", "/harnesses/update", .ManageHarnesses),
+        protected_route("POST", "/harnesses/plugins", .ManageHarnesses),
+        protected_route("POST", "/harnesses/snapshot", .ManageHarnesses),
+        protected_route("POST", "/harnesses/restore", .ManageHarnesses),
+        protected_route("POST", "/harnesses/data", .UseHarnesses),
     ]
 }
 

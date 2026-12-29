@@ -19,6 +19,24 @@ priv layer IntegrationAuthStatus: radyard.auth.api.v1.AuthService
     ..
 }
 
+priv layer IntegrationHarnessStatus: radyard.harness.api.v1.HarnessService
+    needs { radyard.harness.api.v1.HarnessService }
+{
+    fn status() -> radyard.harness.api.v1.OperationStatus { .Simulated }
+    ..
+}
+
+// The gateway fake remains the single gateway provider. The harness fake bundle
+// also contains FakeGateway, so compose only its host adapters here.
+priv bundle IntegrationPhase7 = {
+    radyard.harness.runtime.Runtime,
+    radyard.harness.fake.FakeCli,
+    radyard.harness.fake.FakeNetwork,
+    radyard.harness.fake.FakeConfigStore,
+    radyard.harness.fake.FakeFileSystem,
+    IntegrationHarnessStatus,
+}
+
 priv fn row_present(rows: Vec<radyard.app.api.v1.ViewRow>, label: str) -> bool {
     for row in rows {
         if row.label == label { return true }
@@ -107,6 +125,74 @@ priv fn phase6_domain_app_release() -> radyard.updates.api.v1.UpdateRelease {
     }
 }
 
+priv fn phase7_benchmark_request() -> radyard.app.api.v1.BenchmarkRunRequest {
+    radyard.app.api.v1.BenchmarkRunRequest {
+        model: radyard.app.api.v1.BenchmarkModel {
+            name: "fake-model".clone()
+            repo_id: "org/model".clone()
+            revision: "0123456789abcdef0123456789abcdef01234567".clone()
+        }
+        presets: [radyard.app.api.v1.BenchmarkPreset {
+            model: "fake-model".clone()
+            name: "quick".clone()
+            version: 1u64
+            cards: ["0000:01:00.0".clone()]
+            tensor_parallel_width: 1u64
+            power_limit_watts: 150.0
+        }]
+        phases: [.Decode]
+        pass_mode: .Quick
+        passes: 1u64
+        concurrency: 1u64
+        endpoint: "http://127.0.0.1:8000/v1".clone()
+        api_key: .None
+        context: radyard.app.api.v1.BenchmarkRunContext {
+            engine_commit: "fake-engine-commit".clone()
+            plugin_version: "1.0.0".clone()
+        }
+    }
+}
+
+priv fn phase7_harness_install_request() -> radyard.app.api.v1.HarnessInstallRequest {
+    let manifest = radyard.harness.api.v1.deepseek_harness_manifest()
+    let release = radyard.harness.api.v1.HarnessRelease {
+        harness_id: "deepseek-harness".clone()
+        version: "1.0.0".clone()
+        revision: "fake-revision-1.0.0".clone()
+        runtime: manifest.runtime.clone()
+        artifacts: [radyard.harness.api.v1.ReleaseArtifact {
+            uri: "https://example.invalid/harness-1.0.0.tar.gz".clone()
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".clone()
+        }]
+        published_at_ns: 0i64
+    }
+    radyard.app.api.v1.HarnessInstallRequest {
+        harness_id: "deepseek-harness".clone()
+        release: app_harness_release(release)
+        paths: radyard.app.api.v1.HarnessPaths {
+            cache_dir: "/var/cache/radyard/harnesses".clone()
+            install_root: "/var/lib/radyard/harnesses".clone()
+            database_path: "/var/lib/radyard/harnesses.db".clone()
+            approved_workspaces: ["/workspace".clone()]
+        }
+        payloads: [radyard.app.api.v1.HarnessArtifactPayload {
+            uri: "https://example.invalid/harness-1.0.0.tar.gz".clone()
+            actual_sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".clone()
+        }]
+        user_id: 1u64
+        profile: "default".clone()
+        selected_models: ["fake-model".clone()]
+    }
+}
+
+priv fn phase7_admin_principal() -> radyard.app.api.v1.HarnessPrincipal {
+    radyard.app.api.v1.HarnessPrincipal {
+        subject: "admin".clone()
+        admin: true
+        can_use_harness: true
+    }
+}
+
 test "fake bundles compose an honestly simulated engine and monitor dashboard" {
     provide {
         radyard.auth.runtime.Runtime,
@@ -124,6 +210,8 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         radyard.gateway.fake.Fake,
         radyard.plugins.fake.Fake,
         radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
         CompositionRoot,
     } {
         radyard.engine.fake.FakeInventoryControl.set_count(2u64)
@@ -168,6 +256,8 @@ test "fake restore composition exposes honest points and mutations" {
         radyard.gateway.fake.Fake,
         radyard.plugins.fake.Fake,
         radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
         CompositionRoot,
     } {
         let first = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("one"))?
@@ -207,6 +297,8 @@ test "fake model and preset composition crosses the app facade deterministically
         radyard.gateway.fake.Fake,
         radyard.plugins.fake.Fake,
         radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
         CompositionRoot,
     } {
         let results = radyard.app.api.v1.AppApi.search_models(
@@ -278,6 +370,8 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
         radyard.gateway.fake.Fake,
         radyard.plugins.fake.Fake,
         radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
         CompositionRoot,
     } {
         let connected = radyard.app.api.v1.AppApi.connect_gateway_app(
@@ -348,5 +442,74 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
         let update_view = radyard.app.api.v1.AppApi.updates_view()
         assert update_view.status is .Simulated
         assert row_present(update_view.rows.clone(), "Update persistence")
+    }
+}
+
+test "fake Phase 7 composition exposes honest benchmark and harness state" {
+    provide {
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
+        CompositionRoot,
+    } {
+        radyard.gateway.fake.FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
+            status: 200u16
+            content_type: "application/json".clone()
+            body: "{\"tool_call\":true}".clone()
+            chunks: []
+            done: true
+        })
+        let affected = radyard.app.api.v1.BenchmarkQuietGpuContext {
+            affected_users: []
+            affected_models: []
+        }
+        let prepared = radyard.app.api.v1.AppApi.prepare_benchmark_run(phase7_benchmark_request(), affected)?
+        assert prepared.status is .AwaitingConfirmation
+        let confirmed = radyard.app.api.v1.AppApi.confirm_benchmark_run(
+            prepared.id,
+            radyard.app.api.v1.BenchmarkQuietGpuConfirmation {
+                run_id: prepared.id
+                confirmed_by: "admin".clone()
+                confirmed: true
+            },
+        )?
+        assert confirmed.status is .Running
+        let executed = radyard.app.api.v1.AppApi.execute_benchmark_run(prepared.id)?
+        assert executed.status is .Completed && executed.reports.len() == 1u64
+        assert executed.reports[0].untrusted
+        assert radyard.app.api.v1.AppApi.list_benchmark_runs().len() == 1u64
+        assert radyard.app.api.v1.AppApi.benchmark_persistence() is .Volatile
+        let benchmark_view = radyard.app.api.v1.AppApi.benchmark_view()
+        assert benchmark_view.status is .Simulated
+        assert row_present(benchmark_view.rows.clone(), "Benchmark persistence")
+        assert row_present(benchmark_view.rows.clone(), "Benchmark run 1")
+
+        let principal = phase7_admin_principal()
+        let installed = radyard.app.api.v1.AppApi.install_harness(principal.clone(), phase7_harness_install_request())?
+        assert installed.status is .Active
+        let started = radyard.app.api.v1.AppApi.start_harness(principal.clone(), "deepseek-harness".clone())?
+        assert started.succeeded
+        let snapshot = radyard.app.api.v1.AppApi.snapshot_harness(principal, "deepseek-harness".clone())?
+        // Installation captures an automatic snapshot before the explicit one.
+        assert snapshot.id == 2u64
+        assert radyard.app.api.v1.AppApi.harness_persistence() is .Volatile
+        let harness_view = radyard.app.api.v1.AppApi.harness_view()
+        assert harness_view.status is .Simulated
+        assert row_present(harness_view.rows.clone(), "Harness persistence")
+        assert row_present(harness_view.rows.clone(), "Harness installation 1")
     }
 }

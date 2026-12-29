@@ -1,10 +1,609 @@
 namespace radyard.harness.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Contract lifecycle, independent of the api/v1 schema version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 harness adapters, installations, plugins, and profiles contract probe; full operations are added with their implementations.
+/// Volatile state is never presented as durable.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+@derive(Copy, Eq, Show)
+pub enum HarnessError {
+    InvalidInput
+    NotAdmin
+    PermissionDenied
+    NotFound
+    Conflict
+    Unsupported
+    PersistenceUnsupported
+    HostFailed
+    HealthFailed
+    SnapshotFailed
+    RestoreFailed
+    ChecksumMismatch
+    InvalidTransition
+}
+
+/// The composition root supplies an authenticated principal. Use permission is separate from admin.
+@derive(Eq, Show)
+pub struct Principal {
+    pub subject: str,
+    pub admin: bool,
+    pub can_use_harness: bool,
+}
+
+pub fn admin_principal(subject: str) -> Principal {
+    Principal { subject: subject.clone(), admin: true, can_use_harness: true }
+}
+
+pub fn operator_principal(subject: str) -> Principal {
+    Principal { subject: subject.clone(), admin: false, can_use_harness: false }
+}
+
+pub fn harness_user_principal(subject: str) -> Principal {
+    Principal { subject: subject.clone(), admin: false, can_use_harness: true }
+}
+
+/// Every adapter declares the operations used to generate its UI and runtime calls.
+@derive(Copy, Eq, Show)
+pub enum AdapterOperation {
+    Detect
+    Install
+    Configure
+    Start
+    Stop
+    Health
+    Version
+    ListReleases
+    Update
+    PluginOperations
+    Snapshot
+    Restore
+}
+
+pub fn all_operations() -> Vec<AdapterOperation> {
+    [.Detect, .Install, .Configure, .Start, .Stop, .Health, .Version, .ListReleases, .Update, .PluginOperations, .Snapshot, .Restore]
+}
+
+@derive(Copy, Eq, Show)
+pub enum PluginOperation { Add, Update, Remove, List }
+
+@derive(Copy, Eq, Show)
+pub enum PluginKind { ProfilePlugin, CompiledExtension }
+
+@derive(Copy, Eq, Show)
+pub enum CompatibilityStatus { Compatible, Incompatible, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum InstallationStatus { Staged, Installed, Active, Failed, Discarded }
+
+@derive(Copy, Eq, Show)
+pub enum HarnessDataKind { Session, UserData }
+
+@derive(Eq, Show)
+pub struct SystemdSandbox {
+    pub unprivileged_user: bool,
+    pub approved_workspaces_only: bool,
+    pub no_app_data_or_keys: bool,
+}
+
+/// A release pins its own runtime; no distro runtime or global npm install is assumed.
+@derive(Eq, Show)
+pub struct RuntimePin {
+    pub name: str,
+    pub version: str,
+    pub revision: str,
+    pub path: str,
+}
+
+/// Versioned adapter metadata. `simulated` distinguishes declarations from live adapters.
+@derive(Eq, Show)
+pub struct AdapterManifest {
+    pub schema_version: u64,
+    pub adapter_version: str,
+    pub harness_id: str,
+    pub name: str,
+    pub repository_url: str,
+    pub distribution: str,
+    pub runtime: RuntimePin,
+    pub self_update_disabled: bool,
+    pub operations: Vec<AdapterOperation>,
+    pub plugin_kind: PluginKind,
+    pub profiles_supported: bool,
+    pub localhost_only: bool,
+    pub sandbox: SystemdSandbox,
+    pub simulated: bool,
+}
+
+pub fn deepseek_harness_manifest() -> AdapterManifest {
+    AdapterManifest {
+        schema_version: 1u64,
+        adapter_version: "1".clone(),
+        harness_id: "deepseek-harness".clone(),
+        name: "DeepSeek Harness".clone(),
+        repository_url: "https://github.com/deepseek-ai/deepseek-harness".clone(),
+        distribution: "source; developer preview; everything-is-a-plugin".clone(),
+        runtime: RuntimePin {
+            name: "node".clone(),
+            version: "pinned-by-release".clone(),
+            revision: "unpinned-live".clone(),
+            path: "/var/lib/radyard/harnesses/deepseek-harness/runtimes/node".clone(),
+        },
+        self_update_disabled: true,
+        operations: all_operations(),
+        plugin_kind: .ProfilePlugin,
+        profiles_supported: true,
+        localhost_only: true,
+        sandbox: SystemdSandbox { unprivileged_user: true, approved_workspaces_only: true, no_app_data_or_keys: true },
+        simulated: false,
+    }
+}
+
+pub fn micro_pi_manifest() -> AdapterManifest {
+    AdapterManifest {
+        schema_version: 1u64,
+        adapter_version: "1".clone(),
+        harness_id: "micro-pi".clone(),
+        name: "microPi".clone(),
+        repository_url: "https://github.com/Code000-211/microPi".clone(),
+        distribution: "static Go binary; release assets and SHA256SUMS; extensions may be compiled in".clone(),
+        runtime: RuntimePin {
+            name: "static-go".clone(),
+            version: "upi-v0.5.23".clone(),
+            revision: "upi-v0.5.23".clone(),
+            path: "/var/lib/radyard/harnesses/micro-pi/runtimes/static-go".clone(),
+        },
+        self_update_disabled: true,
+        operations: all_operations(),
+        plugin_kind: .CompiledExtension,
+        profiles_supported: false,
+        localhost_only: true,
+        sandbox: SystemdSandbox { unprivileged_user: true, approved_workspaces_only: true, no_app_data_or_keys: true },
+        simulated: false,
+    }
+}
+
+pub fn default_adapters() -> Vec<AdapterManifest> {
+    [deepseek_harness_manifest(), micro_pi_manifest()]
+}
+
+@derive(Eq, Show)
+pub struct ReleaseArtifact {
+    pub uri: str,
+    pub sha256: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessRelease {
+    pub harness_id: str,
+    pub version: str,
+    pub revision: str,
+    pub runtime: RuntimePin,
+    pub artifacts: Vec<ReleaseArtifact>,
+    pub published_at_ns: i64,
+}
+
+@derive(Eq, Show)
+pub struct ArtifactPayload {
+    pub uri: str,
+    pub actual_sha256: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessPaths {
+    pub cache_dir: str,
+    pub install_root: str,
+    pub database_path: str,
+    pub approved_workspaces: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct HarnessInstallation {
+    pub id: u64,
+    pub harness_id: str,
+    pub adapter_version: str,
+    pub version: str,
+    pub revision: str,
+    pub runtime: RuntimePin,
+    pub install_dir: str,
+    pub active_symlink: str,
+    pub status: InstallationStatus,
+    pub self_update_disabled: bool,
+    pub config_path: str,
+    pub lockfile_path: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessInstallRequest {
+    pub harness_id: str,
+    pub release: HarnessRelease,
+    pub paths: HarnessPaths,
+    pub payloads: Vec<ArtifactPayload>,
+    pub user_id: u64,
+    pub profile: str,
+    pub selected_models: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct HarnessUpdateRequest {
+    pub harness_id: str,
+    pub release: HarnessRelease,
+    pub paths: HarnessPaths,
+    pub payloads: Vec<ArtifactPayload>,
+    pub user_id: u64,
+    pub profile: str,
+    pub selected_models: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct DetectionResult {
+    pub harness_id: str,
+    pub detected: bool,
+    pub version: str,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct OperationReceipt {
+    pub harness_id: str,
+    pub operation: AdapterOperation,
+    pub succeeded: bool,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct VersionResult {
+    pub harness_id: str,
+    pub version: str,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessHealthCheck {
+    pub participant: str,
+    pub passed: bool,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessHealth {
+    pub harness_id: str,
+    pub installation_id: u64,
+    pub gateway_passed: bool,
+    pub tool_call_passed: bool,
+    pub passed: bool,
+    pub checks: Vec<HarnessHealthCheck>,
+}
+
+@derive(Eq, Show)
+pub struct DiscoveredModel {
+    pub name: str,
+    pub loaded: bool,
+    pub streaming: bool,
+    pub tool_calls: bool,
+    pub developer_role: bool,
+}
+
+@derive(Eq, Show)
+pub struct ModelConnection {
+    pub model: str,
+    pub base_url: str,
+    pub api_key: str,
+    pub streaming: bool,
+    pub tool_calls: bool,
+    pub developer_role: bool,
+}
+
+@derive(Eq, Show)
+pub struct GenerateConfigRequest {
+    pub harness_id: str,
+    pub installation_id: u64,
+    pub profile: str,
+    pub base_url: str,
+    pub api_key: str,
+    pub discovered: Vec<DiscoveredModel>,
+    pub selected_models: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct GeneratedHarnessConfig {
+    pub harness_id: str,
+    pub installation_id: u64,
+    pub profile: str,
+    pub base_url: str,
+    pub api_key: str,
+    pub models: Vec<ModelConnection>,
+    pub key_scope: Vec<str>,
+    pub content: str,
+    pub warnings: Vec<str>,
+}
+
+priv fn bool_text(value: bool) -> str {
+    if value { "true".clone() } else { "false".clone() }
+}
+
+priv fn safe_profile(value: str) -> bool {
+    !value.is_empty() && value != "." && value != ".." && !value.contains("/") && !value.contains("\\")
+}
+
+/// Generate deterministic adapter-neutral config from discovered, loaded models.
+/// Unsupported capabilities are retained as warnings rather than silently claimed.
+pub fn generate_config(
+    request: GenerateConfigRequest,
+) -> Result<GeneratedHarnessConfig, HarnessError> {
+    if request.harness_id.is_empty() || request.installation_id == 0u64
+        || !safe_profile(request.profile.clone()) || request.base_url.is_empty()
+        || request.api_key.is_empty() || request.selected_models.is_empty() {
+        return .Err(.InvalidInput)
+    }
+    if !(request.base_url.starts_with("http://") || request.base_url.starts_with("https://")) {
+        return .Err(.InvalidInput)
+    }
+    let connections: Vec<ModelConnection> = []
+    let warnings: Vec<str> = []
+    let selected = request.selected_models.clone()
+    for name in selected {
+        let found: Option<DiscoveredModel> = .None
+        for candidate in request.discovered {
+            if candidate.name == name { found = .Some(candidate.clone()) }
+        }
+        let .Some(model) = found else { return .Err(.InvalidInput) }
+        if !model.loaded { return .Err(.InvalidInput) }
+        connections.push(ModelConnection {
+            model: name.clone(),
+            base_url: request.base_url.clone(),
+            api_key: request.api_key.clone(),
+            streaming: model.streaming,
+            tool_calls: model.tool_calls,
+            developer_role: model.developer_role,
+        })
+        if !model.streaming { warnings.push("streaming is not declared for ${name}".clone()) }
+        if !model.tool_calls { warnings.push("tool calls are not declared for ${name}".clone()) }
+        if !model.developer_role { warnings.push("developer message role is not declared for ${name}".clone()) }
+    }
+    let content: str = "harness=${request.harness_id}\ninstallation=${request.installation_id}\nprofile=${request.profile}\nbase_url=${request.base_url}\napi_key=${request.api_key}\n"
+    for connection in connections {
+        content = "${content}model=${connection.model}\nstreaming=${bool_text(connection.streaming)}\ntool_calls=${bool_text(connection.tool_calls)}\ndeveloper_role=${bool_text(connection.developer_role)}\n"
+    }
+    .Ok(GeneratedHarnessConfig {
+        harness_id: request.harness_id.clone(),
+        installation_id: request.installation_id,
+        profile: request.profile.clone(),
+        base_url: request.base_url.clone(),
+        api_key: request.api_key.clone(),
+        models: connections,
+        key_scope: request.selected_models.clone(),
+        content,
+        warnings,
+    })
+}
+
+@derive(Eq, Show)
+pub struct HarnessProfile {
+    pub harness_id: str,
+    pub installation_id: u64,
+    pub profile: str,
+    pub lockfile_version: u64,
+    pub lockfile_path: str,
+    pub config: GeneratedHarnessConfig,
+}
+
+@derive(Eq, Show)
+pub struct ConfigureRequest {
+    pub installation_id: u64,
+    pub profile: str,
+    pub user_id: u64,
+    pub selected_models: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct Compatibility {
+    pub status: CompatibilityStatus,
+    pub reason: str,
+}
+
+pub fn unknown_compatibility() -> Compatibility {
+    Compatibility { status: .Unknown, reason: "compatibility cannot be determined from the available metadata".clone() }
+}
+
+@derive(Eq, Show)
+pub struct HarnessPlugin {
+    pub harness_id: str,
+    pub installation_id: u64,
+    pub profile: str,
+    pub name: str,
+    pub version: str,
+    pub revision: str,
+    pub compatibility: Compatibility,
+    pub lockfile_version: u64,
+    pub lockfile_path: str,
+    pub requires_rebuild: bool,
+}
+
+@derive(Eq, Show)
+pub struct PluginOperationRequest {
+    pub installation_id: u64,
+    pub profile: str,
+    pub operation: PluginOperation,
+    pub plugin: HarnessPlugin,
+}
+
+@derive(Eq, Show)
+pub struct PluginOperationResult {
+    pub operation: PluginOperation,
+    pub changed: bool,
+    pub plugin: Option<HarnessPlugin>,
+    pub plugins: Vec<HarnessPlugin>,
+    pub compatibility: Compatibility,
+    pub snapshot_id: u64,
+    pub requires_rebuild: bool,
+}
+
+@derive(Eq, Show)
+pub struct HarnessData {
+    pub id: u64,
+    pub harness_id: str,
+    pub kind: HarnessDataKind,
+    pub version: str,
+    pub created_at_ns: i64,
+    pub compatible: bool,
+    pub content: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessSnapshot {
+    pub id: u64,
+    pub harness_id: str,
+    pub adapter_version: str,
+    pub installation: Option<HarnessInstallation>,
+    pub plugins: Vec<HarnessPlugin>,
+    pub profiles: Vec<HarnessProfile>,
+    pub data: Vec<HarnessData>,
+    pub created_at_ns: i64,
+    pub warnings: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct HarnessRestoreRequest {
+    pub snapshot_id: u64,
+    pub harness_id: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessRestoreResult {
+    pub snapshot_id: u64,
+    pub harness_id: str,
+    pub restored: bool,
+    pub installation: Option<HarnessInstallation>,
+    pub preserved_data: Vec<HarnessData>,
+    pub copied_incompatible_data: Vec<HarnessData>,
+    pub warnings: Vec<str>,
+    pub persistence: PersistenceStatus,
+}
+
+@derive(Eq, Show)
+pub struct HarnessUpdateResult {
+    pub harness_id: str,
+    pub installation_id: u64,
+    pub previous_installation_id: Option<u64>,
+    pub snapshot_id: u64,
+    pub activated: bool,
+    pub discarded: bool,
+    pub self_update_disabled: bool,
+    pub health: Option<HarnessHealth>,
+    pub warnings: Vec<str>,
+}
+
+/// Generic CLI effect: adapter manifests choose the operation and payload.
+@derive(Eq, Show)
+pub struct HarnessCliRequest {
+    pub operation: AdapterOperation,
+    pub manifest: AdapterManifest,
+    pub installation: Option<HarnessInstallation>,
+    pub payload: str,
+}
+
+@derive(Eq, Show)
+pub struct HarnessCliResult {
+    pub exit_code: u64,
+    pub stdout: str,
+    pub detected: bool,
+    pub version: str,
+    pub releases: Vec<HarnessRelease>,
+}
+
+pub service HarnessCli {
+    fn run(request: HarnessCliRequest) -> HarnessCliResult fails { HarnessError }
+}
+
+/// Network boundary for model discovery. Health requests use GatewayService instead.
+pub service HarnessNetwork {
+    fn discover(installation: HarnessInstallation) -> Vec<DiscoveredModel> fails { HarnessError }
+}
+
+@derive(Eq, Show)
+pub struct ConfigWriteRequest {
+    pub path: str,
+    pub content: str,
+    pub lockfile_version: u64,
+}
+
+@derive(Eq, Show)
+pub struct ConfigWriteResult {
+    pub path: str,
+    pub written: bool,
+}
+
+pub service HarnessConfigStore {
+    fn write(request: ConfigWriteRequest) -> ConfigWriteResult fails { HarnessError }
+}
+
+@derive(Eq, Show)
+pub struct FileWriteRequest {
+    pub path: str,
+    pub content: str,
+}
+
+@derive(Eq, Show)
+pub struct FileCopyRequest {
+    pub source: str,
+    pub destination: str,
+}
+
+@derive(Eq, Show)
+pub struct FileOperationResult {
+    pub path: str,
+    pub succeeded: bool,
+}
+
+@derive(Eq, Show)
+pub struct SymlinkRequest {
+    pub link_path: str,
+    pub target: str,
+}
+
+@derive(Eq, Show)
+pub struct SymlinkResult {
+    pub link_path: str,
+    pub target: str,
+    pub activated: bool,
+}
+
+/// Filesystem effects are injected; no real deletion is performed by the domain runtime.
+pub service HarnessFileSystem {
+    fn write(request: FileWriteRequest) -> FileOperationResult fails { HarnessError }
+    fn symlink(request: SymlinkRequest) -> SymlinkResult fails { HarnessError }
+    fn discard(path: str) -> FileOperationResult fails { HarnessError }
+    fn copy(request: FileCopyRequest) -> FileOperationResult fails { HarnessError }
+}
+
+/// Version 1 harness domain contract. All mutations require a principal; install and plugin
+/// mutations additionally require admin, while start/stop/use require the separate use permission.
 pub service HarnessService {
     fn status() -> OperationStatus
+    fn live_status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn durable_status() -> OperationStatus
+    fn migrate() fails { HarnessError }
+    fn list_adapters() -> Vec<AdapterManifest>
+    fn register_adapter(principal: Principal, manifest: AdapterManifest) -> AdapterManifest fails { HarnessError }
+    fn detect(principal: Principal, harness_id: str) -> DetectionResult fails { HarnessError }
+    fn install(principal: Principal, request: HarnessInstallRequest) -> HarnessInstallation fails { HarnessError }
+    fn list_installations() -> Vec<HarnessInstallation>
+    fn active_installation(harness_id: str) -> Option<HarnessInstallation>
+    fn configure(principal: Principal, request: ConfigureRequest) -> HarnessProfile fails { HarnessError }
+    fn start(principal: Principal, harness_id: str) -> OperationReceipt fails { HarnessError }
+    fn stop(principal: Principal, harness_id: str) -> OperationReceipt fails { HarnessError }
+    fn health(principal: Principal, harness_id: str) -> HarnessHealth fails { HarnessError }
+    fn version(principal: Principal, harness_id: str) -> VersionResult fails { HarnessError }
+    fn list_releases(harness_id: str) -> Vec<HarnessRelease> fails { HarnessError }
+    fn update(principal: Principal, request: HarnessUpdateRequest) -> HarnessUpdateResult fails { HarnessError }
+    fn plugin_operation(principal: Principal, request: PluginOperationRequest) -> PluginOperationResult fails { HarnessError }
+    fn list_plugins(harness_id: str) -> Vec<HarnessPlugin>
+    fn list_profiles(harness_id: str) -> Vec<HarnessProfile>
+    fn record_data(principal: Principal, data: HarnessData) -> HarnessData fails { HarnessError }
+    fn list_data(harness_id: str) -> Vec<HarnessData>
+    fn snapshot(principal: Principal, harness_id: str) -> HarnessSnapshot fails { HarnessError }
+    fn restore_snapshot(principal: Principal, request: HarnessRestoreRequest) -> HarnessRestoreResult fails { HarnessError }
 }

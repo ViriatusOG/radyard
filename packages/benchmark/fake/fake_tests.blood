@@ -1,0 +1,291 @@
+namespace radyard.benchmark.fake
+
+priv const TEST_REVISION: str = "0123456789abcdef0123456789abcdef01234567"
+
+priv fn test_request(model: str, preset: str) -> radyard.benchmark.api.v1.BenchmarkRunRequest {
+    radyard.benchmark.api.v1.BenchmarkRunRequest {
+        model: radyard.benchmark.api.v1.BenchmarkModel {
+            name: model.clone(),
+            repo_id: "org/model".clone(),
+            revision: TEST_REVISION.clone(),
+        },
+        presets: [radyard.benchmark.api.v1.BenchmarkPreset {
+            model: model.clone(),
+            name: preset.clone(),
+            version: 3u64,
+            cards: ["0000:00:01.0"],
+            tensor_parallel_width: 1u64,
+            power_limit_watts: 250.0,
+        }],
+        phases: [.Decode, .Prefill, .Concurrency],
+        pass_mode: .Full,
+        passes: 2u64,
+        concurrency: 4u64,
+        endpoint: "http://fake-openai".clone(),
+        api_key: .None,
+        context: radyard.benchmark.api.v1.BenchmarkRunContext {
+            engine_commit: "engine-commit".clone(),
+            plugin_version: "ktq-test".clone(),
+        },
+    }
+}
+
+priv fn test_affected() -> radyard.benchmark.api.v1.QuietGpuContext {
+    radyard.benchmark.api.v1.QuietGpuContext {
+        affected_users: [7u64, 8u64],
+        affected_models: ["other-model"],
+    }
+}
+
+priv fn complete_request(request: radyard.benchmark.api.v1.BenchmarkRunRequest) -> radyard.benchmark.api.v1.BenchmarkRun
+    needs { radyard.benchmark.api.v1.BenchmarkService }
+    fails { radyard.benchmark.api.v1.BenchmarkError }
+{
+    let prepared = radyard.benchmark.api.v1.BenchmarkService.prepare_run(request, test_affected())?
+    let running = radyard.benchmark.api.v1.BenchmarkService.confirm_run(
+        prepared.id,
+        radyard.benchmark.api.v1.QuietGpuConfirmation {
+            run_id: prepared.id,
+            confirmed_by: "test-admin".clone(),
+            confirmed: true,
+        },
+    )?
+    radyard.benchmark.api.v1.BenchmarkService.execute_run(running.id)?
+}
+
+test "fake run confirms quiet GPUs, blocks cards, and retains untrusted artifacts" {
+    provide { Fake } {
+        let environment = radyard.benchmark.api.v1.BenchmarkService.environment()?
+        assert environment.pinned && environment.standalone_python
+        assert environment.update_check_disabled
+        assert environment.release == radyard.benchmark.api.v1.BETTERBENCH_RELEASE
+        let prepared = radyard.benchmark.api.v1.BenchmarkService.prepare_run(
+            test_request("fake-model", "preset-a"),
+            test_affected(),
+        )?
+        assert prepared.status is .AwaitingConfirmation
+        assert prepared.quiet_review.requires_confirmation
+        assert prepared.quiet_review.affected_users.len() == 2u64
+        assert prepared.quiet_review.affected_models.len() == 2u64
+        let rejected: bool = try {
+            let _ = radyard.benchmark.api.v1.BenchmarkService.confirm_run(
+                prepared.id,
+                radyard.benchmark.api.v1.QuietGpuConfirmation {
+                    run_id: prepared.id,
+                    confirmed_by: "test-admin".clone(),
+                    confirmed: false,
+                },
+            )?
+            false
+        } catch {
+            radyard.benchmark.api.v1.BenchmarkError.ConfirmationRequired => true,
+            err => fail err,
+        }
+        assert rejected
+        let running = radyard.benchmark.api.v1.BenchmarkService.confirm_run(
+            prepared.id,
+            radyard.benchmark.api.v1.QuietGpuConfirmation {
+                run_id: prepared.id,
+                confirmed_by: "test-admin".clone(),
+                confirmed: true,
+            },
+        )?
+        assert running.status is .Running
+        let blocked = radyard.benchmark.api.v1.BenchmarkService.admit_request(
+            radyard.benchmark.api.v1.BenchmarkAdmissionRequest {
+                request_id: "new-request".clone(),
+                model: "fake-model".clone(),
+                cards: ["0000:00:01.0"],
+            },
+        )
+        assert !blocked.allowed
+        assert blocked.reason is .Some(.QuietGpuRequired)
+        let completed = radyard.benchmark.api.v1.BenchmarkService.execute_run(running.id)?
+        assert completed.status is .Completed
+        assert completed.results.len() == 1u64
+        assert completed.results[0].metrics.len() == 3u64
+        assert completed.reports.len() == 1u64
+        assert completed.reports[0].untrusted
+        assert completed.reports[0].serving_mode == "sandboxed-iframe"
+        assert completed.reports[0].results_json_path.ends_with("results.json")
+        assert completed.reports[0].report_html_path.ends_with("report.html")
+        assert completed.note.contains("preset=preset-a@3")
+        assert completed.note.contains("engine_commit=engine-commit")
+        assert completed.note.contains("plugin_version=ktq-test")
+        assert completed.note.contains("model_revision=${TEST_REVISION}")
+        assert completed.note.contains("cards=0000:00:01.0")
+        assert completed.note.contains("tp=1")
+        assert completed.note.contains("power_limit_watts=250")
+        let allowed = radyard.benchmark.api.v1.BenchmarkService.admit_request(
+            radyard.benchmark.api.v1.BenchmarkAdmissionRequest {
+                request_id: "after-run".clone(),
+                model: "fake-model".clone(),
+                cards: ["0000:00:01.0"],
+            },
+        )
+        assert allowed.allowed
+        let retained = radyard.benchmark.api.v1.BenchmarkFileSystem.read(
+            completed.reports[0].results_json_path.clone(),
+        )?
+        assert retained.contains("corpus-v1")
+        assert radyard.benchmark.api.v1.BenchmarkService.history("fake-model", 10u64).len() == 1u64
+    }
+}
+
+test "cancellation releases tested cards and prevents execution" {
+    provide { Fake } {
+        let prepared = radyard.benchmark.api.v1.BenchmarkService.prepare_run(
+            test_request("fake-model", "cancel-preset"),
+            test_affected(),
+        )?
+        let running = radyard.benchmark.api.v1.BenchmarkService.confirm_run(
+            prepared.id,
+            radyard.benchmark.api.v1.QuietGpuConfirmation {
+                run_id: prepared.id,
+                confirmed_by: "test-admin".clone(),
+                confirmed: true,
+            },
+        )?
+        let cancelled = radyard.benchmark.api.v1.BenchmarkService.cancel(running.id)?
+        assert cancelled.status is .Cancelled
+        assert cancelled.error is .Some(.Cancelled)
+        let decision = radyard.benchmark.api.v1.BenchmarkService.admit_request(
+            radyard.benchmark.api.v1.BenchmarkAdmissionRequest {
+                request_id: "after-cancel".clone(),
+                model: "fake-model".clone(),
+                cards: ["0000:00:01.0"],
+            },
+        )
+        assert decision.allowed
+        let rejected: bool = try {
+            let _ = radyard.benchmark.api.v1.BenchmarkService.execute_run(running.id)?
+            false
+        } catch {
+            radyard.benchmark.api.v1.BenchmarkError.InvalidTransition => true,
+            err => fail err,
+        }
+        assert rejected
+    }
+}
+
+test "multiple presets produce sequential retained results" {
+    provide { Fake } {
+        let mut_request = test_request("fake-model", "preset-a")
+        mut_request.presets.push(radyard.benchmark.api.v1.BenchmarkPreset {
+            model: "fake-model".clone(),
+            name: "preset-b".clone(),
+            version: 4u64,
+            cards: ["0000:00:01.0"],
+            tensor_parallel_width: 1u64,
+            power_limit_watts: 300.0,
+        })
+        let completed = complete_request(mut_request)?
+        assert completed.results.len() == 2u64
+        assert completed.results[0].metrics.len() == 3u64
+        assert completed.results[1].metrics.len() == 3u64
+        assert completed.reports.len() == 2u64
+        assert completed.note.contains("preset=preset-b@4")
+        assert completed.note.contains("power_limit_watts=300")
+    }
+}
+
+test "sequential comparison labels noise and AB comparison is paired" {
+    provide { Fake } {
+        let left = complete_request(test_request("fake-model", "left"))?
+        let right = complete_request(test_request("fake-model", "right"))?
+        let sequential = radyard.benchmark.api.v1.BenchmarkService.compare(left.id, right.id)?
+        assert sequential.kind is .Sequential
+        assert sequential.noise_label is .PossiblyNoise
+        assert sequential.rows.len() == 3u64
+        assert !sequential.rows[0].paired
+        let ab_request = radyard.benchmark.api.v1.AbRequest {
+            left: test_request("fake-model", "ab-left"),
+            right: test_request("fake-model", "ab-right"),
+            affected: test_affected(),
+            confirmed_by: "test-admin".clone(),
+            simultaneously_loadable: true,
+            equal_conditions: true,
+        }
+        let ab = radyard.benchmark.api.v1.BenchmarkService.run_ab(ab_request)?
+        assert ab.kind is .Ab
+        assert ab.results.len() == 2u64
+        assert ab.results[0].noise_label is .Paired
+        let paired = radyard.benchmark.api.v1.BenchmarkService.compare(ab.id, ab.id)?
+        assert paired.kind is .Ab
+        assert paired.noise_label is .Paired
+        assert paired.rows[0].paired
+        let invalid_request = ab_request.clone()
+        invalid_request.simultaneously_loadable = false
+        let rejected: bool = try {
+            let _ = radyard.benchmark.api.v1.BenchmarkService.run_ab(invalid_request)?
+            false
+        } catch {
+            radyard.benchmark.api.v1.BenchmarkError.InvalidInput => true,
+            err => fail err,
+        }
+        assert rejected
+        invalid_request.simultaneously_loadable = true
+        invalid_request.equal_conditions = false
+        let unequal_rejected: bool = try {
+            let _ = radyard.benchmark.api.v1.BenchmarkService.run_ab(invalid_request)?
+            false
+        } catch {
+            radyard.benchmark.api.v1.BenchmarkError.InvalidInput => true,
+            err => fail err,
+        }
+        assert unequal_rejected
+    }
+}
+
+test "tuning queue restores previously loaded models in order" {
+    provide { Fake } {
+        let request = test_request("already-loaded", "tuning-preset-a")
+        request.presets.push(radyard.benchmark.api.v1.BenchmarkPreset {
+            model: "already-loaded".clone(),
+            name: "tuning-preset-b".clone(),
+            version: 2u64,
+            cards: ["0000:00:01.0"],
+            tensor_parallel_width: 1u64,
+            power_limit_watts: 250.0,
+        })
+        let tuning = radyard.benchmark.api.v1.BenchmarkService.tuning_queue(
+            [request],
+            test_affected(),
+            "test-admin".clone(),
+        )?
+        assert tuning.status is .Completed
+        assert tuning.run_ids.len() == 2u64
+        assert tuning.steps.len() == 11u64
+        assert tuning.steps[0].step is .Load
+        assert tuning.steps[1].step is .Warmup
+        assert tuning.steps[2].step is .Benchmark
+        assert tuning.steps[3].step is .Unload
+        assert tuning.steps[4].step is .Next
+        assert tuning.steps[5].step is .Load
+        assert tuning.steps[9].step is .Next
+        assert tuning.steps[10].step is .Restore
+        assert tuning.restored_models.contains("already-loaded")
+        let fleet = radyard.benchmark.api.v1.BenchmarkModelControl.snapshot()?
+        let restored = false
+        for model in fleet.models {
+            if model.name == "already-loaded" && model.status is .Loaded { restored = true }
+        }
+        assert restored
+    }
+}
+
+test "fake OpenAI-compatible transport answers warmup requests" {
+    provide { Fake } {
+        let response = radyard.benchmark.api.v1.BenchmarkTransport.send(
+            radyard.benchmark.api.v1.BenchmarkTransportRequest {
+                request_id: "warmup-test".clone(),
+                model: "fake-model".clone(),
+                path: "/v1/chat/completions".clone(),
+                body: "{}".clone(),
+                api_key: .None,
+            },
+        )?
+        assert response.status == 200u16
+        assert response.body.contains("choices")
+    }
+}

@@ -1,0 +1,73 @@
+namespace radyard.benchmark.runtime
+
+/// Explicit no-live-adapter layers. Composing these with Runtime produces typed unsupported
+/// errors instead of pretending that a host subprocess, socket, filesystem, or clock succeeded.
+pub layer UnsupportedSubprocess: radyard.benchmark.api.v1.BetterBenchSubprocess {
+    fn environment() -> radyard.benchmark.api.v1.EnvironmentMetadata
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        fail .Unsupported
+    }
+
+    fn run(execution: radyard.benchmark.api.v1.BetterBenchExecution) -> radyard.benchmark.api.v1.BetterBenchOutput
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        fail .Unsupported
+    }
+
+    fn ab(execution: radyard.benchmark.api.v1.AbExecution) -> radyard.benchmark.api.v1.AbOutput
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        fail .Unsupported
+    }
+
+    fn cancel(_run_id: u64) -> bool { false }
+}
+
+pub layer UnsupportedTransport: radyard.benchmark.api.v1.BenchmarkTransport {
+    fn send(request: radyard.benchmark.api.v1.BenchmarkTransportRequest) -> radyard.benchmark.api.v1.BenchmarkTransportResponse
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        fail .Unsupported
+    }
+
+    fn cancel(_request_id: str) {}
+}
+
+pub layer UnsupportedModelControl: radyard.benchmark.api.v1.BenchmarkModelControl {
+    fn snapshot() -> radyard.benchmark.api.v1.BenchmarkFleet
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        fail .Unsupported
+    }
+
+    fn control(
+        _model: str,
+        _action: radyard.benchmark.api.v1.BenchmarkModelAction,
+        _wait: bool,
+    ) -> radyard.benchmark.api.v1.BenchmarkModelState fails { radyard.benchmark.api.v1.BenchmarkError } {
+        fail .Unsupported
+    }
+}
+
+pub layer UnsupportedFileSystem: radyard.benchmark.api.v1.BenchmarkFileSystem {
+    fn write(_path: str, _content: str) fails { radyard.benchmark.api.v1.BenchmarkError } {
+        fail .Unsupported
+    }
+
+    fn read(_path: str) -> str fails { radyard.benchmark.api.v1.BenchmarkError } {
+        fail .Unsupported
+    }
+}
+
+pub layer UnsupportedClock: radyard.benchmark.api.v1.BenchmarkClock {
+    fn now_ns() -> i64 { 0 }
+}
+
+pub bundle UnsupportedAdapters = {
+    UnsupportedSubprocess,
+    UnsupportedTransport,
+    UnsupportedModelControl,
+    UnsupportedFileSystem,
+    UnsupportedClock,
+}

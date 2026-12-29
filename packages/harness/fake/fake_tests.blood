@@ -1,0 +1,344 @@
+namespace radyard.harness.fake
+
+priv fn test_release(harness_id: str, version: str) -> radyard.harness.api.v1.HarnessRelease {
+    let manifest = if harness_id == "micro-pi" {
+        radyard.harness.api.v1.micro_pi_manifest()
+    } else {
+        radyard.harness.api.v1.deepseek_harness_manifest()
+    }
+    radyard.harness.api.v1.HarnessRelease {
+        harness_id: harness_id.clone(),
+        version: version.clone(),
+        revision: "fake-revision-${version}".clone(),
+        runtime: manifest.runtime.clone(),
+        artifacts: [radyard.harness.api.v1.ReleaseArtifact {
+            uri: "https://example.invalid/harness-${version}.tar.gz".clone(),
+            sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".clone(),
+        }],
+        published_at_ns: 0i64,
+    }
+}
+
+priv fn test_paths() -> radyard.harness.api.v1.HarnessPaths {
+    radyard.harness.api.v1.HarnessPaths {
+        cache_dir: "/var/cache/radyard/harnesses".clone(),
+        install_root: "/var/lib/radyard/harnesses".clone(),
+        database_path: "/var/lib/radyard/harnesses.db".clone(),
+        approved_workspaces: ["/workspace".clone()],
+    }
+}
+
+priv fn test_install_request(harness_id: str, version: str) -> radyard.harness.api.v1.HarnessInstallRequest {
+    let release = test_release(harness_id.clone(), version.clone())
+    radyard.harness.api.v1.HarnessInstallRequest {
+        harness_id: harness_id.clone(),
+        release: release.clone(),
+        paths: test_paths(),
+        payloads: [radyard.harness.api.v1.ArtifactPayload {
+            uri: release.artifacts[0].uri.clone(),
+            actual_sha256: release.artifacts[0].sha256.clone(),
+        }],
+        user_id: 1u64,
+        profile: "default".clone(),
+        selected_models: ["fake-model".clone()],
+    }
+}
+
+priv fn test_update_request(harness_id: str, version: str) -> radyard.harness.api.v1.HarnessUpdateRequest {
+    let request = test_install_request(harness_id, version)
+    radyard.harness.api.v1.HarnessUpdateRequest {
+        harness_id: request.harness_id.clone(),
+        release: request.release.clone(),
+        paths: request.paths.clone(),
+        payloads: request.payloads.clone(),
+        user_id: request.user_id,
+        profile: request.profile.clone(),
+        selected_models: request.selected_models.clone(),
+    }
+}
+
+priv fn install_test(
+    harness_id: str,
+    version: str,
+) -> radyard.harness.api.v1.HarnessInstallation
+    needs { radyard.harness.api.v1.HarnessService }
+    fails { radyard.harness.api.v1.HarnessError }
+{
+    radyard.harness.api.v1.HarnessService.install(
+        radyard.harness.api.v1.admin_principal("admin".clone()),
+        test_install_request(harness_id, version),
+    )?
+}
+
+priv fn test_plugin(installation: radyard.harness.api.v1.HarnessInstallation) -> radyard.harness.api.v1.HarnessPlugin {
+    radyard.harness.api.v1.HarnessPlugin {
+        harness_id: installation.harness_id.clone(),
+        installation_id: installation.id,
+        profile: "default".clone(),
+        name: "fake-plugin".clone(),
+        version: "1.0.0".clone(),
+        revision: "plugin-revision".clone(),
+        compatibility: radyard.harness.api.v1.unknown_compatibility(),
+        lockfile_version: 0u64,
+        lockfile_path: "".clone(),
+        requires_rebuild: false,
+    }
+}
+
+test "a fake adapter can be registered without an app rebuild" {
+    provide { Fake } {
+        let manifest = radyard.harness.api.v1.deepseek_harness_manifest()
+        manifest.harness_id = "fake-harness".clone()
+        manifest.name = "Fake Harness".clone()
+        manifest.adapter_version = "fake".clone()
+        manifest.simulated = true
+        let registered = radyard.harness.api.v1.HarnessService.register_adapter(
+            radyard.harness.api.v1.admin_principal("admin".clone()),
+            manifest,
+        )?
+        assert registered.harness_id == "fake-harness"
+        assert radyard.harness.api.v1.HarnessService.list_adapters().len() == 3u64
+    }
+}
+
+test "install creates a pinned active version and scoped gateway config" {
+    provide { Fake } {
+        let installation = install_test("deepseek-harness", "1.0.0")?
+        assert installation.status is .Active
+        assert installation.install_dir == "/var/lib/radyard/harnesses/deepseek-harness/1.0.0"
+        assert installation.self_update_disabled
+        assert installation.runtime.revision == "unpinned-live"
+        let profiles = radyard.harness.api.v1.HarnessService.list_profiles(installation.harness_id.clone())
+        assert profiles.len() == 1u64
+        assert profiles[0].config.key_scope == ["fake-model".clone()]
+        assert profiles[0].config.content.contains("developer_role=true")
+        assert profiles[0].lockfile_version == 1u64
+        let keys = FakeGatewayControl.keys()
+        assert keys.len() == 1u64
+        assert keys[0].key.policy.allow_all_models == false
+        assert keys[0].key.policy.allowed_models == ["fake-model".clone()]
+        let requests = FakeGatewayControl.proxy_requests()
+        assert requests.len() == 1u64
+        assert requests[0].body.contains("tools")
+        assert requests[0].model is .Some(_)
+        assert FakeFileControl.symlinks().len() == 1u64
+    }
+}
+
+test "install and plugin mutations are admin only while use has a separate permission" {
+    provide { Fake } {
+        let operator = radyard.harness.api.v1.operator_principal("operator".clone())
+        let denied_install: bool = try {
+            radyard.harness.api.v1.HarnessService.install(operator.clone(), test_install_request("deepseek-harness", "1.0.0"))?
+            false
+        } catch {
+            radyard.harness.api.v1.HarnessError.NotAdmin => true,
+            _ => ?,
+        }
+        assert denied_install
+        let installation = install_test("deepseek-harness", "1.0.0")?
+        let denied_start: bool = try {
+            radyard.harness.api.v1.HarnessService.start(operator, "deepseek-harness".clone())?
+            false
+        } catch {
+            radyard.harness.api.v1.HarnessError.PermissionDenied => true,
+            _ => ?,
+        }
+        assert denied_start
+        let started = radyard.harness.api.v1.HarnessService.start(
+            radyard.harness.api.v1.harness_user_principal("user".clone()),
+            installation.harness_id.clone(),
+        )?
+        assert started.succeeded
+        let plugin_request = radyard.harness.api.v1.PluginOperationRequest {
+            installation_id: installation.id,
+            profile: "default".clone(),
+            operation: .Add,
+            plugin: test_plugin(installation.clone()),
+        }
+        let denied_plugin: bool = try {
+            radyard.harness.api.v1.HarnessService.plugin_operation(operator, plugin_request)?
+            false
+        } catch {
+            radyard.harness.api.v1.HarnessError.NotAdmin => true,
+            _ => ?,
+        }
+        assert denied_plugin
+    }
+}
+
+test "failed candidate health discards the staged update and preserves active version" {
+    provide { Fake } {
+        let current = install_test("deepseek-harness", "1.0.0")?
+        FakeGatewayControl.set_response(500u16, "no tool".clone())
+        let result = radyard.harness.api.v1.HarnessService.update(
+            radyard.harness.api.v1.admin_principal("admin".clone()),
+            test_update_request("deepseek-harness", "2.0.0"),
+        )?
+        assert result.activated == false
+        assert result.discarded
+        assert result.self_update_disabled
+        let active = radyard.harness.api.v1.HarnessService.active_installation("deepseek-harness".clone())
+        assert active is .Some(_)
+        let .Some(active_installation) = active else { return }
+        assert active_installation.version == "1.0.0"
+        assert active_installation.id == current.id
+        assert FakeFileControl.discards().len() == 1u64
+        let installations = radyard.harness.api.v1.HarnessService.list_installations()
+        assert installations.len() == 2u64
+        assert installations[1].status is .Discarded
+    }
+}
+
+test "successful update activates only after a gateway tool call" {
+    provide { Fake } {
+        let current = install_test("deepseek-harness", "1.0.0")?
+        let result = radyard.harness.api.v1.HarnessService.update(
+            radyard.harness.api.v1.admin_principal("admin".clone()),
+            test_update_request("deepseek-harness", "2.0.0"),
+        )?
+        assert result.activated
+        assert result.discarded == false
+        assert result.previous_installation_id is .Some(_)
+        let active = radyard.harness.api.v1.HarnessService.active_installation("deepseek-harness".clone())
+        let .Some(active_installation) = active else { return }
+        assert active_installation.version == "2.0.0"
+        assert active_installation.id != current.id
+        assert FakeGatewayControl.proxy_requests().len() == 2u64
+        assert FakeFileControl.symlinks().len() == 2u64
+    }
+}
+
+test "gateway transport failure also discards the staged update" {
+    provide { Fake } {
+        let _current = install_test("deepseek-harness", "1.0.0")?
+        FakeGatewayControl.set_fail_proxy(true)
+        let rejected: bool = try {
+            radyard.harness.api.v1.HarnessService.update(
+                radyard.harness.api.v1.admin_principal("admin".clone()),
+                test_update_request("deepseek-harness", "2.0.0"),
+            )?
+            false
+        } catch {
+            radyard.harness.api.v1.HarnessError.HostFailed => true,
+            _ => ?,
+        }
+        assert rejected
+        assert FakeFileControl.discards().len() == 1u64
+        let active = radyard.harness.api.v1.HarnessService.active_installation("deepseek-harness".clone())
+        let .Some(installation) = active else { return }
+        assert installation.version == "1.0.0"
+    }
+}
+
+test "plugin operations write versioned lockfiles and retain unknown compatibility" {
+    provide { Fake } {
+        let installation = install_test("deepseek-harness", "1.0.0")?
+        let request = radyard.harness.api.v1.PluginOperationRequest {
+            installation_id: installation.id,
+            profile: "default".clone(),
+            operation: .Add,
+            plugin: test_plugin(installation.clone()),
+        }
+        let result = radyard.harness.api.v1.HarnessService.plugin_operation(
+            radyard.harness.api.v1.admin_principal("admin".clone()),
+            request,
+        )?
+        assert result.changed
+        assert result.snapshot_id > 0u64
+        assert result.compatibility.status is .Unknown
+        assert result.requires_rebuild == false
+        assert result.plugins.len() == 1u64
+        assert result.plugins[0].lockfile_version == 2u64
+        assert radyard.harness.api.v1.HarnessService.list_plugins(installation.harness_id.clone()).len() == 1u64
+        assert FakeConfigControl.writes().len() >= 3u64
+    }
+}
+
+test "restore isolates one harness and preserves newer incompatible data" {
+    provide { Fake } {
+        let first = install_test("deepseek-harness", "1.0.0")?
+        let _other = install_test("micro-pi", "1.0.0")?
+        let admin = radyard.harness.api.v1.admin_principal("admin".clone())
+        let old_data = radyard.harness.api.v1.HarnessData {
+            id: 0u64,
+            harness_id: first.harness_id.clone(),
+            kind: .Session,
+            version: "1.0.0".clone(),
+            created_at_ns: 0i64,
+            compatible: true,
+            content: "old-session".clone(),
+        }
+        let _recorded = radyard.harness.api.v1.HarnessService.record_data(
+            radyard.harness.api.v1.harness_user_principal("user".clone()),
+            old_data,
+        )?
+        let snapshot = radyard.harness.api.v1.HarnessService.snapshot(admin.clone(), first.harness_id.clone())?
+        let _newer = radyard.harness.api.v1.HarnessService.record_data(
+            radyard.harness.api.v1.harness_user_principal("user".clone()),
+            radyard.harness.api.v1.HarnessData {
+                id: 0u64,
+                harness_id: first.harness_id.clone(),
+                kind: .UserData,
+                version: "2.0.0".clone(),
+                created_at_ns: 0i64,
+                compatible: false,
+                content: "newer-user-data".clone(),
+            },
+        )?
+        let _updated = radyard.harness.api.v1.HarnessService.update(admin.clone(), test_update_request("deepseek-harness", "2.0.0"))?
+        let restored = radyard.harness.api.v1.HarnessService.restore_snapshot(
+            admin,
+            radyard.harness.api.v1.HarnessRestoreRequest {
+                snapshot_id: snapshot.id,
+                harness_id: first.harness_id.clone(),
+            },
+        )?
+        assert restored.restored
+        assert restored.preserved_data.len() == 1u64
+        assert restored.copied_incompatible_data.len() == 1u64
+        assert restored.warnings.len() == 1u64
+        assert radyard.harness.api.v1.HarnessService.list_data(first.harness_id.clone()).len() == 2u64
+        let active = radyard.harness.api.v1.HarnessService.active_installation(first.harness_id.clone())
+        let .Some(active_installation) = active else { return }
+        assert active_installation.version == "1.0.0"
+        let other_active = radyard.harness.api.v1.HarnessService.active_installation("micro-pi".clone())
+        let .Some(other_installation) = other_active else { return }
+        assert other_installation.version == "1.0.0"
+        assert FakeFileControl.copies().len() == 1u64
+    }
+}
+
+test "microPi extensions are treated as one compiled build unit" {
+    provide { Fake } {
+        let installation = install_test("micro-pi", "1.0.0")?
+        let result = radyard.harness.api.v1.HarnessService.plugin_operation(
+            radyard.harness.api.v1.admin_principal("admin".clone()),
+            radyard.harness.api.v1.PluginOperationRequest {
+                installation_id: installation.id,
+                profile: "default".clone(),
+                operation: .Add,
+                plugin: test_plugin(installation.clone()),
+            },
+        )?
+        assert result.requires_rebuild
+        assert result.plugins[0].requires_rebuild
+    }
+}
+
+test "restore participant captures validates and restores harness fragments" {
+    provide { Fake } {
+        let _first = install_test("deepseek-harness", "1.0.0")?
+        let _other = install_test("micro-pi", "1.0.0")?
+        let fragment = radyard.restore.api.v1.SnapshotParticipant.capture(99u64)?
+        radyard.restore.api.v1.SnapshotParticipant.validate(99u64, fragment.clone())?
+        let _updated = radyard.harness.api.v1.HarnessService.update(
+            radyard.harness.api.v1.admin_principal("admin".clone()),
+            test_update_request("deepseek-harness", "2.0.0"),
+        )?
+        radyard.restore.api.v1.SnapshotParticipant.restore(99u64, fragment)?
+        let active = radyard.harness.api.v1.HarnessService.active_installation("deepseek-harness".clone())
+        let .Some(installation) = active else { return }
+        assert installation.version == "1.0.0"
+    }
+}

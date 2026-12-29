@@ -1,0 +1,344 @@
+namespace radyard.app.api.v1
+
+// Web-facing harness DTOs. The server translates these to and from the public
+// harness domain API; web code never imports a domain package directly.
+
+@derive(Copy, Eq, Show)
+pub enum HarnessError {
+    InvalidInput
+    NotAdmin
+    PermissionDenied
+    NotFound
+    Conflict
+    Unsupported
+    PersistenceUnsupported
+    HostFailed
+    HealthFailed
+    SnapshotFailed
+    RestoreFailed
+    ChecksumMismatch
+    InvalidTransition
+}
+
+@derive(Eq, Show)
+pub struct HarnessPrincipal {
+    pub subject: str
+    pub admin: bool
+    pub can_use_harness: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum HarnessAdapterOperation {
+    Detect
+    Install
+    Configure
+    Start
+    Stop
+    Health
+    Version
+    ListReleases
+    Update
+    PluginOperations
+    Snapshot
+    Restore
+}
+
+@derive(Copy, Eq, Show)
+pub enum HarnessPluginOperation { Add, Update, Remove, List }
+
+@derive(Copy, Eq, Show)
+pub enum HarnessPluginKind { ProfilePlugin, CompiledExtension }
+
+@derive(Copy, Eq, Show)
+pub enum HarnessCompatibilityStatus { Compatible, Incompatible, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum HarnessInstallationStatus { Staged, Installed, Active, Failed, Discarded }
+
+@derive(Copy, Eq, Show)
+pub enum HarnessDataKind { Session, UserData }
+
+@derive(Eq, Show)
+pub struct HarnessSystemdSandbox {
+    pub unprivileged_user: bool
+    pub approved_workspaces_only: bool
+    pub no_app_data_or_keys: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessRuntimePin {
+    pub name: str
+    pub version: str
+    pub revision: str
+    pub path: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessAdapterManifest {
+    pub schema_version: u64
+    pub adapter_version: str
+    pub harness_id: str
+    pub name: str
+    pub repository_url: str
+    pub distribution: str
+    pub runtime: HarnessRuntimePin
+    pub self_update_disabled: bool
+    pub operations: Vec<HarnessAdapterOperation>
+    pub plugin_kind: HarnessPluginKind
+    pub profiles_supported: bool
+    pub localhost_only: bool
+    pub sandbox: HarnessSystemdSandbox
+    pub simulated: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessReleaseArtifact {
+    pub uri: str
+    pub sha256: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessRelease {
+    pub harness_id: str
+    pub version: str
+    pub revision: str
+    pub runtime: HarnessRuntimePin
+    pub artifacts: Vec<HarnessReleaseArtifact>
+    pub published_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct HarnessArtifactPayload {
+    pub uri: str
+    pub actual_sha256: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessPaths {
+    pub cache_dir: str
+    pub install_root: str
+    pub database_path: str
+    pub approved_workspaces: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct HarnessInstallation {
+    pub id: u64
+    pub harness_id: str
+    pub adapter_version: str
+    pub version: str
+    pub revision: str
+    pub runtime: HarnessRuntimePin
+    pub install_dir: str
+    pub active_symlink: str
+    pub status: HarnessInstallationStatus
+    pub self_update_disabled: bool
+    pub config_path: str
+    pub lockfile_path: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessInstallRequest {
+    pub harness_id: str
+    pub release: HarnessRelease
+    pub paths: HarnessPaths
+    pub payloads: Vec<HarnessArtifactPayload>
+    pub user_id: u64
+    pub profile: str
+    pub selected_models: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct HarnessUpdateRequest {
+    pub harness_id: str
+    pub release: HarnessRelease
+    pub paths: HarnessPaths
+    pub payloads: Vec<HarnessArtifactPayload>
+    pub user_id: u64
+    pub profile: str
+    pub selected_models: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct HarnessDetectionResult {
+    pub harness_id: str
+    pub detected: bool
+    pub version: str
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessOperationReceipt {
+    pub harness_id: str
+    pub operation: HarnessAdapterOperation
+    pub succeeded: bool
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessVersionResult {
+    pub harness_id: str
+    pub version: str
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessHealthCheck {
+    pub participant: str
+    pub passed: bool
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessHealth {
+    pub harness_id: str
+    pub installation_id: u64
+    pub gateway_passed: bool
+    pub tool_call_passed: bool
+    pub passed: bool
+    pub checks: Vec<HarnessHealthCheck>
+}
+
+@derive(Eq, Show)
+pub struct HarnessDiscoveredModel {
+    pub name: str
+    pub loaded: bool
+    pub streaming: bool
+    pub tool_calls: bool
+    pub developer_role: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessModelConnection {
+    pub model: str
+    pub base_url: str
+    pub api_key: str
+    pub streaming: bool
+    pub tool_calls: bool
+    pub developer_role: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessGeneratedConfig {
+    pub harness_id: str
+    pub installation_id: u64
+    pub profile: str
+    pub base_url: str
+    pub api_key: str
+    pub models: Vec<HarnessModelConnection>
+    pub key_scope: Vec<str>
+    pub content: str
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct HarnessProfile {
+    pub harness_id: str
+    pub installation_id: u64
+    pub profile: str
+    pub lockfile_version: u64
+    pub lockfile_path: str
+    pub config: HarnessGeneratedConfig
+}
+
+@derive(Eq, Show)
+pub struct HarnessConfigureRequest {
+    pub installation_id: u64
+    pub profile: str
+    pub user_id: u64
+    pub selected_models: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct HarnessCompatibility {
+    pub status: HarnessCompatibilityStatus
+    pub reason: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessPlugin {
+    pub harness_id: str
+    pub installation_id: u64
+    pub profile: str
+    pub name: str
+    pub version: str
+    pub revision: str
+    pub compatibility: HarnessCompatibility
+    pub lockfile_version: u64
+    pub lockfile_path: str
+    pub requires_rebuild: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessPluginOperationRequest {
+    pub installation_id: u64
+    pub profile: str
+    pub operation: HarnessPluginOperation
+    pub plugin: HarnessPlugin
+}
+
+@derive(Eq, Show)
+pub struct HarnessPluginOperationResult {
+    pub operation: HarnessPluginOperation
+    pub changed: bool
+    pub plugin: Option<HarnessPlugin>
+    pub plugins: Vec<HarnessPlugin>
+    pub compatibility: HarnessCompatibility
+    pub snapshot_id: u64
+    pub requires_rebuild: bool
+}
+
+@derive(Eq, Show)
+pub struct HarnessData {
+    pub id: u64
+    pub harness_id: str
+    pub kind: HarnessDataKind
+    pub version: str
+    pub created_at_ns: i64
+    pub compatible: bool
+    pub content: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessSnapshot {
+    pub id: u64
+    pub harness_id: str
+    pub adapter_version: str
+    pub installation: Option<HarnessInstallation>
+    pub plugins: Vec<HarnessPlugin>
+    pub profiles: Vec<HarnessProfile>
+    pub data: Vec<HarnessData>
+    pub created_at_ns: i64
+    pub warnings: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct HarnessRestoreRequest {
+    pub snapshot_id: u64
+    pub harness_id: str
+}
+
+@derive(Eq, Show)
+pub struct HarnessRestoreResult {
+    pub snapshot_id: u64
+    pub harness_id: str
+    pub restored: bool
+    pub installation: Option<HarnessInstallation>
+    pub preserved_data: Vec<HarnessData>
+    pub copied_incompatible_data: Vec<HarnessData>
+    pub warnings: Vec<str>
+    pub persistence: PersistenceStatus
+}
+
+@derive(Eq, Show)
+pub struct HarnessUpdateResult {
+    pub harness_id: str
+    pub installation_id: u64
+    pub previous_installation_id: Option<u64>
+    pub snapshot_id: u64
+    pub activated: bool
+    pub discarded: bool
+    pub self_update_disabled: bool
+    pub health: Option<HarnessHealth>
+    pub warnings: Vec<str>
+}

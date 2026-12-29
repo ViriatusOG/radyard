@@ -1,6 +1,12 @@
 Package {
     name: "radyard.harness"
     src: "."
-    deps: [Dep { name: "radyard.harness.api.v1", caps: [] }]
-    caps: []
+    deps: [
+        Dep { name: "radyard.harness.api.v1", caps: [] },
+        Dep { name: "radyard.harness.internal", caps: [] },
+        Dep { name: "radyard.gateway.api.v1", caps: [] },
+        Dep { name: "radyard.restore.api.v1", caps: [] },
+    ]
+    caps: [.Clock]
+    test_caps: [.Clock]
 }

@@ -1,6 +1,934 @@
 namespace radyard.harness.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.harness.api.v1.HarnessService {
-    fn status() -> radyard.harness.api.v1.OperationStatus { .Unimplemented }
+priv fn now_ns() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns }
+
+priv fn gateway_error(error: radyard.gateway.api.v1.GatewayError) -> radyard.harness.api.v1.HarnessError {
+    match error {
+        .InvalidInput => .InvalidInput,
+        .InvalidApiKey | .KeyExpired | .KeyRevoked => .PermissionDenied,
+        .Forbidden => .PermissionDenied,
+        .NotFound => .NotFound,
+        .RateLimited | .ConcurrencyLimited | .QuotaExceeded => .HostFailed,
+        .Conflict => .Conflict,
+        .Unsupported => .Unsupported,
+        .Transport | .Cancelled | .HashFailed | .RandomFailed => .HostFailed,
+    }
+}
+
+@derive(Eq, Show)
+priv struct PreparedConfig {
+    config: radyard.harness.api.v1.GeneratedHarnessConfig,
+    config_path: str,
+    lockfile_path: str,
+    lockfile_version: u64,
+    lockfile_content: str,
+}
+
+priv fn scoped_key(
+    harness_id: str,
+    installation_id: u64,
+    user_id: u64,
+    models: Vec<str>,
+) -> radyard.gateway.api.v1.IssuedApiKey
+    needs { radyard.gateway.api.v1.ApiKeyService } fails { radyard.harness.api.v1.HarnessError }
+{
+    let request = radyard.gateway.api.v1.CreateApiKeyRequest {
+        app_name: "harness:${harness_id}:${installation_id}".clone(),
+        user_id,
+        policy: radyard.gateway.api.v1.ApiKeyPolicy {
+            expires_at_ns: .None,
+            allow_all_models: false,
+            allowed_models: models.clone(),
+            requests_per_minute: 60u64,
+            max_concurrent: 4u64,
+            quota: radyard.gateway.api.v1.Quota { requests_per_day: 0u64, tokens_per_day: 0u64 },
+        },
+    }
+    let issued: radyard.gateway.api.v1.IssuedApiKey = try {
+        radyard.gateway.api.v1.ApiKeyService.create(request)?
+    } catch {
+        error => fail gateway_error(error),
+    }
+    issued
+}
+
+priv fn lockfile_content(
+    version: u64,
+    plugins: Vec<radyard.harness.api.v1.HarnessPlugin>,
+) -> str {
+    let content: str = "lockfile_version=${version}\n"
+    for plugin in plugins {
+        content = "${content}plugin=${plugin.name}@${plugin.version}@${plugin.revision}\n"
+    }
+    content
+}
+
+priv fn prepare_config(
+    installation: radyard.harness.api.v1.HarnessInstallation,
+    profile_name: str,
+    user_id: u64,
+    selected_models: Vec<str>,
+    lockfile_version: u64,
+    plugins: Vec<radyard.harness.api.v1.HarnessPlugin>,
+) -> Result<PreparedConfig, radyard.harness.api.v1.HarnessError>
+    needs { radyard.harness.api.v1.HarnessNetwork, radyard.gateway.api.v1.ApiKeyService }
+{
+    try {
+        let discovered: Vec<radyard.harness.api.v1.DiscoveredModel> =
+            radyard.harness.api.v1.HarnessNetwork.discover(installation.clone())?
+        let issued = scoped_key(installation.harness_id.clone(), installation.id, user_id, selected_models.clone())?
+        let base_url = "http://127.0.0.1:8090".clone()
+        let generated_result = radyard.harness.api.v1.generate_config(radyard.harness.api.v1.GenerateConfigRequest {
+            harness_id: installation.harness_id.clone(),
+            installation_id: installation.id,
+            profile: profile_name.clone(),
+            base_url,
+            api_key: issued.raw_key.clone(),
+            discovered,
+            selected_models: selected_models.clone(),
+        })
+        let generated = match generated_result {
+            .Ok(value) => value,
+            .Err(error) => fail error,
+        }
+        .Ok(PreparedConfig {
+            config: generated.clone(),
+            config_path: "${installation.install_dir}/profiles/${profile_name}/config.txt".clone(),
+            lockfile_path: "${installation.install_dir}/profiles/${profile_name}/harness.lock".clone(),
+            lockfile_version,
+            lockfile_content: lockfile_content(lockfile_version, plugins),
+        })
+    } catch { error => .Err(error) }
+}
+
+priv fn write_prepared_config(
+    prepared: PreparedConfig,
+) -> Result<(), radyard.harness.api.v1.HarnessError>
+    needs { radyard.harness.api.v1.HarnessConfigStore }
+{
+    try {
+        let config_result: radyard.harness.api.v1.ConfigWriteResult =
+            radyard.harness.api.v1.HarnessConfigStore.write(radyard.harness.api.v1.ConfigWriteRequest {
+            path: prepared.config_path.clone(),
+            content: prepared.config.content.clone(),
+            lockfile_version: 0u64,
+        })?
+        if !config_result.written || config_result.path != prepared.config_path { fail radyard.harness.api.v1.HarnessError.HostFailed }
+        let lock_result: radyard.harness.api.v1.ConfigWriteResult =
+            radyard.harness.api.v1.HarnessConfigStore.write(radyard.harness.api.v1.ConfigWriteRequest {
+            path: prepared.lockfile_path.clone(),
+            content: prepared.lockfile_content.clone(),
+            lockfile_version: prepared.lockfile_version,
+        })?
+        if !lock_result.written || lock_result.path != prepared.lockfile_path { fail radyard.harness.api.v1.HarnessError.HostFailed }
+        .Ok(())
+    } catch { error => .Err(error) }
+}
+
+priv fn configure_for_installation(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    installation: radyard.harness.api.v1.HarnessInstallation,
+    profile_name: str,
+    user_id: u64,
+    selected_models: Vec<str>,
+) -> Result<radyard.harness.api.v1.HarnessProfile, radyard.harness.api.v1.HarnessError>
+    needs {
+        radyard.harness.api.v1.HarnessNetwork,
+        radyard.harness.api.v1.HarnessConfigStore,
+        radyard.gateway.api.v1.ApiKeyService,
+    }
+{
+    try {
+        let lock_result: Result<u64, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<u64, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.next_profile_lockfile(st, installation.id, profile_name.clone())
+        })
+        let lockfile_version = match lock_result {
+            .Ok(value) => value,
+            .Err(error) => fail error,
+        }
+        let plugins: Vec<radyard.harness.api.v1.HarnessPlugin> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.HarnessPlugin> =>
+                radyard.harness.internal.plugin_list(st, installation.harness_id.clone())
+        })
+        let prepared_result = prepare_config(
+            installation.clone(),
+            profile_name.clone(),
+            user_id,
+            selected_models,
+            lockfile_version,
+            plugins,
+        )
+        let prepared = match prepared_result {
+            .Ok(value) => value,
+            .Err(error) => fail error,
+        }
+        let write_result = write_prepared_config(prepared.clone())
+        match write_result {
+            .Ok(_) => (),
+            .Err(error) => fail error,
+        }
+        let result: Result<radyard.harness.api.v1.HarnessProfile, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessProfile, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.configure_complete(mut st, installation.clone(), profile_name.clone(), prepared.config.clone(), lockfile_version)
+        })
+        let profile = match result {
+            .Ok(value) => value,
+            .Err(error) => fail error,
+        }
+        .Ok(profile)
+    } catch { error => .Err(error) }
+}
+
+priv fn write_metadata(
+    installation: radyard.harness.api.v1.HarnessInstallation,
+) -> Result<(), radyard.harness.api.v1.HarnessError>
+    needs { radyard.harness.api.v1.HarnessFileSystem }
+{
+    let path = "${installation.install_dir}/runtime.json"
+    let content = "name=${installation.runtime.name}\nversion=${installation.runtime.version}\nrevision=${installation.runtime.revision}\nself_update_disabled=${installation.self_update_disabled}\n"
+    try {
+        let result: radyard.harness.api.v1.FileOperationResult =
+            radyard.harness.api.v1.HarnessFileSystem.write(radyard.harness.api.v1.FileWriteRequest { path: path.clone(), content: content.clone() })?
+        if !result.succeeded || result.path != path { fail radyard.harness.api.v1.HarnessError.HostFailed }
+        .Ok(())
+    } catch { error => .Err(error) }
+}
+
+priv fn health_candidate(
+    installation: radyard.harness.api.v1.HarnessInstallation,
+    manifest: radyard.harness.api.v1.AdapterManifest,
+    profile: radyard.harness.api.v1.HarnessProfile,
+) -> Result<radyard.harness.api.v1.HarnessHealth, radyard.harness.api.v1.HarnessError>
+    needs { radyard.harness.api.v1.HarnessCli, radyard.gateway.api.v1.GatewayService }
+{
+    try {
+        if profile.config.models.is_empty() { fail radyard.harness.api.v1.HarnessError.InvalidInput }
+        let model = profile.config.models[0].model.clone()
+        let cli_result: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+            operation: .Health,
+            manifest: manifest.clone(),
+            installation: .Some(installation.clone()),
+            payload: model.clone(),
+        })?
+        let body = "{\"model\":\"${model}\",\"messages\":[{\"role\":\"developer\",\"content\":\"health\"},{\"role\":\"user\",\"content\":\"tool\"}],\"tools\":[{\"type\":\"function\",\"function\":{\"name\":\"health\"}}]}"
+        let request = radyard.gateway.api.v1.ProxyRequest {
+            request_id: "harness-health:${installation.id}".clone(),
+            api_key: profile.config.api_key.clone(),
+            route: .OpenAi,
+            protocol: .Http,
+            method: .Post,
+            path: "/v1/chat/completions".clone(),
+            query: "".clone(),
+            body,
+            headers: [],
+            model: .Some(model.clone()),
+            streaming: false,
+        }
+        let response_result: Result<radyard.gateway.api.v1.ProxyResponse, radyard.harness.api.v1.HarnessError> = try {
+            .Ok(radyard.gateway.api.v1.GatewayService.proxy(request)?)
+        } catch {
+            error => .Err(gateway_error(error)),
+        }
+        let response = match response_result {
+            .Ok(value) => value,
+            .Err(error) => fail error,
+        }
+        let gateway_passed = response.status == 200u16
+        let tool_call_passed = gateway_passed && response.body.contains("tool") && cli_result.exit_code == 0u64
+        let checks: Vec<radyard.harness.api.v1.HarnessHealthCheck> = [
+            radyard.harness.api.v1.HarnessHealthCheck {
+                participant: "adapter_health".clone(),
+                passed: cli_result.exit_code == 0u64,
+                detail: cli_result.stdout.clone(),
+            },
+            radyard.harness.api.v1.HarnessHealthCheck {
+                participant: "gateway".clone(),
+                passed: gateway_passed,
+                detail: "real request through gateway".clone(),
+            },
+            radyard.harness.api.v1.HarnessHealthCheck {
+                participant: "tool_call".clone(),
+                passed: tool_call_passed,
+                detail: "gateway response contains a tool call".clone(),
+            },
+        ]
+        .Ok(radyard.harness.api.v1.HarnessHealth {
+            harness_id: installation.harness_id.clone(),
+            installation_id: installation.id,
+            gateway_passed,
+            tool_call_passed,
+            passed: gateway_passed && tool_call_passed,
+            checks,
+        })
+    } catch { error => .Err(error) }
+}
+
+priv fn manifest_for(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    harness_id: str,
+) -> Result<radyard.harness.api.v1.AdapterManifest, radyard.harness.api.v1.HarnessError> {
+    let result: Option<radyard.harness.api.v1.AdapterManifest> = state.with({
+        (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.api.v1.AdapterManifest> =>
+            radyard.harness.internal.adapter_get(st, harness_id)
+    })
+    let .Some(manifest) = result else { return .Err(.NotFound) }
+    .Ok(manifest)
+}
+
+priv fn installation_for(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    installation_id: u64,
+) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> {
+    let result: Option<radyard.harness.api.v1.HarnessInstallation> = state.with({
+        (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.api.v1.HarnessInstallation> =>
+            radyard.harness.internal.installation_get(st, installation_id)
+    })
+    let .Some(installation) = result else { return .Err(.NotFound) }
+    .Ok(installation)
+}
+
+priv fn active_for(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    harness_id: str,
+) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> {
+    let result: Option<radyard.harness.api.v1.HarnessInstallation> = state.with({
+        (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.api.v1.HarnessInstallation> =>
+            radyard.harness.internal.active_installation(st, harness_id)
+    })
+    let .Some(installation) = result else { return .Err(.NotFound) }
+    .Ok(installation)
+}
+
+priv fn profile_for(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    installation_id: u64,
+    profile_name: str,
+) -> Result<radyard.harness.api.v1.HarnessProfile, radyard.harness.api.v1.HarnessError> {
+    let result: Option<radyard.harness.api.v1.HarnessProfile> = state.with({
+        (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.api.v1.HarnessProfile> =>
+            radyard.harness.internal.profile_get(st, installation_id, profile_name)
+    })
+    let .Some(profile) = result else { return .Err(.NotFound) }
+    .Ok(profile)
+}
+
+priv fn discard_candidate(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    installation: radyard.harness.api.v1.HarnessInstallation,
+) needs { radyard.harness.api.v1.HarnessFileSystem } {
+    let _discarded: radyard.harness.api.v1.FileOperationResult = try {
+        radyard.harness.api.v1.HarnessFileSystem.discard(installation.install_dir.clone())?
+    } catch {
+        _ => radyard.harness.api.v1.FileOperationResult { path: installation.install_dir.clone(), succeeded: false },
+    }
+    let _finished: Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> = state.with({
+        (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> =>
+            radyard.harness.internal.installation_finish(mut st, installation.id, .Discarded)
+    })
+}
+
+priv fn discard_error(
+    state: std.sync.Mutex<radyard.harness.internal.HarnessState>,
+    installation: radyard.harness.api.v1.HarnessInstallation,
+    error: radyard.harness.api.v1.HarnessError,
+) -> radyard.harness.api.v1.HarnessError needs { radyard.harness.api.v1.HarnessFileSystem } {
+    discard_candidate(state, installation)
+    error
+}
+
+/// Volatile domain runtime. Live host adapters and durable persistence remain explicitly unsupported.
+pub layer Runtime: radyard.harness.api.v1.HarnessService, radyard.restore.api.v1.SnapshotParticipant
+    needs {
+        std.sys.Clock,
+        radyard.harness.api.v1.HarnessCli,
+        radyard.harness.api.v1.HarnessNetwork,
+        radyard.harness.api.v1.HarnessConfigStore,
+        radyard.harness.api.v1.HarnessFileSystem,
+        radyard.gateway.api.v1.ApiKeyService,
+        radyard.gateway.api.v1.GatewayService,
+    } {
+    let state: std.sync.Mutex<radyard.harness.internal.HarnessState> =
+        std.sync.Mutex.new(radyard.harness.internal.harness_state_new())
+
+    fn status() -> radyard.harness.api.v1.OperationStatus { .Ready }
+    fn live_status() -> radyard.harness.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.harness.api.v1.PersistenceStatus { .Volatile }
+    fn durable_status() -> radyard.harness.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.PersistenceUnsupported
+    }
+
+    fn list_adapters() -> Vec<radyard.harness.api.v1.AdapterManifest> {
+        state.with({ (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.AdapterManifest> =>
+            radyard.harness.internal.adapter_list(st)
+        })
+    }
+
+    fn register_adapter(
+        principal: radyard.harness.api.v1.Principal,
+        manifest: radyard.harness.api.v1.AdapterManifest,
+    ) -> radyard.harness.api.v1.AdapterManifest fails { radyard.harness.api.v1.HarnessError } {
+        let result: Result<radyard.harness.api.v1.AdapterManifest, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.AdapterManifest, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.register_adapter(mut st, principal, manifest)
+        })
+        result?
+    }
+
+    fn detect(
+        principal: radyard.harness.api.v1.Principal,
+        harness_id: str,
+    ) -> radyard.harness.api.v1.DetectionResult fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_use(principal)?
+        let manifest = manifest_for(state, harness_id.clone())?
+        let result: radyard.harness.api.v1.HarnessCliResult = try {
+            radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+                operation: .Detect,
+                manifest: manifest.clone(),
+                installation: .None,
+                payload: "".clone(),
+            })?
+        } catch {
+            error => fail error,
+        }
+        radyard.harness.api.v1.DetectionResult {
+            harness_id: harness_id.clone(),
+            detected: result.detected && result.exit_code == 0u64,
+            version: result.version.clone(),
+            detail: result.stdout.clone(),
+        }
+    }
+
+    fn install(
+        principal: radyard.harness.api.v1.Principal,
+        request: radyard.harness.api.v1.HarnessInstallRequest,
+    ) -> radyard.harness.api.v1.HarnessInstallation fails { radyard.harness.api.v1.HarnessError } {
+        let at_ns = now_ns()
+        let begin: Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> => {
+                let _snapshot = radyard.harness.internal.snapshot_current(mut st, request.harness_id.clone(), at_ns)?
+                radyard.harness.internal.install_begin(mut st, principal, request)
+            }
+        })
+        let installation = begin?
+        let manifest = manifest_for(state, installation.harness_id.clone())?
+        let outcome: Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> = try {
+            let cli: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+                operation: .Install,
+                manifest: manifest.clone(),
+                installation: .Some(installation.clone()),
+                payload: request.release.revision.clone(),
+            })?
+            if cli.exit_code != 0u64 { fail radyard.harness.api.v1.HarnessError.HostFailed }
+            let metadata_result = write_metadata(installation.clone())
+            match metadata_result {
+                .Ok(_) => (),
+                .Err(error) => fail error,
+            }
+            let profile_result = configure_for_installation(
+                state,
+                installation.clone(),
+                request.profile.clone(),
+                request.user_id,
+                request.selected_models.clone(),
+            )
+            let profile = match profile_result {
+                .Ok(value) => value,
+                .Err(error) => fail error,
+            }
+            let health_result = health_candidate(installation.clone(), manifest.clone(), profile)
+            let health = match health_result {
+                .Ok(value) => value,
+                .Err(error) => fail error,
+            }
+            if !health.passed { fail radyard.harness.api.v1.HarnessError.HealthFailed }
+            let link: radyard.harness.api.v1.SymlinkResult = radyard.harness.api.v1.HarnessFileSystem.symlink(radyard.harness.api.v1.SymlinkRequest {
+                link_path: installation.active_symlink.clone(),
+                target: installation.install_dir.clone(),
+            })?
+            if !link.activated || link.target != installation.install_dir { fail radyard.harness.api.v1.HarnessError.HostFailed }
+            let activated: Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> = state.with({
+                (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> =>
+                    radyard.harness.internal.activate_installation(mut st, installation.id)
+            })
+            match activated {
+                .Ok(value) => value,
+                .Err(error) => fail error,
+            }
+        }
+        match outcome {
+            .Ok(value) => value,
+            .Err(error) => {
+                if error is radyard.harness.api.v1.HarnessError.HealthFailed {
+                    discard_candidate(state, installation.clone())
+                } else {
+                    let _failed: Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> = state.with({
+                        (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> =>
+                            radyard.harness.internal.installation_finish(mut st, installation.id, .Failed)
+                    })
+                }
+                fail error
+            },
+        }
+    }
+
+    fn list_installations() -> Vec<radyard.harness.api.v1.HarnessInstallation> {
+        state.with({ (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.HarnessInstallation> =>
+            radyard.harness.internal.installation_list(st)
+        })
+    }
+
+    fn active_installation(harness_id: str) -> Option<radyard.harness.api.v1.HarnessInstallation> {
+        state.with({ (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.api.v1.HarnessInstallation> =>
+            radyard.harness.internal.active_installation(st, harness_id)
+        })
+    }
+
+    fn configure(
+        principal: radyard.harness.api.v1.Principal,
+        request: radyard.harness.api.v1.ConfigureRequest,
+    ) -> radyard.harness.api.v1.HarnessProfile fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_admin(principal)?
+        let installation = installation_for(state, request.installation_id)?
+        let at_ns = now_ns()
+        let snapshot_result: Result<radyard.harness.api.v1.HarnessSnapshot, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessSnapshot, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.snapshot_current(mut st, installation.harness_id.clone(), at_ns)
+        })
+        let _snapshot = snapshot_result?
+        configure_for_installation(
+            state,
+            installation,
+            request.profile.clone(),
+            request.user_id,
+            request.selected_models.clone(),
+        )?
+    }
+
+    fn start(
+        principal: radyard.harness.api.v1.Principal,
+        harness_id: str,
+    ) -> radyard.harness.api.v1.OperationReceipt fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_use(principal)?
+        let installation = active_for(state, harness_id.clone())?
+        let manifest = manifest_for(state, harness_id.clone())?
+        let result: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+            operation: .Start,
+            manifest,
+            installation: .Some(installation.clone()),
+            payload: "".clone(),
+        })?
+        radyard.harness.api.v1.OperationReceipt {
+            harness_id: harness_id.clone(),
+            operation: .Start,
+            succeeded: result.exit_code == 0u64,
+            detail: result.stdout.clone(),
+        }
+    }
+
+    fn stop(
+        principal: radyard.harness.api.v1.Principal,
+        harness_id: str,
+    ) -> radyard.harness.api.v1.OperationReceipt fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_use(principal)?
+        let installation = active_for(state, harness_id.clone())?
+        let manifest = manifest_for(state, harness_id.clone())?
+        let result: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+            operation: .Stop,
+            manifest,
+            installation: .Some(installation.clone()),
+            payload: "".clone(),
+        })?
+        radyard.harness.api.v1.OperationReceipt {
+            harness_id: harness_id.clone(),
+            operation: .Stop,
+            succeeded: result.exit_code == 0u64,
+            detail: result.stdout.clone(),
+        }
+    }
+
+    fn health(
+        principal: radyard.harness.api.v1.Principal,
+        harness_id: str,
+    ) -> radyard.harness.api.v1.HarnessHealth fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_use(principal)?
+        let installation = active_for(state, harness_id.clone())?
+        let profiles: Vec<radyard.harness.api.v1.HarnessProfile> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.HarnessProfile> =>
+                radyard.harness.internal.profile_for_installation(st, installation.id)
+        })
+        if profiles.is_empty() { fail radyard.harness.api.v1.HarnessError.NotFound }
+        let manifest = manifest_for(state, harness_id.clone())?
+        health_candidate(installation, manifest, profiles[0].clone())?
+    }
+
+    fn version(
+        principal: radyard.harness.api.v1.Principal,
+        harness_id: str,
+    ) -> radyard.harness.api.v1.VersionResult fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_use(principal)?
+        let installation = active_for(state, harness_id.clone())?
+        let manifest = manifest_for(state, harness_id.clone())?
+        let result: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+            operation: .Version,
+            manifest,
+            installation: .Some(installation.clone()),
+            payload: "".clone(),
+        })?
+        radyard.harness.api.v1.VersionResult {
+            harness_id: harness_id.clone(),
+            version: result.version.clone(),
+            detail: result.stdout.clone(),
+        }
+    }
+
+    fn list_releases(harness_id: str) -> Vec<radyard.harness.api.v1.HarnessRelease> fails { radyard.harness.api.v1.HarnessError } {
+        let manifest = manifest_for(state, harness_id.clone())?
+        let result: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+            operation: .ListReleases,
+            manifest,
+            installation: .None,
+            payload: "".clone(),
+        })?
+        let out: Vec<radyard.harness.api.v1.HarnessRelease> = []
+        for release in result.releases {
+            if release.harness_id == harness_id { out.push(release.clone()) }
+        }
+        out
+    }
+
+    fn update(
+        principal: radyard.harness.api.v1.Principal,
+        request: radyard.harness.api.v1.HarnessUpdateRequest,
+    ) -> radyard.harness.api.v1.HarnessUpdateResult fails { radyard.harness.api.v1.HarnessError } {
+        let at_ns = now_ns()
+        let prepared: Result<radyard.harness.internal.UpdatePreparation, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.internal.UpdatePreparation, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.update_begin(mut st, principal, request, at_ns)
+        })
+        let preparation = prepared?
+        let installation = preparation.draft.installation.clone()
+        let manifest = manifest_for(state, installation.harness_id.clone())?
+        let cli: radyard.harness.api.v1.HarnessCliResult = try {
+            radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+                operation: .Update,
+                manifest: manifest.clone(),
+                installation: .Some(installation.clone()),
+                payload: request.release.revision.clone(),
+            })?
+        } catch {
+            error => fail discard_error(state, installation.clone(), error),
+        }
+        if cli.exit_code != 0u64 {
+            discard_candidate(state, installation.clone())
+            return radyard.harness.api.v1.HarnessUpdateResult {
+                harness_id: request.harness_id.clone(),
+                installation_id: installation.id,
+                previous_installation_id: preparation.draft.previous_installation_id.clone(),
+                snapshot_id: preparation.snapshot_id,
+                activated: false,
+                discarded: true,
+                self_update_disabled: installation.self_update_disabled,
+                health: .None,
+                warnings: ["candidate CLI update failed; staged version discarded".clone()],
+            }
+        }
+        let metadata_result = write_metadata(installation.clone())
+        match metadata_result {
+            .Ok(_) => (),
+            .Err(error) => fail discard_error(state, installation.clone(), error),
+        }
+        let profile_result = configure_for_installation(
+            state,
+            installation.clone(),
+            request.profile.clone(),
+            request.user_id,
+            request.selected_models.clone(),
+        )
+        let profile = match profile_result {
+            .Ok(value) => value,
+            .Err(error) => fail discard_error(state, installation.clone(), error),
+        }
+        let health_result = health_candidate(installation.clone(), manifest.clone(), profile)
+        let health = match health_result {
+            .Ok(value) => value,
+            .Err(error) => fail discard_error(state, installation.clone(), error),
+        }
+        if !health.passed {
+            discard_candidate(state, installation.clone())
+            return radyard.harness.api.v1.HarnessUpdateResult {
+                harness_id: request.harness_id.clone(),
+                installation_id: installation.id,
+                previous_installation_id: preparation.draft.previous_installation_id.clone(),
+                snapshot_id: preparation.snapshot_id,
+                activated: false,
+                discarded: true,
+                self_update_disabled: installation.self_update_disabled,
+                health: .Some(health.clone()),
+                warnings: ["candidate failed gateway/tool health check; staged version discarded".clone()],
+            }
+        }
+        let link: radyard.harness.api.v1.SymlinkResult = try {
+            radyard.harness.api.v1.HarnessFileSystem.symlink(radyard.harness.api.v1.SymlinkRequest {
+                link_path: installation.active_symlink.clone(),
+                target: installation.install_dir.clone(),
+            })?
+        } catch {
+            error => fail discard_error(state, installation.clone(), error),
+        }
+        if !link.activated || link.target != installation.install_dir { fail radyard.harness.api.v1.HarnessError.HostFailed }
+        let activated: Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessInstallation, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.activate_installation(mut st, installation.id)
+        })
+        match activated {
+            .Ok(value) => value,
+            .Err(error) => fail discard_error(state, installation.clone(), error),
+        }
+        radyard.harness.api.v1.HarnessUpdateResult {
+            harness_id: request.harness_id.clone(),
+            installation_id: installation.id,
+            previous_installation_id: preparation.draft.previous_installation_id.clone(),
+            snapshot_id: preparation.snapshot_id,
+            activated: true,
+            discarded: false,
+            self_update_disabled: installation.self_update_disabled,
+            health: .Some(health),
+            warnings: [],
+        }
+    }
+
+    fn plugin_operation(
+        principal: radyard.harness.api.v1.Principal,
+        request: radyard.harness.api.v1.PluginOperationRequest,
+    ) -> radyard.harness.api.v1.PluginOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_admin(principal)?
+        let installation = installation_for(state, request.installation_id)?
+        let snapshot_id = if request.operation is radyard.harness.api.v1.PluginOperation.List {
+            0u64
+        } else {
+            let at_ns = now_ns()
+            let snapshot: Result<radyard.harness.api.v1.HarnessSnapshot, radyard.harness.api.v1.HarnessError> = state.with({
+                (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessSnapshot, radyard.harness.api.v1.HarnessError> =>
+                    radyard.harness.internal.snapshot_current(mut st, installation.harness_id.clone(), at_ns)
+            })
+            snapshot?.id
+        }
+        let manifest = manifest_for(state, installation.harness_id.clone())?
+        let cli: radyard.harness.api.v1.HarnessCliResult = radyard.harness.api.v1.HarnessCli.run(radyard.harness.api.v1.HarnessCliRequest {
+            operation: .PluginOperations,
+            manifest,
+            installation: .Some(installation.clone()),
+            payload: request.plugin.name.clone(),
+        })?
+        if cli.exit_code != 0u64 { fail radyard.harness.api.v1.HarnessError.HostFailed }
+        let result: Result<radyard.harness.api.v1.PluginOperationResult, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.PluginOperationResult, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.plugin_operation(mut st, principal, request, snapshot_id)
+        })
+        let operation = result?
+        if operation.changed {
+            let profile = profile_for(state, request.installation_id, request.profile.clone())?
+            let written: radyard.harness.api.v1.ConfigWriteResult = radyard.harness.api.v1.HarnessConfigStore.write(radyard.harness.api.v1.ConfigWriteRequest {
+                path: profile.lockfile_path.clone(),
+                content: lockfile_content(profile.lockfile_version, operation.plugins.clone()),
+                lockfile_version: profile.lockfile_version,
+            })?
+            if !written.written || written.path != profile.lockfile_path { fail radyard.harness.api.v1.HarnessError.HostFailed }
+        }
+        operation
+    }
+
+    fn list_plugins(harness_id: str) -> Vec<radyard.harness.api.v1.HarnessPlugin> {
+        state.with({ (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.HarnessPlugin> =>
+            radyard.harness.internal.plugin_list(st, harness_id)
+        })
+    }
+
+    fn list_profiles(harness_id: str) -> Vec<radyard.harness.api.v1.HarnessProfile> {
+        state.with({ (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.HarnessProfile> =>
+            radyard.harness.internal.profile_list(st, harness_id)
+        })
+    }
+
+    fn record_data(
+        principal: radyard.harness.api.v1.Principal,
+        data: radyard.harness.api.v1.HarnessData,
+    ) -> radyard.harness.api.v1.HarnessData fails { radyard.harness.api.v1.HarnessError } {
+        let at_ns = now_ns()
+        let result: Result<radyard.harness.api.v1.HarnessData, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessData, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.record_data(mut st, principal, data, at_ns)
+        })
+        result?
+    }
+
+    fn list_data(harness_id: str) -> Vec<radyard.harness.api.v1.HarnessData> {
+        state.with({ (mut st: radyard.harness.internal.HarnessState) -> Vec<radyard.harness.api.v1.HarnessData> =>
+            radyard.harness.internal.data_list(st, harness_id)
+        })
+    }
+
+    fn snapshot(
+        principal: radyard.harness.api.v1.Principal,
+        harness_id: str,
+    ) -> radyard.harness.api.v1.HarnessSnapshot fails { radyard.harness.api.v1.HarnessError } {
+        radyard.harness.internal.check_admin(principal)?
+        let at_ns = now_ns()
+        let result: Result<radyard.harness.api.v1.HarnessSnapshot, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessSnapshot, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.snapshot_current(mut st, harness_id.clone(), at_ns)
+        })
+        result?
+    }
+
+    fn restore_snapshot(
+        principal: radyard.harness.api.v1.Principal,
+        request: radyard.harness.api.v1.HarnessRestoreRequest,
+    ) -> radyard.harness.api.v1.HarnessRestoreResult fails { radyard.harness.api.v1.HarnessError } {
+        let result: Result<radyard.harness.api.v1.HarnessRestoreResult, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessRestoreResult, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.restore_current(mut st, principal, request)
+        })
+        let restored = result?
+        for data in restored.copied_incompatible_data {
+            let copied: radyard.harness.api.v1.FileOperationResult = radyard.harness.api.v1.HarnessFileSystem.copy(radyard.harness.api.v1.FileCopyRequest {
+                source: "/var/lib/radyard/harnesses/${data.harness_id}/data/${data.id}".clone(),
+                destination: "/var/lib/radyard/harnesses/${data.harness_id}/incompatible/${restored.snapshot_id}/${data.id}".clone(),
+            })?
+            if !copied.succeeded { fail radyard.harness.api.v1.HarnessError.RestoreFailed }
+        }
+        restored
+    }
+
+    fn capture(snapshot_id: u64) -> radyard.restore.api.v1.SnapshotFragment fails { radyard.restore.api.v1.RestoreError } {
+        let at_ns = now_ns()
+        let captured: Result<Vec<radyard.harness.api.v1.HarnessSnapshot>, radyard.harness.api.v1.HarnessError> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Result<Vec<radyard.harness.api.v1.HarnessSnapshot>, radyard.harness.api.v1.HarnessError> =>
+                radyard.harness.internal.participant_capture(mut st, snapshot_id, at_ns)
+        })
+        match captured {
+            .Ok(_) => (),
+            .Err(_) => fail radyard.restore.api.v1.RestoreError.ParticipantFailed,
+        }
+        radyard.restore.api.v1.SnapshotFragment {
+            participant: "harness".clone(),
+            payload: "participant:${snapshot_id}".clone(),
+        }
+    }
+
+    fn restore(
+        snapshot_id: u64,
+        fragment: radyard.restore.api.v1.SnapshotFragment,
+    ) fails { radyard.restore.api.v1.RestoreError } {
+        if fragment.participant != "harness" { fail radyard.restore.api.v1.RestoreError.ParticipantFailed }
+        let group: Option<radyard.harness.internal.HarnessParticipantSnapshot> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.internal.HarnessParticipantSnapshot> =>
+                radyard.harness.internal.participant_get(st, snapshot_id)
+        })
+        let .Some(group) = group else { fail radyard.restore.api.v1.RestoreError.ParticipantFailed }
+        for snapshot in group.snapshots {
+            let request = radyard.harness.api.v1.HarnessRestoreRequest {
+                snapshot_id: snapshot.id,
+                harness_id: snapshot.harness_id.clone(),
+            }
+            let principal = radyard.harness.api.v1.admin_principal("restore-participant".clone())
+            let result: Result<radyard.harness.api.v1.HarnessRestoreResult, radyard.harness.api.v1.HarnessError> = state.with({
+                (mut st: radyard.harness.internal.HarnessState) -> Result<radyard.harness.api.v1.HarnessRestoreResult, radyard.harness.api.v1.HarnessError> =>
+                    radyard.harness.internal.restore_current(mut st, principal, request)
+            })
+            match result {
+                .Ok(_) => (),
+                .Err(_) => fail radyard.restore.api.v1.RestoreError.ParticipantFailed,
+            }
+        }
+        ()
+    }
+
+    fn validate(
+        snapshot_id: u64,
+        fragment: radyard.restore.api.v1.SnapshotFragment,
+    ) fails { radyard.restore.api.v1.RestoreError } {
+        if fragment.participant != "harness" || fragment.payload != "participant:${snapshot_id}" {
+            fail radyard.restore.api.v1.RestoreError.ParticipantFailed
+        }
+        let group: Option<radyard.harness.internal.HarnessParticipantSnapshot> = state.with({
+            (mut st: radyard.harness.internal.HarnessState) -> Option<radyard.harness.internal.HarnessParticipantSnapshot> =>
+                radyard.harness.internal.participant_get(st, snapshot_id)
+        })
+        if group is .None { fail radyard.restore.api.v1.RestoreError.ParticipantFailed }
+        ()
+    }
+}
+
+/// Fail-closed live host boundaries; no real harness, network, filesystem, or durable adapter is claimed.
+pub layer UnsupportedHarnessCli: radyard.harness.api.v1.HarnessCli {
+    fn run(_request: radyard.harness.api.v1.HarnessCliRequest) -> radyard.harness.api.v1.HarnessCliResult fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+}
+
+pub layer UnsupportedHarnessNetwork: radyard.harness.api.v1.HarnessNetwork {
+    fn discover(_installation: radyard.harness.api.v1.HarnessInstallation) -> Vec<radyard.harness.api.v1.DiscoveredModel> fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+}
+
+pub layer UnsupportedHarnessConfigStore: radyard.harness.api.v1.HarnessConfigStore {
+    fn write(_request: radyard.harness.api.v1.ConfigWriteRequest) -> radyard.harness.api.v1.ConfigWriteResult fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+}
+
+pub layer UnsupportedHarnessFileSystem: radyard.harness.api.v1.HarnessFileSystem {
+    fn write(_request: radyard.harness.api.v1.FileWriteRequest) -> radyard.harness.api.v1.FileOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+    fn symlink(_request: radyard.harness.api.v1.SymlinkRequest) -> radyard.harness.api.v1.SymlinkResult fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+    fn discard(_path: str) -> radyard.harness.api.v1.FileOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+    fn copy(_request: radyard.harness.api.v1.FileCopyRequest) -> radyard.harness.api.v1.FileOperationResult fails { radyard.harness.api.v1.HarnessError } {
+        fail radyard.harness.api.v1.HarnessError.Unsupported
+    }
+}
+
+pub layer UnsupportedGateway: radyard.gateway.api.v1.ApiKeyService, radyard.gateway.api.v1.GatewayService {
+    fn create(_request: radyard.gateway.api.v1.CreateApiKeyRequest) -> radyard.gateway.api.v1.IssuedApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn list(_user_id: u64) -> Vec<radyard.gateway.api.v1.ApiKey> fails { radyard.gateway.api.v1.GatewayError } { [] }
+    fn resolve(_raw_key: str) -> radyard.gateway.api.v1.ApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn revoke(_key_id: u64, _user_id: u64) -> radyard.gateway.api.v1.ApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn update_policy(_key_id: u64, _user_id: u64, _policy: radyard.gateway.api.v1.ApiKeyPolicy) -> radyard.gateway.api.v1.ApiKey fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn connect_app(_request: radyard.gateway.api.v1.ConnectAppRequest) -> radyard.gateway.api.v1.ConnectAppResult fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn status() -> radyard.gateway.api.v1.OperationStatus { .Unimplemented }
+    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Unsupported }
+    fn migrate() fails { radyard.gateway.api.v1.GatewayError } { fail radyard.gateway.api.v1.GatewayError.Unsupported }
+    fn proxy(_request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn next(_request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } { .None }
+    fn finish(_request_id: str) fails { radyard.gateway.api.v1.GatewayError } { fail radyard.gateway.api.v1.GatewayError.Unsupported }
+    fn cancel(_request_id: str) fails { radyard.gateway.api.v1.GatewayError } { fail radyard.gateway.api.v1.GatewayError.Unsupported }
+}
+
+pub bundle UnsupportedLive = {
+    Runtime,
+    UnsupportedHarnessCli,
+    UnsupportedHarnessNetwork,
+    UnsupportedHarnessConfigStore,
+    UnsupportedHarnessFileSystem,
+    UnsupportedGateway,
 }

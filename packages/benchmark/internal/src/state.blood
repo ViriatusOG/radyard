@@ -1,0 +1,83 @@
+namespace radyard.benchmark.internal
+
+/// Volatile benchmark state. The mutex is owned by the runtime layer.
+pub struct BenchmarkState {
+    priv runs: Vec<radyard.benchmark.api.v1.BenchmarkRun> = [],
+    priv blocked_cards: Vec<str> = [],
+    priv next_id: u64 = 1u64,
+}
+
+pub fn benchmark_state_new() -> BenchmarkState { BenchmarkState {} }
+
+pub fn benchmark_allocate_id(mut state: BenchmarkState) -> u64 {
+    let id = state.next_id
+    state.next_id += 1u64
+    id
+}
+
+pub fn benchmark_find_run(state: BenchmarkState, run_id: u64) -> Option<u64> {
+    for i in 0u64..state.runs.len() {
+        if state.runs[i].id == run_id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn benchmark_get_run(
+    state: BenchmarkState,
+    run_id: u64,
+) -> Result<radyard.benchmark.api.v1.BenchmarkRun, radyard.benchmark.api.v1.BenchmarkError> {
+    let .Some(index) = benchmark_find_run(state, run_id) else { return .Err(.NotFound) }
+    .Ok(state.runs[index].clone())
+}
+
+pub fn benchmark_insert_run(
+    mut state: BenchmarkState,
+    run: radyard.benchmark.api.v1.BenchmarkRun,
+) {
+    state.runs.push(run.clone())
+}
+
+pub fn benchmark_update_run(
+    mut state: BenchmarkState,
+    run: radyard.benchmark.api.v1.BenchmarkRun,
+) -> Result<(), radyard.benchmark.api.v1.BenchmarkError> {
+    let .Some(index) = benchmark_find_run(state, run.id) else { return .Err(.NotFound) }
+    state.runs[index] = run.clone()
+    .Ok(())
+}
+
+pub fn benchmark_list_runs(state: BenchmarkState) -> Vec<radyard.benchmark.api.v1.BenchmarkRun> {
+    let out: Vec<radyard.benchmark.api.v1.BenchmarkRun> = []
+    for run in state.runs { out.push(run.clone()) }
+    out
+}
+
+priv fn contains_card(cards: Vec<str>, wanted: str) -> bool {
+    for card in cards {
+        if card == wanted { return true }
+    }
+    false
+}
+
+pub fn benchmark_block_cards(mut state: BenchmarkState, cards: Vec<str>) {
+    for card in cards {
+        if !contains_card(state.blocked_cards.clone(), card.clone()) {
+            state.blocked_cards.push(card.clone())
+        }
+    }
+}
+
+pub fn benchmark_unblock_cards(mut state: BenchmarkState, cards: Vec<str>) {
+    for card in cards {
+        for i in 0u64..state.blocked_cards.len() {
+            if state.blocked_cards[i] == card {
+                let _removed = state.blocked_cards.remove(i) ?? return
+                break
+            }
+        }
+    }
+}
+
+pub fn benchmark_card_blocked(state: BenchmarkState, card: str) -> bool {
+    contains_card(state.blocked_cards.clone(), card)
+}

@@ -3,5 +3,37 @@ namespace radyard.harness.api.v1
 test "harness api v1 simulated contract" {
     provide { radyard.harness.fake.Fake } {
         assert HarnessService.status() is .Simulated
+        assert HarnessService.live_status() is .Unimplemented
+        assert HarnessService.persistence() is .Volatile
+        assert HarnessService.durable_status() is .Unimplemented
+        let adapters = HarnessService.list_adapters()
+        assert adapters.len() == 2u64
+        assert adapters[0].self_update_disabled
+        assert adapters[0].localhost_only
+        assert adapters[0].sandbox.unprivileged_user
+        assert adapters[1].plugin_kind is PluginKind.CompiledExtension
     }
+}
+
+test "config generation keeps model scope and capability warnings" {
+    let request = GenerateConfigRequest {
+        harness_id: "fake".clone(),
+        installation_id: 1u64,
+        profile: "default".clone(),
+        base_url: "http://127.0.0.1:8090".clone(),
+        api_key: "scoped-key".clone(),
+        discovered: [DiscoveredModel {
+            name: "model-a".clone(),
+            loaded: true,
+            streaming: false,
+            tool_calls: true,
+            developer_role: false,
+        }],
+        selected_models: ["model-a".clone()],
+    }
+    let generated = generate_config(request)?
+    assert generated.key_scope == ["model-a".clone()]
+    assert generated.models.len() == 1u64
+    assert generated.warnings.len() == 2u64
+    assert generated.content.contains("developer_role=false")
 }

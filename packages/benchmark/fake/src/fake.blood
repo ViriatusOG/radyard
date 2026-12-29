@@ -1,6 +1,234 @@
 namespace radyard.benchmark.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.benchmark.api.v1.BenchmarkService {
-    fn status() -> radyard.benchmark.api.v1.OperationStatus { .Simulated }
+priv struct StoredFile {
+    path: str
+    content: str
+}
+
+priv fn find_file(files: Vec<StoredFile>, path: str) -> Option<u64> {
+    for i in 0u64..files.len() {
+        if files[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+pub layer FakeClock: radyard.benchmark.api.v1.BenchmarkClock {
+    fn now_ns() -> i64 { 123_456_789 }
+}
+
+priv fn fake_metrics(phases: Vec<radyard.benchmark.api.v1.BenchmarkPhase>, value: f64) -> Vec<radyard.benchmark.api.v1.BenchmarkMetric> {
+    let metrics: Vec<radyard.benchmark.api.v1.BenchmarkMetric> = []
+    for phase in phases {
+        let metric_value = match phase {
+            radyard.benchmark.api.v1.BenchmarkPhase.Decode => value,
+            radyard.benchmark.api.v1.BenchmarkPhase.Prefill => value * 10.0,
+            radyard.benchmark.api.v1.BenchmarkPhase.Concurrency => value / 2.0,
+        }
+        metrics.push(radyard.benchmark.api.v1.BenchmarkMetric {
+            phase,
+            name: "tokens_per_second".clone(),
+            value: metric_value,
+            unit: "tokens/s".clone(),
+            corpus_version: "corpus-v1".clone(),
+        })
+    }
+    metrics
+}
+
+priv fn fake_environment() -> radyard.benchmark.api.v1.EnvironmentMetadata {
+    radyard.benchmark.api.v1.EnvironmentMetadata {
+        schema_version: 1u64,
+        source_url: radyard.benchmark.api.v1.BETTERBENCH_SOURCE.clone(),
+        release: radyard.benchmark.api.v1.BETTERBENCH_RELEASE.clone(),
+        // These are deterministic fake pins, not a claim about a live installation.
+        python_version: "3.12.8".clone(),
+        python_executable: "/opt/radyard/python/3.12.8/bin/python3".clone(),
+        virtualenv_path: "/opt/radyard/betterbench/26.12.2.2/venv".clone(),
+        numpy_version: "1.26.4".clone(),
+        standalone_python: true,
+        update_check_disabled: true,
+        pinned: true,
+        python_requirement: radyard.benchmark.api.v1.BETTERBENCH_PYTHON_REQUIREMENT.clone(),
+        numpy_requirement: radyard.benchmark.api.v1.BETTERBENCH_NUMPY_REQUIREMENT.clone(),
+    }
+}
+
+/// Deterministic BetterBench subprocess double. It returns typed metrics and untrusted HTML;
+/// it does not spawn a process or access the network.
+pub layer FakeSubprocess: radyard.benchmark.api.v1.BetterBenchSubprocess {
+    let cancelled: std.sync.Mutex<Vec<u64>> = std.sync.Mutex.new(Vec.new<u64>())
+
+    fn environment() -> radyard.benchmark.api.v1.EnvironmentMetadata
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        fake_environment()
+    }
+
+    fn run(execution: radyard.benchmark.api.v1.BetterBenchExecution) -> radyard.benchmark.api.v1.BetterBenchOutput
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        if !execution.environment.pinned || !execution.environment.update_check_disabled {
+            fail .InvalidInput
+        }
+        radyard.benchmark.api.v1.BetterBenchOutput {
+            exit_code: 0u64,
+            results_json: "{\"corpus_version\":\"corpus-v1\",\"status\":\"fake\"}".clone(),
+            report_html: "<html><script>alert('untrusted')</script></html>".clone(),
+            corpus_version: "corpus-v1".clone(),
+            metrics: fake_metrics(execution.phases, 10.0),
+        }
+    }
+
+    fn ab(execution: radyard.benchmark.api.v1.AbExecution) -> radyard.benchmark.api.v1.AbOutput
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        if !execution.left.environment.pinned || !execution.right.environment.pinned {
+            fail .InvalidInput
+        }
+        radyard.benchmark.api.v1.AbOutput {
+            exit_code: 0u64,
+            left_metrics: fake_metrics(execution.left.phases, 10.0),
+            right_metrics: fake_metrics(execution.right.phases, 10.2),
+            results_json: "{\"corpus_version\":\"corpus-v1\",\"status\":\"fake-ab\"}".clone(),
+            report_html: "<html><script>alert('untrusted-ab')</script></html>".clone(),
+            corpus_version: "corpus-v1".clone(),
+        }
+    }
+
+    fn cancel(run_id: u64) -> bool {
+        cancelled.with(|mut ids: Vec<u64>| -> bool {
+            ids.push(run_id)
+            true
+        })
+    }
+}
+
+/// Fake OpenAI-compatible server seam used for warmup. No socket is opened.
+pub layer FakeTransport: radyard.benchmark.api.v1.BenchmarkTransport {
+    let requests: std.sync.Mutex<Vec<radyard.benchmark.api.v1.BenchmarkTransportRequest>> =
+        std.sync.Mutex.new(Vec.new<radyard.benchmark.api.v1.BenchmarkTransportRequest>())
+
+    fn send(request: radyard.benchmark.api.v1.BenchmarkTransportRequest) -> radyard.benchmark.api.v1.BenchmarkTransportResponse
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        if request.path != "/v1/chat/completions" || request.model.is_empty() {
+            fail .TransportFailed
+        }
+        requests.with(|mut items: Vec<radyard.benchmark.api.v1.BenchmarkTransportRequest>| -> radyard.benchmark.api.v1.BenchmarkTransportResponse {
+            items.push(request.clone())
+            radyard.benchmark.api.v1.BenchmarkTransportResponse {
+                status: 200u16,
+                body: "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}".clone(),
+                latency_ns: 1u64,
+            }
+        })
+    }
+
+    fn cancel(_request_id: str) {}
+}
+
+/// Fake engine model control with one model initially loaded so restoration is observable.
+pub layer FakeModelControl: radyard.benchmark.api.v1.BenchmarkModelControl {
+    let models: std.sync.Mutex<Vec<radyard.benchmark.api.v1.BenchmarkModelState>> =
+        std.sync.Mutex.new(Vec.new<radyard.benchmark.api.v1.BenchmarkModelState>())
+
+    fn snapshot() -> radyard.benchmark.api.v1.BenchmarkFleet
+        fails { radyard.benchmark.api.v1.BenchmarkError }
+    {
+        // Initialize lazily to keep the layer declaration deterministic and small.
+        let fleet = models.with(|mut items: Vec<radyard.benchmark.api.v1.BenchmarkModelState>| -> radyard.benchmark.api.v1.BenchmarkFleet {
+            if items.len() == 0u64 {
+                items.push(radyard.benchmark.api.v1.BenchmarkModelState {
+                    name: "already-loaded".clone(),
+                    status: .Loaded,
+                    cards: ["0000:00:01.0"],
+                })
+                items.push(radyard.benchmark.api.v1.BenchmarkModelState {
+                    name: "other".clone(),
+                    status: .Unloaded,
+                    cards: ["0000:00:02.0"],
+                })
+            }
+            radyard.benchmark.api.v1.BenchmarkFleet { models: items.clone() }
+        })
+        fleet
+    }
+
+    fn control(
+        model: str,
+        action: radyard.benchmark.api.v1.BenchmarkModelAction,
+        _wait: bool,
+    ) -> radyard.benchmark.api.v1.BenchmarkModelState fails { radyard.benchmark.api.v1.BenchmarkError } {
+        models.with(|mut items: Vec<radyard.benchmark.api.v1.BenchmarkModelState>| -> radyard.benchmark.api.v1.BenchmarkModelState {
+            if items.len() == 0u64 {
+                items.push(radyard.benchmark.api.v1.BenchmarkModelState {
+                    name: "already-loaded".clone(),
+                    status: .Loaded,
+                    cards: ["0000:00:01.0"],
+                })
+                items.push(radyard.benchmark.api.v1.BenchmarkModelState {
+                    name: "other".clone(),
+                    status: .Unloaded,
+                    cards: ["0000:00:02.0"],
+                })
+            }
+            let index: u64 = 0u64
+            let found = false
+            for i in 0u64..items.len() {
+                if items[i].name == model {
+                    index = i
+                    found = true
+                    break
+                }
+            }
+            if !found {
+                items.push(radyard.benchmark.api.v1.BenchmarkModelState {
+                    name: model.clone(),
+                    status: .Unloaded,
+                    cards: [],
+                })
+                index = items.len() - 1u64
+            }
+            match action {
+                radyard.benchmark.api.v1.BenchmarkModelAction.Load => items[index].status = .Loaded,
+                radyard.benchmark.api.v1.BenchmarkModelAction.Unload => items[index].status = .Unloaded,
+            }
+            items[index].clone()
+        })
+    }
+}
+
+/// In-memory artifact filesystem; reads and writes never touch the host disk.
+pub layer FakeFileSystem: radyard.benchmark.api.v1.BenchmarkFileSystem {
+    let files: std.sync.Mutex<Vec<StoredFile>> = std.sync.Mutex.new(Vec.new<StoredFile>())
+
+    fn write(path: str, content: str) fails { radyard.benchmark.api.v1.BenchmarkError } {
+        files.with(|mut items: Vec<StoredFile>| -> () {
+            let existing = find_file(items, path)
+            if existing is .Some(index) {
+                items[index].content = content.clone()
+            } else {
+                items.push(StoredFile { path: path.clone(), content: content.clone() })
+            }
+        })
+    }
+
+    fn read(path: str) -> str fails { radyard.benchmark.api.v1.BenchmarkError } {
+        let result: Result<str, radyard.benchmark.api.v1.BenchmarkError> =
+            files.with(|mut items: Vec<StoredFile>| -> Result<str, radyard.benchmark.api.v1.BenchmarkError> {
+                let .Some(index) = find_file(items, path) else { return .Err(.NotFound) }
+                .Ok(items[index].content.clone())
+            })
+        result?
+    }
+}
+
+/// Complete deterministic offline composition. Runtime status remains simulated/volatile.
+pub layer Fake = {
+    radyard.benchmark.runtime.Runtime,
+    FakeSubprocess,
+    FakeTransport,
+    FakeModelControl,
+    FakeFileSystem,
+    FakeClock,
 }

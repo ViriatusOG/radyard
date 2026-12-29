@@ -1,7 +1,122 @@
 namespace radyard.benchmark.api.v1
 
+priv fn contract_preset() -> BenchmarkPreset {
+    BenchmarkPreset {
+        model: "fake-model".clone(),
+        name: "preset".clone(),
+        version: 1u64,
+        cards: ["0000:00:01.0"],
+        tensor_parallel_width: 1u64,
+        power_limit_watts: 200.0,
+    }
+}
+
+priv fn contract_request() -> BenchmarkRunRequest {
+    BenchmarkRunRequest {
+        model: BenchmarkModel {
+            name: "fake-model".clone(),
+            repo_id: "org/model".clone(),
+            revision: "0123456789abcdef0123456789abcdef01234567".clone(),
+        },
+        presets: [contract_preset()],
+        phases: [.Decode, .Prefill, .Concurrency],
+        pass_mode: .Full,
+        passes: 2u64,
+        concurrency: 4u64,
+        endpoint: "http://fake".clone(),
+        api_key: .None,
+        context: BenchmarkRunContext {
+            engine_commit: "engine-commit".clone(),
+            plugin_version: "plugin-version".clone(),
+        },
+    }
+}
+
+priv fn contract_result(run_id: u64, value: f64, corpus: str, kind: ComparisonKind) -> BenchmarkResult {
+    BenchmarkResult {
+        run_id,
+        preset: contract_preset(),
+        metrics: [BenchmarkMetric {
+            phase: .Decode,
+            name: "tokens_per_second".clone(),
+            value,
+            unit: "tokens/s".clone(),
+            corpus_version: corpus.clone(),
+        }],
+        kind,
+        noise_label: if kind is .Ab { .Paired } else { .Unpaired },
+    }
+}
+
 test "benchmark api v1 simulated contract" {
     provide { radyard.benchmark.fake.Fake } {
         assert BenchmarkService.status() is .Simulated
+        assert BenchmarkService.persistence() is .Volatile
+        assert BenchmarkService.durable_status() is .Unsupported
     }
+}
+
+test "api v1 validates pinned environment and run selection" {
+    provide { radyard.benchmark.fake.Fake } {
+        let environment = BenchmarkService.environment()?
+        assert validate_environment(environment.clone()).is_ok()
+        assert validate_run_request(contract_request()).is_ok()
+        let invalid = contract_request()
+        invalid.presets[0].tensor_parallel_width = 2u64
+        assert validate_run_request(invalid) is .Err(.InvalidInput)
+        invalid = contract_request()
+        invalid.presets[0].model = "another-model".clone()
+        assert validate_run_request(invalid) is .Err(.InvalidInput)
+    }
+}
+
+test "api v1 argv includes phases passes notes and disabled updates" {
+    provide { radyard.benchmark.fake.Fake } {
+        let environment = BenchmarkService.environment()?
+        let request = contract_request()
+        let execution = BetterBenchExecution {
+            run_id: 1u64,
+            model: request.model.clone(),
+            preset: request.presets[0].clone(),
+            phases: request.phases.clone(),
+            pass_mode: request.pass_mode,
+            passes: request.passes,
+            concurrency: request.concurrency,
+            endpoint: request.endpoint.clone(),
+            api_key: .None,
+            note: build_run_note(request.clone()),
+            out_dir: "benchmarks/1/preset".clone(),
+            environment,
+        }
+        let argv = betterbench_argv(execution)
+        assert argv.contains("--decode")
+        assert argv.contains("--prefill")
+        assert argv.contains("--concurrency")
+        assert argv.contains("--passes")
+        assert argv.contains("--no-update-check")
+        assert !argv.contains("--quick")
+        let quick_execution = execution.clone()
+        quick_execution.pass_mode = .Quick
+        quick_execution.passes = 1u64
+        let quick_argv = betterbench_argv(quick_execution)
+        assert quick_argv.contains("--quick")
+        assert !quick_argv.contains("--passes")
+    }
+}
+
+test "api v1 comparisons retain unpaired noise and corpus warnings" {
+    let left = contract_result(1u64, 10.0, "corpus-v1", .Sequential)
+    let right = contract_result(2u64, 10.2, "corpus-v2", .Sequential)
+    let comparison = compare_results(left, right)
+    assert comparison.kind is .Sequential
+    assert comparison.noise_label is .PossiblyNoise
+    assert !comparison.corpus_versions_match
+    assert comparison.warnings.len() >= 2u64
+    assert !comparison.rows[0].paired
+    let ab_left = contract_result(3u64, 10.0, "corpus-v1", .Ab)
+    let ab_right = contract_result(3u64, 10.2, "corpus-v1", .Ab)
+    let paired = compare_results(ab_left, ab_right)
+    assert paired.kind is .Ab
+    assert paired.noise_label is .Paired
+    assert paired.rows[0].paired
 }

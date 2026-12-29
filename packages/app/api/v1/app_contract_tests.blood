@@ -333,6 +333,88 @@ layer ContractProbe: AppApi {
     fn list_update_runs() -> Vec<UpdateRun> { [] }
     fn active_update_set() -> UpdateActiveComponentSet fails { UpdateError } { fail UpdateError.Unsupported }
     fn plugins_view() -> ViewModel { probe_view("plugins") }
+    fn benchmark_persistence() -> PersistenceStatus { .Volatile }
+    fn benchmark_live_status() -> OperationStatus { .Unimplemented }
+    fn benchmark_durable_status() -> OperationStatus { .Unsupported }
+    fn benchmark_restore_status() -> OperationStatus { .Unimplemented }
+    fn migrate_benchmarks() fails { BenchmarkError } { fail BenchmarkError.PersistenceUnsupported }
+    fn benchmark_environment() -> BenchmarkEnvironment fails { BenchmarkError } { fail BenchmarkError.Unsupported }
+    fn prepare_benchmark_run(request: BenchmarkRunRequest, affected: BenchmarkQuietGpuContext) -> BenchmarkRun fails { BenchmarkError } {
+        fail BenchmarkError.Unsupported
+    }
+    fn confirm_benchmark_run(run_id: u64, confirmation: BenchmarkQuietGpuConfirmation) -> BenchmarkRun fails { BenchmarkError } {
+        fail BenchmarkError.Unsupported
+    }
+    fn execute_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError } { fail BenchmarkError.Unsupported }
+    fn cancel_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError } { fail BenchmarkError.Unsupported }
+    fn get_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError } { fail BenchmarkError.NotFound }
+    fn list_benchmark_runs() -> Vec<BenchmarkRun> { [] }
+    fn benchmark_history(model: str, limit: u64) -> Vec<BenchmarkRun> { [] }
+    fn get_benchmark_reports(run_id: u64) -> Vec<BenchmarkRetainedReport> fails { BenchmarkError } { fail BenchmarkError.NotFound }
+    fn admit_benchmark_request(request: BenchmarkAdmissionRequest) -> BenchmarkRequestDecision {
+        BenchmarkRequestDecision { allowed: false, reason: .Some(BenchmarkError.Unsupported) }
+    }
+    fn compare_benchmark_runs(left_run_id: u64, right_run_id: u64) -> BenchmarkComparison fails { BenchmarkError } {
+        fail BenchmarkError.NotFound
+    }
+    fn run_benchmark_ab(request: BenchmarkAbRequest) -> BenchmarkRun fails { BenchmarkError } { fail BenchmarkError.Unsupported }
+    fn benchmark_tuning_queue(requests: Vec<BenchmarkRunRequest>, affected: BenchmarkQuietGpuContext, confirmed_by: str) -> BenchmarkTuningResult fails { BenchmarkError } {
+        fail BenchmarkError.Unsupported
+    }
+    fn harness_persistence() -> PersistenceStatus { .Volatile }
+    fn harness_live_status() -> OperationStatus { .Unimplemented }
+    fn harness_durable_status() -> OperationStatus { .Unimplemented }
+    fn migrate_harnesses() fails { HarnessError } { fail HarnessError.PersistenceUnsupported }
+    fn harness_principal(session_token: str) -> HarnessPrincipal fails { AuthError } {
+        HarnessPrincipal { subject: "admin-probe".clone(), admin: true, can_use_harness: true }
+    }
+    fn register_harness_adapter(principal: HarnessPrincipal, manifest: HarnessAdapterManifest) -> HarnessAdapterManifest fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn detect_harness(principal: HarnessPrincipal, harness_id: str) -> HarnessDetectionResult fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn install_harness(principal: HarnessPrincipal, request: HarnessInstallRequest) -> HarnessInstallation fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn list_harness_installations() -> Vec<HarnessInstallation> { [] }
+    fn active_harness_installation(harness_id: str) -> Option<HarnessInstallation> { .None }
+    fn configure_harness(principal: HarnessPrincipal, request: HarnessConfigureRequest) -> HarnessProfile fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn start_harness(principal: HarnessPrincipal, harness_id: str) -> HarnessOperationReceipt fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn stop_harness(principal: HarnessPrincipal, harness_id: str) -> HarnessOperationReceipt fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn harness_health(principal: HarnessPrincipal, harness_id: str) -> HarnessHealth fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn harness_version(principal: HarnessPrincipal, harness_id: str) -> HarnessVersionResult fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn list_harness_releases(harness_id: str) -> Vec<HarnessRelease> fails { HarnessError } { fail HarnessError.Unsupported }
+    fn update_harness(principal: HarnessPrincipal, request: HarnessUpdateRequest) -> HarnessUpdateResult fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn harness_plugin_operation(principal: HarnessPrincipal, request: HarnessPluginOperationRequest) -> HarnessPluginOperationResult fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn list_harness_plugins(harness_id: str) -> Vec<HarnessPlugin> { [] }
+    fn list_harness_profiles(harness_id: str) -> Vec<HarnessProfile> { [] }
+    fn record_harness_data(principal: HarnessPrincipal, data: HarnessData) -> HarnessData fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn list_harness_data(harness_id: str) -> Vec<HarnessData> { [] }
+    fn snapshot_harness(principal: HarnessPrincipal, harness_id: str) -> HarnessSnapshot fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn restore_harness_snapshot(principal: HarnessPrincipal, request: HarnessRestoreRequest) -> HarnessRestoreResult fails { HarnessError } {
+        fail HarnessError.Unsupported
+    }
+    fn benchmark_view() -> ViewModel { probe_view("benchmarks") }
+    fn harness_view() -> ViewModel { probe_view("harnesses") }
 }
 
 test "app api v1 simulated contract" {

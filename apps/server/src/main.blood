@@ -42,6 +42,8 @@ priv fn auth_permission(permission: radyard.app.api.v1.Permission) -> radyard.au
         .ManageUpdates => .ManageUpdates,
         .ManageRestores => .ManageRestores,
         .ManageHarnesses => .ManageHarnesses,
+        .ManageBenchmarks => .ManageBenchmarks,
+        .UseHarnesses => .UseHarnesses,
         .ReadAudit => .ReadAudit,
         .ReadMetrics => .ReadMetrics,
     }
@@ -682,6 +684,8 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.gateway.api.v1.UsageService,
     radyard.plugins.api.v1.PluginService,
     radyard.updates.api.v1.UpdateService,
+    radyard.benchmark.api.v1.BenchmarkService,
+    radyard.harness.api.v1.HarnessService,
 } {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { combined_dashboard_status() }
     fn models() -> radyard.app.api.v1.OperationStatus {
@@ -702,8 +706,12 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     fn restore() -> radyard.app.api.v1.OperationStatus {
         map_restore_operation_status(radyard.restore.api.v1.RestoreService.status())
     }
-    fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn benchmark() -> radyard.app.api.v1.OperationStatus {
+        map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.status())
+    }
+    fn harness() -> radyard.app.api.v1.OperationStatus {
+        map_harness_operation_status(radyard.harness.api.v1.HarnessService.status())
+    }
 
     fn gateway_persistence() -> radyard.app.api.v1.PersistenceStatus {
         gateway_persistence_for_view()
@@ -1096,6 +1104,145 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         app_restore_result(result)
     }
 
+    fn benchmark_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_benchmark_persistence(radyard.benchmark.api.v1.BenchmarkService.persistence())
+    }
+    fn benchmark_live_status() -> radyard.app.api.v1.OperationStatus {
+        map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.live_status())
+    }
+    fn benchmark_durable_status() -> radyard.app.api.v1.OperationStatus {
+        map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.durable_status())
+    }
+    fn benchmark_restore_status() -> radyard.app.api.v1.OperationStatus {
+        map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.restore_status())
+    }
+    fn migrate_benchmarks() fails { radyard.app.api.v1.BenchmarkError } {
+        radyard.benchmark.api.v1.BenchmarkService.migrate() catch {
+            err => fail map_benchmark_error(err),
+        }
+    }
+    fn benchmark_environment() -> radyard.app.api.v1.BenchmarkEnvironment fails { radyard.app.api.v1.BenchmarkError } {
+        let environment = radyard.benchmark.api.v1.BenchmarkService.environment() catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_environment(environment)
+    }
+    fn prepare_benchmark_run(
+        request: radyard.app.api.v1.BenchmarkRunRequest,
+        affected: radyard.app.api.v1.BenchmarkQuietGpuContext,
+    ) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        let run = radyard.benchmark.api.v1.BenchmarkService.prepare_run(
+            domain_benchmark_run_request(request),
+            domain_benchmark_quiet_context(affected),
+        ) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_run(run)
+    }
+    fn confirm_benchmark_run(
+        run_id: u64,
+        confirmation: radyard.app.api.v1.BenchmarkQuietGpuConfirmation,
+    ) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        let run = radyard.benchmark.api.v1.BenchmarkService.confirm_run(
+            run_id,
+            domain_benchmark_confirmation(confirmation),
+        ) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_run(run)
+    }
+    fn execute_benchmark_run(run_id: u64) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        let run = radyard.benchmark.api.v1.BenchmarkService.execute_run(run_id) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_run(run)
+    }
+    fn cancel_benchmark_run(run_id: u64) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        let run = radyard.benchmark.api.v1.BenchmarkService.cancel(run_id) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_run(run)
+    }
+    fn get_benchmark_run(run_id: u64) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        let run = radyard.benchmark.api.v1.BenchmarkService.get_run(run_id) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_run(run)
+    }
+    fn list_benchmark_runs() -> Vec<radyard.app.api.v1.BenchmarkRun> {
+        let runs: Vec<radyard.app.api.v1.BenchmarkRun> = []
+        for run in radyard.benchmark.api.v1.BenchmarkService.list_runs() { runs.push(app_benchmark_run(run)) }
+        runs
+    }
+    fn benchmark_history(model: str, limit: u64) -> Vec<radyard.app.api.v1.BenchmarkRun> {
+        let runs: Vec<radyard.app.api.v1.BenchmarkRun> = []
+        for run in radyard.benchmark.api.v1.BenchmarkService.history(model, limit) { runs.push(app_benchmark_run(run)) }
+        runs
+    }
+    fn get_benchmark_reports(
+        run_id: u64,
+    ) -> Vec<radyard.app.api.v1.BenchmarkRetainedReport> fails { radyard.app.api.v1.BenchmarkError } {
+        let reports = radyard.benchmark.api.v1.BenchmarkService.get_reports(run_id) catch {
+            err => fail map_benchmark_error(err),
+        }
+        let output: Vec<radyard.app.api.v1.BenchmarkRetainedReport> = []
+        for report in reports {
+            output.push(radyard.app.api.v1.BenchmarkRetainedReport {
+                run_id: report.run_id
+                results_json_path: report.results_json_path.clone()
+                report_html_path: report.report_html_path.clone()
+                results_json: report.results_json.clone()
+                report_html: report.report_html.clone()
+                results_bytes: report.results_bytes
+                report_bytes: report.report_bytes
+                untrusted: report.untrusted
+                serving_mode: report.serving_mode.clone()
+                content_security_policy: report.content_security_policy.clone()
+            })
+        }
+        output
+    }
+    fn admit_benchmark_request(
+        request: radyard.app.api.v1.BenchmarkAdmissionRequest,
+    ) -> radyard.app.api.v1.BenchmarkRequestDecision {
+        app_benchmark_decision(radyard.benchmark.api.v1.BenchmarkService.admit_request(
+            domain_benchmark_admission_request(request),
+        ))
+    }
+    fn compare_benchmark_runs(
+        left_run_id: u64,
+        right_run_id: u64,
+    ) -> radyard.app.api.v1.BenchmarkComparison fails { radyard.app.api.v1.BenchmarkError } {
+        let comparison = radyard.benchmark.api.v1.BenchmarkService.compare(left_run_id, right_run_id) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_comparison(comparison)
+    }
+    fn run_benchmark_ab(
+        request: radyard.app.api.v1.BenchmarkAbRequest,
+    ) -> radyard.app.api.v1.BenchmarkRun fails { radyard.app.api.v1.BenchmarkError } {
+        let run = radyard.benchmark.api.v1.BenchmarkService.run_ab(domain_benchmark_ab_request(request)) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_run(run)
+    }
+    fn benchmark_tuning_queue(
+        requests: Vec<radyard.app.api.v1.BenchmarkRunRequest>,
+        affected: radyard.app.api.v1.BenchmarkQuietGpuContext,
+        confirmed_by: str,
+    ) -> radyard.app.api.v1.BenchmarkTuningResult fails { radyard.app.api.v1.BenchmarkError } {
+        let domain_requests: Vec<radyard.benchmark.api.v1.BenchmarkRunRequest> = []
+        for request in requests.clone() { domain_requests.push(domain_benchmark_run_request(request)) }
+        let result = radyard.benchmark.api.v1.BenchmarkService.tuning_queue(
+            domain_requests,
+            domain_benchmark_quiet_context(affected),
+            confirmed_by,
+        ) catch {
+            err => fail map_benchmark_error(err),
+        }
+        app_benchmark_tuning_result(result)
+    }
+
     fn create_gateway_key(
         request: radyard.app.api.v1.GatewayCreateApiKeyRequest,
     ) -> radyard.app.api.v1.GatewayIssuedApiKey fails { radyard.app.api.v1.GatewayError } {
@@ -1329,6 +1476,241 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             err => fail map_plugin_error(err),
         }
         app_plugin_activation_result(result)
+    }
+
+    fn harness_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_harness_persistence(radyard.harness.api.v1.HarnessService.persistence())
+    }
+    fn harness_live_status() -> radyard.app.api.v1.OperationStatus {
+        map_harness_operation_status(radyard.harness.api.v1.HarnessService.live_status())
+    }
+    fn harness_durable_status() -> radyard.app.api.v1.OperationStatus {
+        map_harness_operation_status(radyard.harness.api.v1.HarnessService.durable_status())
+    }
+    fn migrate_harnesses() fails { radyard.app.api.v1.HarnessError } {
+        radyard.harness.api.v1.HarnessService.migrate() catch {
+            err => fail map_harness_error(err),
+        }
+    }
+    fn harness_principal(session_token: str) -> radyard.app.api.v1.HarnessPrincipal fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(session_token) catch {
+            err => fail map_auth_error(err),
+        }
+        let admin = radyard.auth.api.v1.PermissionService.authorize(
+            session_token,
+            radyard.auth.api.v1.Permission.ManageHarnesses,
+            Option.None,
+        )
+        let can_use = radyard.auth.api.v1.PermissionService.authorize(
+            session_token,
+            radyard.auth.api.v1.Permission.UseHarnesses,
+            Option.None,
+        )
+        radyard.app.api.v1.HarnessPrincipal {
+            subject: session.username.clone()
+            admin: admin.allowed
+            can_use_harness: can_use.allowed
+        }
+    }
+    fn register_harness_adapter(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        manifest: radyard.app.api.v1.HarnessAdapterManifest,
+    ) -> radyard.app.api.v1.HarnessAdapterManifest fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.register_adapter(
+            domain_harness_principal(principal),
+            domain_harness_manifest(manifest),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_manifest(result)
+    }
+    fn detect_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        harness_id: str,
+    ) -> radyard.app.api.v1.HarnessDetectionResult fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.detect(
+            domain_harness_principal(principal),
+            harness_id,
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_detection(result)
+    }
+    fn install_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        request: radyard.app.api.v1.HarnessInstallRequest,
+    ) -> radyard.app.api.v1.HarnessInstallation fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.install(
+            domain_harness_principal(principal),
+            domain_harness_install_request(request),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_installation(result)
+    }
+    fn list_harness_installations() -> Vec<radyard.app.api.v1.HarnessInstallation> {
+        let installations: Vec<radyard.app.api.v1.HarnessInstallation> = []
+        for installation in radyard.harness.api.v1.HarnessService.list_installations() {
+            installations.push(app_harness_installation(installation))
+        }
+        installations
+    }
+    fn active_harness_installation(
+        harness_id: str,
+    ) -> Option<radyard.app.api.v1.HarnessInstallation> {
+        match radyard.harness.api.v1.HarnessService.active_installation(harness_id) {
+            .Some(installation) => .Some(app_harness_installation(installation)),
+            .None => .None,
+        }
+    }
+    fn configure_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        request: radyard.app.api.v1.HarnessConfigureRequest,
+    ) -> radyard.app.api.v1.HarnessProfile fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.configure(
+            domain_harness_principal(principal),
+            domain_harness_configure_request(request),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_profile(result)
+    }
+    fn start_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        harness_id: str,
+    ) -> radyard.app.api.v1.HarnessOperationReceipt fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.start(
+            domain_harness_principal(principal),
+            harness_id,
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_receipt(result)
+    }
+    fn stop_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        harness_id: str,
+    ) -> radyard.app.api.v1.HarnessOperationReceipt fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.stop(
+            domain_harness_principal(principal),
+            harness_id,
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_receipt(result)
+    }
+    fn harness_health(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        harness_id: str,
+    ) -> radyard.app.api.v1.HarnessHealth fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.health(
+            domain_harness_principal(principal),
+            harness_id,
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_health(result)
+    }
+    fn harness_version(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        harness_id: str,
+    ) -> radyard.app.api.v1.HarnessVersionResult fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.version(
+            domain_harness_principal(principal),
+            harness_id,
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_version(result)
+    }
+    fn list_harness_releases(harness_id: str) -> Vec<radyard.app.api.v1.HarnessRelease> fails { radyard.app.api.v1.HarnessError } {
+        let releases = radyard.harness.api.v1.HarnessService.list_releases(harness_id) catch {
+            err => fail map_harness_error(err),
+        }
+        let output: Vec<radyard.app.api.v1.HarnessRelease> = []
+        for release in releases { output.push(app_harness_release(release)) }
+        output
+    }
+    fn update_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        request: radyard.app.api.v1.HarnessUpdateRequest,
+    ) -> radyard.app.api.v1.HarnessUpdateResult fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.update(
+            domain_harness_principal(principal),
+            domain_harness_update_request(request),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_update_result(result)
+    }
+    fn harness_plugin_operation(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        request: radyard.app.api.v1.HarnessPluginOperationRequest,
+    ) -> radyard.app.api.v1.HarnessPluginOperationResult fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.plugin_operation(
+            domain_harness_principal(principal),
+            domain_harness_plugin_operation_request(request),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_plugin_operation_result(result)
+    }
+    fn list_harness_plugins(harness_id: str) -> Vec<radyard.app.api.v1.HarnessPlugin> {
+        let plugins: Vec<radyard.app.api.v1.HarnessPlugin> = []
+        for plugin in radyard.harness.api.v1.HarnessService.list_plugins(harness_id) {
+            plugins.push(app_harness_plugin(plugin))
+        }
+        plugins
+    }
+    fn list_harness_profiles(harness_id: str) -> Vec<radyard.app.api.v1.HarnessProfile> {
+        let profiles: Vec<radyard.app.api.v1.HarnessProfile> = []
+        for profile in radyard.harness.api.v1.HarnessService.list_profiles(harness_id) {
+            profiles.push(app_harness_profile(profile))
+        }
+        profiles
+    }
+    fn record_harness_data(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        data: radyard.app.api.v1.HarnessData,
+    ) -> radyard.app.api.v1.HarnessData fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.record_data(
+            domain_harness_principal(principal),
+            domain_harness_data(data),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_data(result)
+    }
+    fn list_harness_data(harness_id: str) -> Vec<radyard.app.api.v1.HarnessData> {
+        let data: Vec<radyard.app.api.v1.HarnessData> = []
+        for item in radyard.harness.api.v1.HarnessService.list_data(harness_id) {
+            data.push(app_harness_data(item))
+        }
+        data
+    }
+    fn snapshot_harness(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        harness_id: str,
+    ) -> radyard.app.api.v1.HarnessSnapshot fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.snapshot(
+            domain_harness_principal(principal),
+            harness_id,
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_snapshot(result)
+    }
+    fn restore_harness_snapshot(
+        principal: radyard.app.api.v1.HarnessPrincipal,
+        request: radyard.app.api.v1.HarnessRestoreRequest,
+    ) -> radyard.app.api.v1.HarnessRestoreResult fails { radyard.app.api.v1.HarnessError } {
+        let result = radyard.harness.api.v1.HarnessService.restore_snapshot(
+            domain_harness_principal(principal),
+            domain_harness_restore_request(request),
+        ) catch {
+            err => fail map_harness_error(err),
+        }
+        app_harness_restore_result(result)
     }
 
     fn configure_update_channel(
@@ -1573,6 +1955,48 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             rows,
         }
     }
+    fn benchmark_view() -> radyard.app.api.v1.ViewModel {
+        let status = benchmark_view_status()
+        let persistence = map_benchmark_persistence(radyard.benchmark.api.v1.BenchmarkService.persistence())
+        let live = map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.live_status())
+        let durable = map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.durable_status())
+        let description: str = if status is .Simulated {
+            "Simulated benchmark state; persistence=${std.text.show(persistence)}; live=${std.text.show(live)}; durable=${std.text.show(durable)}. Fake subprocess, transport, filesystem, metrics, and reports are not live data.".clone()
+        } else if status is .Unimplemented {
+            "Benchmark live, durable, or restore adapters are explicitly unavailable; mutations fail with typed errors.".clone()
+        } else {
+            "Composed benchmark services; persistence=${std.text.show(persistence)}; live=${std.text.show(live)}; durable=${std.text.show(durable)}. Volatile runs and untrusted reports are labeled.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_benchmark_rows(mut rows)
+        radyard.app.api.v1.ViewModel {
+            status,
+            title: "Benchmarks",
+            description,
+            rows,
+        }
+    }
+    fn harness_view() -> radyard.app.api.v1.ViewModel {
+        let status = harness_view_status()
+        let persistence = map_harness_persistence(radyard.harness.api.v1.HarnessService.persistence())
+        let live = map_harness_operation_status(radyard.harness.api.v1.HarnessService.live_status())
+        let durable = map_harness_operation_status(radyard.harness.api.v1.HarnessService.durable_status())
+        let description: str = if status is .Simulated {
+            "Simulated harness state; persistence=${std.text.show(persistence)}; live=${std.text.show(live)}; durable=${std.text.show(durable)}. Fake CLI, network, filesystem, gateway, installations, and profiles are not live data.".clone()
+        } else if status is .Unimplemented {
+            "Harness live or durable adapters are explicitly unavailable; volatile declarations and installations are not live harnesses.".clone()
+        } else {
+            "Composed harness services; persistence=${std.text.show(persistence)}; live=${std.text.show(live)}; durable=${std.text.show(durable)}. Adapter declarations are not runtime health claims.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_harness_rows(mut rows)
+        radyard.app.api.v1.ViewModel {
+            status,
+            title: "Harnesses",
+            description,
+            rows,
+        }
+    }
     fn connect_view() -> radyard.app.api.v1.ViewModel {
         let status = gateway_view_status()
         let persistence = gateway_persistence_for_view()
@@ -1637,6 +2061,13 @@ pub fn main() -> u8 {
         radyard.plugins.runtime.UnsupportedLive,
         radyard.updates.runtime.Runtime,
         UnsupportedUpdateAdapters,
+        radyard.benchmark.runtime.Runtime,
+        radyard.benchmark.runtime.UnsupportedAdapters,
+        radyard.harness.runtime.Runtime,
+        radyard.harness.runtime.UnsupportedHarnessCli,
+        radyard.harness.runtime.UnsupportedHarnessNetwork,
+        radyard.harness.runtime.UnsupportedHarnessConfigStore,
+        radyard.harness.runtime.UnsupportedHarnessFileSystem,
         HttpRadianceTransport,
         SysfsPciInventory,
         CompositionRoot,

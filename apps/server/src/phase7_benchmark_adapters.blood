@@ -1,0 +1,538 @@
+namespace radyard.server
+
+pub fn map_benchmark_operation_status(
+    status: radyard.benchmark.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready
+        .Unimplemented => .Unimplemented
+        .Simulated => .Simulated
+        .Unsupported => .Unsupported
+    }
+}
+
+pub fn map_benchmark_persistence(
+    status: radyard.benchmark.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported
+        .Volatile => .Volatile
+        .Durable => .Durable
+    }
+}
+
+pub fn map_benchmark_error(error: radyard.benchmark.api.v1.BenchmarkError) -> radyard.app.api.v1.BenchmarkError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .NotFound => .NotFound
+        .InvalidTransition => .InvalidTransition
+        .ConfirmationRequired => .ConfirmationRequired
+        .QuietGpuRequired => .QuietGpuRequired
+        .Unsupported => .Unsupported
+        .PersistenceUnsupported => .PersistenceUnsupported
+        .SubprocessFailed => .SubprocessFailed
+        .FilesystemFailed => .FilesystemFailed
+        .TransportFailed => .TransportFailed
+        .ModelControlFailed => .ModelControlFailed
+        .Cancelled => .Cancelled
+        .EffectFailed => .EffectFailed
+    }
+}
+
+priv fn domain_benchmark_phase(phase: radyard.app.api.v1.BenchmarkPhase) -> radyard.benchmark.api.v1.BenchmarkPhase {
+    match phase {
+        .Decode => .Decode
+        .Prefill => .Prefill
+        .Concurrency => .Concurrency
+    }
+}
+
+priv fn app_benchmark_phase(phase: radyard.benchmark.api.v1.BenchmarkPhase) -> radyard.app.api.v1.BenchmarkPhase {
+    match phase {
+        .Decode => .Decode
+        .Prefill => .Prefill
+        .Concurrency => .Concurrency
+    }
+}
+
+priv fn domain_benchmark_pass_mode(mode: radyard.app.api.v1.BenchmarkPassMode) -> radyard.benchmark.api.v1.PassMode {
+    match mode {
+        .Quick => .Quick
+        .Full => .Full
+    }
+}
+
+priv fn app_benchmark_pass_mode(mode: radyard.benchmark.api.v1.PassMode) -> radyard.app.api.v1.BenchmarkPassMode {
+    match mode {
+        .Quick => .Quick
+        .Full => .Full
+    }
+}
+
+priv fn app_benchmark_run_kind(kind: radyard.benchmark.api.v1.BenchmarkRunKind) -> radyard.app.api.v1.BenchmarkRunKind {
+    match kind {
+        .Standard => .Standard
+        .Ab => .Ab
+    }
+}
+
+priv fn app_benchmark_run_status(status: radyard.benchmark.api.v1.BenchmarkRunStatus) -> radyard.app.api.v1.BenchmarkRunStatus {
+    match status {
+        .Pending => .Pending
+        .AwaitingConfirmation => .AwaitingConfirmation
+        .Running => .Running
+        .Completed => .Completed
+        .Failed => .Failed
+        .Cancelled => .Cancelled
+    }
+}
+
+priv fn domain_benchmark_comparison_kind(kind: radyard.app.api.v1.BenchmarkComparisonKind) -> radyard.benchmark.api.v1.ComparisonKind {
+    match kind {
+        .Sequential => .Sequential
+        .Ab => .Ab
+    }
+}
+
+priv fn app_benchmark_comparison_kind(kind: radyard.benchmark.api.v1.ComparisonKind) -> radyard.app.api.v1.BenchmarkComparisonKind {
+    match kind {
+        .Sequential => .Sequential
+        .Ab => .Ab
+    }
+}
+
+priv fn app_benchmark_noise_label(label: radyard.benchmark.api.v1.NoiseLabel) -> radyard.app.api.v1.BenchmarkNoiseLabel {
+    match label {
+        .Unpaired => .Unpaired
+        .PossiblyNoise => .PossiblyNoise
+        .Paired => .Paired
+    }
+}
+
+priv fn app_benchmark_tuning_step(step: radyard.benchmark.api.v1.TuningStep) -> radyard.app.api.v1.BenchmarkTuningStep {
+    match step {
+        .Load => .Load
+        .Warmup => .Warmup
+        .Benchmark => .Benchmark
+        .Unload => .Unload
+        .Next => .Next
+        .Restore => .Restore
+    }
+}
+
+pub fn domain_benchmark_environment(
+    value: radyard.app.api.v1.BenchmarkEnvironment,
+) -> radyard.benchmark.api.v1.EnvironmentMetadata {
+    radyard.benchmark.api.v1.EnvironmentMetadata {
+        schema_version: value.schema_version
+        source_url: value.source_url.clone()
+        release: value.release.clone()
+        python_version: value.python_version.clone()
+        python_executable: value.python_executable.clone()
+        numpy_version: value.numpy_version.clone()
+        virtualenv_path: value.virtualenv_path.clone()
+        standalone_python: value.standalone_python
+        update_check_disabled: value.update_check_disabled
+        pinned: value.pinned
+        python_requirement: value.python_requirement.clone()
+        numpy_requirement: value.numpy_requirement.clone()
+    }
+}
+
+pub fn app_benchmark_environment(
+    value: radyard.benchmark.api.v1.EnvironmentMetadata,
+) -> radyard.app.api.v1.BenchmarkEnvironment {
+    radyard.app.api.v1.BenchmarkEnvironment {
+        schema_version: value.schema_version
+        source_url: value.source_url.clone()
+        release: value.release.clone()
+        python_version: value.python_version.clone()
+        python_executable: value.python_executable.clone()
+        numpy_version: value.numpy_version.clone()
+        virtualenv_path: value.virtualenv_path.clone()
+        standalone_python: value.standalone_python
+        update_check_disabled: value.update_check_disabled
+        pinned: value.pinned
+        python_requirement: value.python_requirement.clone()
+        numpy_requirement: value.numpy_requirement.clone()
+    }
+}
+
+pub fn domain_benchmark_model(
+    value: radyard.app.api.v1.BenchmarkModel,
+) -> radyard.benchmark.api.v1.BenchmarkModel {
+    radyard.benchmark.api.v1.BenchmarkModel {
+        name: value.name.clone()
+        repo_id: value.repo_id.clone()
+        revision: value.revision.clone()
+    }
+}
+
+pub fn app_benchmark_model(
+    value: radyard.benchmark.api.v1.BenchmarkModel,
+) -> radyard.app.api.v1.BenchmarkModel {
+    radyard.app.api.v1.BenchmarkModel {
+        name: value.name.clone()
+        repo_id: value.repo_id.clone()
+        revision: value.revision.clone()
+    }
+}
+
+pub fn domain_benchmark_preset(
+    value: radyard.app.api.v1.BenchmarkPreset,
+) -> radyard.benchmark.api.v1.BenchmarkPreset {
+    radyard.benchmark.api.v1.BenchmarkPreset {
+        model: value.model.clone()
+        name: value.name.clone()
+        version: value.version
+        cards: value.cards.clone()
+        tensor_parallel_width: value.tensor_parallel_width
+        power_limit_watts: value.power_limit_watts
+    }
+}
+
+pub fn app_benchmark_preset(
+    value: radyard.benchmark.api.v1.BenchmarkPreset,
+) -> radyard.app.api.v1.BenchmarkPreset {
+    radyard.app.api.v1.BenchmarkPreset {
+        model: value.model.clone()
+        name: value.name.clone()
+        version: value.version
+        cards: value.cards.clone()
+        tensor_parallel_width: value.tensor_parallel_width
+        power_limit_watts: value.power_limit_watts
+    }
+}
+
+pub fn domain_benchmark_run_context(
+    value: radyard.app.api.v1.BenchmarkRunContext,
+) -> radyard.benchmark.api.v1.BenchmarkRunContext {
+    radyard.benchmark.api.v1.BenchmarkRunContext {
+        engine_commit: value.engine_commit.clone()
+        plugin_version: value.plugin_version.clone()
+    }
+}
+
+pub fn domain_benchmark_run_request(
+    value: radyard.app.api.v1.BenchmarkRunRequest,
+) -> radyard.benchmark.api.v1.BenchmarkRunRequest {
+    let presets: Vec<radyard.benchmark.api.v1.BenchmarkPreset> = []
+    for preset in value.presets.clone() { presets.push(domain_benchmark_preset(preset)) }
+    let phases: Vec<radyard.benchmark.api.v1.BenchmarkPhase> = []
+    for phase in value.phases.clone() { phases.push(domain_benchmark_phase(phase)) }
+    radyard.benchmark.api.v1.BenchmarkRunRequest {
+        model: domain_benchmark_model(value.model)
+        presets
+        phases
+        pass_mode: domain_benchmark_pass_mode(value.pass_mode)
+        passes: value.passes
+        concurrency: value.concurrency
+        endpoint: value.endpoint.clone()
+        api_key: value.api_key.clone()
+        context: domain_benchmark_run_context(value.context)
+    }
+}
+
+pub fn app_benchmark_run_request(
+    value: radyard.benchmark.api.v1.BenchmarkRunRequest,
+) -> radyard.app.api.v1.BenchmarkRunRequest {
+    let presets: Vec<radyard.app.api.v1.BenchmarkPreset> = []
+    for preset in value.presets.clone() { presets.push(app_benchmark_preset(preset)) }
+    let phases: Vec<radyard.app.api.v1.BenchmarkPhase> = []
+    for phase in value.phases.clone() { phases.push(app_benchmark_phase(phase)) }
+    radyard.app.api.v1.BenchmarkRunRequest {
+        model: app_benchmark_model(value.model)
+        presets
+        phases
+        pass_mode: app_benchmark_pass_mode(value.pass_mode)
+        passes: value.passes
+        concurrency: value.concurrency
+        endpoint: value.endpoint.clone()
+        api_key: value.api_key.clone()
+        context: radyard.app.api.v1.BenchmarkRunContext {
+            engine_commit: value.context.engine_commit.clone()
+            plugin_version: value.context.plugin_version.clone()
+        }
+    }
+}
+
+pub fn domain_benchmark_quiet_context(
+    value: radyard.app.api.v1.BenchmarkQuietGpuContext,
+) -> radyard.benchmark.api.v1.QuietGpuContext {
+    radyard.benchmark.api.v1.QuietGpuContext {
+        affected_users: value.affected_users.clone()
+        affected_models: value.affected_models.clone()
+    }
+}
+
+priv fn app_benchmark_quiet_review(
+    value: radyard.benchmark.api.v1.QuietGpuReview,
+) -> radyard.app.api.v1.BenchmarkQuietGpuReview {
+    radyard.app.api.v1.BenchmarkQuietGpuReview {
+        cards: value.cards.clone()
+        affected_users: value.affected_users.clone()
+        affected_models: value.affected_models.clone()
+        warning: value.warning.clone()
+        requires_confirmation: value.requires_confirmation
+    }
+}
+
+pub fn domain_benchmark_confirmation(
+    value: radyard.app.api.v1.BenchmarkQuietGpuConfirmation,
+) -> radyard.benchmark.api.v1.QuietGpuConfirmation {
+    radyard.benchmark.api.v1.QuietGpuConfirmation {
+        run_id: value.run_id
+        confirmed_by: value.confirmed_by.clone()
+        confirmed: value.confirmed
+    }
+}
+
+priv fn app_benchmark_metric(
+    value: radyard.benchmark.api.v1.BenchmarkMetric,
+) -> radyard.app.api.v1.BenchmarkMetric {
+    radyard.app.api.v1.BenchmarkMetric {
+        phase: app_benchmark_phase(value.phase)
+        name: value.name.clone()
+        value: value.value
+        unit: value.unit.clone()
+        corpus_version: value.corpus_version.clone()
+    }
+}
+
+priv fn app_benchmark_report(
+    value: radyard.benchmark.api.v1.RetainedReport,
+) -> radyard.app.api.v1.BenchmarkRetainedReport {
+    radyard.app.api.v1.BenchmarkRetainedReport {
+        run_id: value.run_id
+        results_json_path: value.results_json_path.clone()
+        report_html_path: value.report_html_path.clone()
+        results_json: value.results_json.clone()
+        report_html: value.report_html.clone()
+        results_bytes: value.results_bytes
+        report_bytes: value.report_bytes
+        untrusted: value.untrusted
+        serving_mode: value.serving_mode.clone()
+        content_security_policy: value.content_security_policy.clone()
+    }
+}
+
+priv fn app_benchmark_result(
+    value: radyard.benchmark.api.v1.BenchmarkResult,
+) -> radyard.app.api.v1.BenchmarkResult {
+    let metrics: Vec<radyard.app.api.v1.BenchmarkMetric> = []
+    for metric in value.metrics.clone() { metrics.push(app_benchmark_metric(metric)) }
+    radyard.app.api.v1.BenchmarkResult {
+        run_id: value.run_id
+        preset: app_benchmark_preset(value.preset)
+        metrics
+        kind: app_benchmark_comparison_kind(value.kind)
+        noise_label: app_benchmark_noise_label(value.noise_label)
+    }
+}
+
+priv fn app_benchmark_ab_conditions(
+    value: radyard.benchmark.api.v1.AbConditions,
+) -> radyard.app.api.v1.BenchmarkAbConditions {
+    radyard.app.api.v1.BenchmarkAbConditions {
+        simultaneously_loadable: value.simultaneously_loadable
+        equal_conditions: value.equal_conditions
+    }
+}
+
+pub fn app_benchmark_run(
+    value: radyard.benchmark.api.v1.BenchmarkRun,
+) -> radyard.app.api.v1.BenchmarkRun {
+    let right: Option<radyard.app.api.v1.BenchmarkRunRequest> = match value.ab_right {
+        .Some(request) => .Some(app_benchmark_run_request(request)),
+        .None => .None,
+    }
+    let conditions: Option<radyard.app.api.v1.BenchmarkAbConditions> = match value.ab_conditions {
+        .Some(condition) => .Some(app_benchmark_ab_conditions(condition)),
+        .None => .None,
+    }
+    let results: Vec<radyard.app.api.v1.BenchmarkResult> = []
+    for result in value.results.clone() { results.push(app_benchmark_result(result)) }
+    let reports: Vec<radyard.app.api.v1.BenchmarkRetainedReport> = []
+    for report in value.reports.clone() { reports.push(app_benchmark_report(report)) }
+    let error: Option<radyard.app.api.v1.BenchmarkError> = match value.error {
+        .Some(error) => .Some(map_benchmark_error(error)),
+        .None => .None,
+    }
+    radyard.app.api.v1.BenchmarkRun {
+        id: value.id
+        status: app_benchmark_run_status(value.status)
+        kind: app_benchmark_run_kind(value.kind)
+        request: app_benchmark_run_request(value.request)
+        ab_right: right
+        ab_conditions: conditions
+        quiet_review: app_benchmark_quiet_review(value.quiet_review)
+        confirmed_by: value.confirmed_by.clone()
+        created_at_ns: value.created_at_ns
+        updated_at_ns: value.updated_at_ns
+        note: value.note.clone()
+        results
+        reports
+        error
+    }
+}
+
+pub fn domain_benchmark_admission_request(
+    value: radyard.app.api.v1.BenchmarkAdmissionRequest,
+) -> radyard.benchmark.api.v1.BenchmarkAdmissionRequest {
+    radyard.benchmark.api.v1.BenchmarkAdmissionRequest {
+        request_id: value.request_id.clone()
+        model: value.model.clone()
+        cards: value.cards.clone()
+    }
+}
+
+pub fn app_benchmark_decision(
+    value: radyard.benchmark.api.v1.BenchmarkRequestDecision,
+) -> radyard.app.api.v1.BenchmarkRequestDecision {
+    let reason: Option<radyard.app.api.v1.BenchmarkError> = match value.reason {
+        .Some(error) => .Some(map_benchmark_error(error)),
+        .None => .None,
+    }
+    radyard.app.api.v1.BenchmarkRequestDecision { allowed: value.allowed, reason }
+}
+
+priv fn app_benchmark_comparison_row(
+    value: radyard.benchmark.api.v1.BenchmarkComparisonRow,
+) -> radyard.app.api.v1.BenchmarkComparisonRow {
+    radyard.app.api.v1.BenchmarkComparisonRow {
+        phase: app_benchmark_phase(value.phase)
+        metric: value.metric.clone()
+        left_value: value.left_value
+        right_value: value.right_value
+        delta: value.delta
+        relative_delta_percent: value.relative_delta_percent
+        label: app_benchmark_noise_label(value.label)
+        paired: value.paired
+    }
+}
+
+pub fn app_benchmark_comparison(
+    value: radyard.benchmark.api.v1.BenchmarkComparison,
+) -> radyard.app.api.v1.BenchmarkComparison {
+    let rows: Vec<radyard.app.api.v1.BenchmarkComparisonRow> = []
+    for row in value.rows.clone() { rows.push(app_benchmark_comparison_row(row)) }
+    radyard.app.api.v1.BenchmarkComparison {
+        left_run_id: value.left_run_id
+        right_run_id: value.right_run_id
+        left_preset: app_benchmark_preset(value.left_preset)
+        right_preset: app_benchmark_preset(value.right_preset)
+        kind: app_benchmark_comparison_kind(value.kind)
+        noise_label: app_benchmark_noise_label(value.noise_label)
+        corpus_versions_match: value.corpus_versions_match
+        warnings: value.warnings.clone()
+        rows
+    }
+}
+
+pub fn domain_benchmark_ab_request(
+    value: radyard.app.api.v1.BenchmarkAbRequest,
+) -> radyard.benchmark.api.v1.AbRequest {
+    radyard.benchmark.api.v1.AbRequest {
+        left: domain_benchmark_run_request(value.left)
+        right: domain_benchmark_run_request(value.right)
+        affected: domain_benchmark_quiet_context(value.affected)
+        confirmed_by: value.confirmed_by.clone()
+        simultaneously_loadable: value.simultaneously_loadable
+        equal_conditions: value.equal_conditions
+    }
+}
+
+pub fn app_benchmark_tuning_result(
+    value: radyard.benchmark.api.v1.TuningResult,
+) -> radyard.app.api.v1.BenchmarkTuningResult {
+    let steps: Vec<radyard.app.api.v1.BenchmarkTuningStepRecord> = []
+    for step in value.steps.clone() {
+        steps.push(radyard.app.api.v1.BenchmarkTuningStepRecord {
+            step: app_benchmark_tuning_step(step.step)
+            run_id: step.run_id
+            preset: step.preset.clone()
+            detail: step.detail.clone()
+        })
+    }
+    let error: Option<radyard.app.api.v1.BenchmarkError> = match value.error {
+        .Some(error) => .Some(map_benchmark_error(error)),
+        .None => .None,
+    }
+    radyard.app.api.v1.BenchmarkTuningResult {
+        run_ids: value.run_ids.clone()
+        steps
+        restored_models: value.restored_models.clone()
+        status: app_benchmark_run_status(value.status)
+        error
+    }
+}
+
+pub fn benchmark_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.benchmark.api.v1.BenchmarkService }
+{
+    let status = map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.status())
+    let live = map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.live_status())
+    let durable = map_benchmark_operation_status(radyard.benchmark.api.v1.BenchmarkService.durable_status())
+    let persistence = map_benchmark_persistence(radyard.benchmark.api.v1.BenchmarkService.persistence())
+    if status is .Simulated || live is .Simulated {
+        .Simulated
+    } else if status is .Unimplemented || live is .Unimplemented || durable is .Unsupported || persistence is .Unsupported {
+        .Unimplemented
+    } else {
+        .Ready
+    }
+}
+
+priv fn benchmark_row(label: str, value: str) -> radyard.app.api.v1.ViewRow {
+    radyard.app.api.v1.ViewRow { label: label.clone(), value: value.clone() }
+}
+
+pub fn append_benchmark_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.benchmark.api.v1.BenchmarkService }
+{
+    rows.push(benchmark_row("Benchmark operation", std.text.show(radyard.benchmark.api.v1.BenchmarkService.status())))
+    rows.push(benchmark_row("Benchmark live adapter", std.text.show(radyard.benchmark.api.v1.BenchmarkService.live_status())))
+    rows.push(benchmark_row("Benchmark persistence", std.text.show(radyard.benchmark.api.v1.BenchmarkService.persistence())))
+    rows.push(benchmark_row("Benchmark durable artifacts", std.text.show(radyard.benchmark.api.v1.BenchmarkService.durable_status())))
+    rows.push(benchmark_row("Benchmark restore", std.text.show(radyard.benchmark.api.v1.BenchmarkService.restore_status())))
+    let environment: Option<radyard.benchmark.api.v1.EnvironmentMetadata> = try {
+        .Some(radyard.benchmark.api.v1.BenchmarkService.environment()?)
+    } catch {
+        _ => .None,
+    }
+    if environment is .Some(value) {
+        rows.push(benchmark_row(
+            "BetterBench environment",
+            "release=${value.release}; python=${value.python_version}; numpy=${value.numpy_version}; pinned=${value.pinned}; update_check_disabled=${value.update_check_disabled}; virtualenv=${value.virtualenv_path}",
+        ))
+    } else {
+        rows.push(benchmark_row("BetterBench environment", "unavailable; no live subprocess claim"))
+    }
+    let runs = radyard.benchmark.api.v1.BenchmarkService.list_runs()
+    if runs.is_empty() {
+        rows.push(benchmark_row("Benchmark runs", "No runs recorded; no live benchmark result is claimed."))
+        return
+    }
+    for run in runs {
+        rows.push(benchmark_row(
+            "Benchmark run ${run.id}",
+            "status=${std.text.show(run.status)}; kind=${std.text.show(run.kind)}; model=${run.request.model.name}; revision=${run.request.model.revision}; results=${run.results.len()}; reports=${run.reports.len()}; error=${std.text.show(run.error)}; persistence=${std.text.show(radyard.benchmark.api.v1.BenchmarkService.persistence())}",
+        ))
+        rows.push(benchmark_row(
+            "Benchmark quiet-GPU review ${run.id}",
+            "cards=${std.text.join(run.quiet_review.cards.clone(), ", ")}; affected_users=${run.quiet_review.affected_users.len()}; requires_confirmation=${run.quiet_review.requires_confirmation}; confirmed_by=${run.confirmed_by}; warning=${run.quiet_review.warning}",
+        ))
+        for result in run.results.clone() {
+            rows.push(benchmark_row(
+                "Benchmark result ${run.id}/${result.preset.name}",
+                "metric_count=${result.metrics.len()}; kind=${std.text.show(result.kind)}; noise=${std.text.show(result.noise_label)}",
+            ))
+        }
+        for report in run.reports.clone() {
+            rows.push(benchmark_row(
+                "Untrusted benchmark report ${run.id}",
+                "serving_mode=${report.serving_mode}; untrusted=${report.untrusted}; CSP=${report.content_security_policy}; results_json=${report.results_json_path} (${report.results_bytes} bytes); report_html=${report.report_html_path} (${report.report_bytes} bytes); raw HTML is not rendered as trusted markup",
+            ))
+        }
+    }
+}

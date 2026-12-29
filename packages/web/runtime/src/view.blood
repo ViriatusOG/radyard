@@ -13,7 +13,7 @@ pub struct PageContext {
 }
 
 @derive(Copy)
-pub enum WorkspacePage { Dashboard, Models, Presets, Updates, Plugins, Restore, Connect }
+pub enum WorkspacePage { Dashboard, Models, Presets, Updates, Plugins, Restore, Connect, Benchmarks, Harnesses }
 
 priv struct FormCopy {
     title: str
@@ -153,6 +153,8 @@ priv fn page_id(page: WorkspacePage) -> str {
         .Plugins => "plugins",
         .Restore => "restore",
         .Connect => "connect",
+        .Benchmarks => "benchmarks",
+        .Harnesses => "harnesses",
     }
 }
 
@@ -165,6 +167,8 @@ priv fn page_title(page: WorkspacePage) -> str {
         .Plugins => "Plugins",
         .Restore => "Restore points",
         .Connect => "Connect an app",
+        .Benchmarks => "Benchmarks",
+        .Harnesses => "Harnesses",
     }
 }
 
@@ -205,6 +209,8 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     push_nav_link(mut b, active, "/plugins", "Plugins")
     push_nav_link(mut b, active, "/restore", "Restore points")
     push_nav_link(mut b, active, "/connect", "Connect an app")
+    push_nav_link(mut b, active, "/benchmarks", "Benchmarks")
+    push_nav_link(mut b, active, "/harnesses", "Harnesses")
     b.raw_trusted("</nav></header>")
     if context.authenticated {
         b.raw_trusted("<div class=\"account\"><span class=\"muted\">Signed in as ")
@@ -362,6 +368,44 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             let _ = b.attr("value", api_key)
             b.raw_trusted("></label>")
         },
+        .Benchmarks => {
+            b.raw_trusted("<div class=\"panel\"><h3>Prepare a benchmark run</h3><p class=\"muted\">Simulated or live status and persistence are shown separately. Quiet-GPU confirmation is required before execution.</p><form method=\"post\" action=\"/benchmarks/runs\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model name<input name=\"model_name\" required></label><label class=\"field\">Repository<input name=\"repo_id\" required></label><label class=\"field wide\">Model revision (40 characters)<input name=\"revision\" required></label><label class=\"field\">Preset name<input name=\"preset_name\" required></label><label class=\"field\">Preset version<input name=\"preset_version\" inputmode=\"numeric\" value=\"1\" required></label><label class=\"field wide\">Stable PCI cards (comma separated)<input name=\"cards\" required></label><label class=\"field\">Phases (decode,prefill,concurrency)<input name=\"phases\" value=\"decode\"></label><label class=\"field\">Pass mode<select name=\"pass_mode\"><option value=\"quick\">Quick</option><option value=\"full\">Full</option></select></label><label class=\"field\">Passes<input name=\"passes\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Concurrency<input name=\"concurrency\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">OpenAI-compatible endpoint<input name=\"endpoint\" value=\"http://127.0.0.1:8000/v1\"></label><label class=\"field\">API key (optional)<input name=\"api_key\"></label><label class=\"field\">Engine commit<input name=\"engine_commit\" required></label><label class=\"field\">Plugin version<input name=\"plugin_version\" required></label></div><div class=\"actions\"><button type=\"submit\">Prepare run</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Confirm, execute, cancel, or compare</h3><p class=\"muted\">Every mutation requires ManageBenchmarks and a valid CSRF token. Reports remain untrusted sandbox data.</p><form method=\"post\" action=\"/benchmarks/confirm\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Run ID<input name=\"run_id\" inputmode=\"numeric\" required></label><label class=\"field\">Confirmed<input name=\"confirmed\" type=\"checkbox\" value=\"true\" checked></label></div><div class=\"actions\"><button type=\"submit\">Confirm quiet GPUs</button></div></form><form method=\"post\" action=\"/benchmarks/execute\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Run ID<input name=\"run_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Execute run</button></div></form><form method=\"post\" action=\"/benchmarks/cancel\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Run ID<input name=\"run_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Cancel run</button></div></form><form method=\"post\" action=\"/benchmarks/compare\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Left run ID<input name=\"left_run_id\" inputmode=\"numeric\" required></label><label class=\"field\">Right run ID<input name=\"right_run_id\" inputmode=\"numeric\" required></label></div><div class=\"actions\"><button type=\"submit\">Compare runs</button></div></form></div>")
+        },
+        .Harnesses => {
+            b.raw_trusted("<div class=\"panel\"><h3>Harness use operations</h3><p class=\"muted\">UseHarnesses is separate from the admin-only ManageHarnesses permission. Unsupported live adapters return typed errors.</p><form method=\"post\" action=\"/harnesses/detect\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Detect</button></div></form><form method=\"post\" action=\"/harnesses/start\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Start</button></div></form><form method=\"post\" action=\"/harnesses/stop\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Stop</button></div></form><form method=\"post\" action=\"/harnesses/health\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Health</button></div></form><form method=\"post\" action=\"/harnesses/version\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Version</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Admin installation and plugin operations</h3><p class=\"muted\">ManageHarnesses remains admin-only. Install, configure, update, plugin, snapshot, and restore mutations also require CSRF.</p><form method=\"post\" action=\"/harnesses/install\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><label class=\"field\">Profile<input name=\"profile\" value=\"default\" required></label><label class=\"field\">Version<input name=\"version\" required></label><label class=\"field\">Revision<input name=\"revision\" required></label><label class=\"field\">Runtime name<input name=\"runtime_name\" required></label><label class=\"field\">Runtime version<input name=\"runtime_version\" required></label><label class=\"field\">Runtime revision<input name=\"runtime_revision\" required></label><label class=\"field wide\">Runtime path<input name=\"runtime_path\" required></label><label class=\"field\">Source URI<input name=\"source_uri\" required></label><label class=\"field\">Source SHA-256<input name=\"source_sha256\" required></label><label class=\"field\">Cache dir<input name=\"cache_dir\" required></label><label class=\"field\">Install root<input name=\"install_root\" required></label><label class=\"field wide\">Database path<input name=\"database_path\" required></label><label class=\"field wide\">Approved workspaces (comma separated)<input name=\"approved_workspaces\"></label><label class=\"field wide\">Payload URI<input name=\"payload_uri\"></label><label class=\"field wide\">Payload SHA-256<input name=\"payload_sha256\"></label><label class=\"field wide\">Selected models (comma separated)<input name=\"selected_models\" required></label></div><div class=\"actions\"><button type=\"submit\">Install harness</button></div></form><form method=\"post\" action=\"/harnesses/configure\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Installation ID<input name=\"installation_id\" inputmode=\"numeric\" required></label><label class=\"field\">Profile<input name=\"profile\" value=\"default\" required></label><label class=\"field wide\">Selected models (comma separated)<input name=\"selected_models\" required></label></div><div class=\"actions\"><button type=\"submit\">Configure</button></div></form><form method=\"post\" action=\"/harnesses/plugins\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Installation ID<input name=\"installation_id\" inputmode=\"numeric\" required></label><label class=\"field\">Profile<input name=\"profile\" value=\"default\" required></label><label class=\"field\">Operation<select name=\"operation\"><option value=\"list\">List</option><option value=\"add\">Add</option><option value=\"update\">Update</option><option value=\"remove\">Remove</option></select></label><label class=\"field\">Plugin name<input name=\"plugin_name\"></label><label class=\"field\">Plugin version<input name=\"plugin_version\"></label><label class=\"field\">Plugin revision<input name=\"plugin_revision\"></label></div><div class=\"actions\"><button type=\"submit\">Plugin operation</button></div></form><form method=\"post\" action=\"/harnesses/snapshot\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Snapshot</button></div></form><form method=\"post\" action=\"/harnesses/restore\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label></div><div class=\"actions\"><button type=\"submit\">Restore snapshot</button></div></form></div>")
+        },
     }
 }
 
@@ -394,7 +438,7 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
     b.raw_trusted("</div><div>")
     push_workspace_forms(mut b, page, context, model)
     b.raw_trusted("</div></div></section>")
-    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else { "/connect" }
+    let active: str = if page is .Presets { "/models" } else if page is .Restore { "/restore" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else { "/connect" }
     render_page(status, context, active, page_title(page), b.finish())
 }
 

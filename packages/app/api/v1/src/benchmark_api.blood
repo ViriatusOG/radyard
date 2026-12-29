@@ -1,0 +1,244 @@
+namespace radyard.app.api.v1
+
+// Web-facing benchmark DTOs. The server translates these to and from the public
+// benchmark domain API; web code never imports a domain package directly.
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    ConfirmationRequired
+    QuietGpuRequired
+    Unsupported
+    PersistenceUnsupported
+    SubprocessFailed
+    FilesystemFailed
+    TransportFailed
+    ModelControlFailed
+    Cancelled
+    EffectFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkPhase { Decode, Prefill, Concurrency }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkPassMode { Quick, Full }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkRunKind { Standard, Ab }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkRunStatus {
+    Pending
+    AwaitingConfirmation
+    Running
+    Completed
+    Failed
+    Cancelled
+}
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkComparisonKind { Sequential, Ab }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkNoiseLabel { Unpaired, PossiblyNoise, Paired }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkTuningStep { Load, Warmup, Benchmark, Unload, Next, Restore }
+
+@derive(Eq, Show)
+pub struct BenchmarkEnvironment {
+    pub schema_version: u64
+    pub source_url: str
+    pub release: str
+    pub python_version: str
+    pub python_executable: str
+    pub numpy_version: str
+    pub virtualenv_path: str
+    pub standalone_python: bool
+    pub update_check_disabled: bool
+    pub pinned: bool
+    pub python_requirement: str
+    pub numpy_requirement: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkModel {
+    pub name: str
+    pub repo_id: str
+    pub revision: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkPreset {
+    pub model: str
+    pub name: str
+    pub version: u64
+    pub cards: Vec<str>
+    pub tensor_parallel_width: u64
+    pub power_limit_watts: f64
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkRunContext {
+    pub engine_commit: str
+    pub plugin_version: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkRunRequest {
+    pub model: BenchmarkModel
+    pub presets: Vec<BenchmarkPreset>
+    pub phases: Vec<BenchmarkPhase>
+    pub pass_mode: BenchmarkPassMode
+    pub passes: u64
+    pub concurrency: u64
+    pub endpoint: str
+    pub api_key: Option<str>
+    pub context: BenchmarkRunContext
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkQuietGpuContext {
+    pub affected_users: Vec<u64>
+    pub affected_models: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkQuietGpuReview {
+    pub cards: Vec<str>
+    pub affected_users: Vec<u64>
+    pub affected_models: Vec<str>
+    pub warning: str
+    pub requires_confirmation: bool
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkQuietGpuConfirmation {
+    pub run_id: u64
+    pub confirmed_by: str
+    pub confirmed: bool
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkMetric {
+    pub phase: BenchmarkPhase
+    pub name: str
+    pub value: f64
+    pub unit: str
+    pub corpus_version: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkRetainedReport {
+    pub run_id: u64
+    pub results_json_path: str
+    pub report_html_path: str
+    pub results_json: str
+    pub report_html: str
+    pub results_bytes: u64
+    pub report_bytes: u64
+    pub untrusted: bool
+    pub serving_mode: str
+    pub content_security_policy: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkResult {
+    pub run_id: u64
+    pub preset: BenchmarkPreset
+    pub metrics: Vec<BenchmarkMetric>
+    pub kind: BenchmarkComparisonKind
+    pub noise_label: BenchmarkNoiseLabel
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkAbConditions {
+    pub simultaneously_loadable: bool
+    pub equal_conditions: bool
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkRun {
+    pub id: u64
+    pub status: BenchmarkRunStatus
+    pub kind: BenchmarkRunKind
+    pub request: BenchmarkRunRequest
+    pub ab_right: Option<BenchmarkRunRequest>
+    pub ab_conditions: Option<BenchmarkAbConditions>
+    pub quiet_review: BenchmarkQuietGpuReview
+    pub confirmed_by: str
+    pub created_at_ns: i64
+    pub updated_at_ns: i64
+    pub note: str
+    pub results: Vec<BenchmarkResult>
+    pub reports: Vec<BenchmarkRetainedReport>
+    pub error: Option<BenchmarkError>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkAdmissionRequest {
+    pub request_id: str
+    pub model: str
+    pub cards: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub struct BenchmarkRequestDecision {
+    pub allowed: bool
+    pub reason: Option<BenchmarkError>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkComparisonRow {
+    pub phase: BenchmarkPhase
+    pub metric: str
+    pub left_value: f64
+    pub right_value: f64
+    pub delta: f64
+    pub relative_delta_percent: f64
+    pub label: BenchmarkNoiseLabel
+    pub paired: bool
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkComparison {
+    pub left_run_id: u64
+    pub right_run_id: u64
+    pub left_preset: BenchmarkPreset
+    pub right_preset: BenchmarkPreset
+    pub kind: BenchmarkComparisonKind
+    pub noise_label: BenchmarkNoiseLabel
+    pub corpus_versions_match: bool
+    pub warnings: Vec<str>
+    pub rows: Vec<BenchmarkComparisonRow>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkTuningStepRecord {
+    pub step: BenchmarkTuningStep
+    pub run_id: u64
+    pub preset: str
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkTuningResult {
+    pub run_ids: Vec<u64>
+    pub steps: Vec<BenchmarkTuningStepRecord>
+    pub restored_models: Vec<str>
+    pub status: BenchmarkRunStatus
+    pub error: Option<BenchmarkError>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkAbRequest {
+    pub left: BenchmarkRunRequest
+    pub right: BenchmarkRunRequest
+    pub affected: BenchmarkQuietGpuContext
+    pub confirmed_by: str
+    pub simultaneously_loadable: bool
+    pub equal_conditions: bool
+}

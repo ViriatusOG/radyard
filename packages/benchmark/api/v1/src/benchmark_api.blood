@@ -1,10 +1,724 @@
 namespace radyard.benchmark.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
-@derive(Copy, Eq, Show)
-pub enum OperationStatus { Ready, Unimplemented, Simulated }
+/// The benchmark contract version. Bump the package directory and this value together.
+pub const CONTRACT_VERSION: u64 = 1u64
 
-/// Version 1 BetterBench runs, results, reports, and comparisons contract probe; full operations are added with their implementations.
+/// Metadata from the reviewed BetterBench release; this is not a live release check.
+pub const BETTERBENCH_RELEASE: str = "26.12.2.2"
+pub const BETTERBENCH_SOURCE: str = "https://github.com/GGZ14/BetterBench"
+pub const BETTERBENCH_PYTHON_REQUIREMENT: str = ">=3.10"
+pub const BETTERBENCH_NUMPY_REQUIREMENT: str = ">=1.24"
+
+@derive(Copy, Eq, Show)
+pub enum OperationStatus { Ready, Unimplemented, Simulated, Unsupported }
+
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    ConfirmationRequired
+    QuietGpuRequired
+    Unsupported
+    PersistenceUnsupported
+    SubprocessFailed
+    FilesystemFailed
+    TransportFailed
+    ModelControlFailed
+    Cancelled
+    EffectFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkPhase { Decode, Prefill, Concurrency }
+
+@derive(Copy, Eq, Show)
+pub enum PassMode { Quick, Full }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkRunKind { Standard, Ab }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkRunStatus {
+    Pending
+    AwaitingConfirmation
+    Running
+    Completed
+    Failed
+    Cancelled
+}
+
+@derive(Copy, Eq, Show)
+pub enum ComparisonKind { Sequential, Ab }
+
+/// Sequential differences are unpaired; small sequential differences are explicitly noisy.
+@derive(Copy, Eq, Show)
+pub enum NoiseLabel { Unpaired, PossiblyNoise, Paired }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkModelAction { Load, Unload }
+
+@derive(Copy, Eq, Show)
+pub enum BenchmarkModelStatus { Unloaded, Loading, Loaded, Parked, Unloading, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum TuningStep { Load, Warmup, Benchmark, Unload, Next, Restore }
+
+/// Pinned subprocess environment metadata supplied by the composition root.
+/// The release and requirement strings are metadata, not a network or install claim.
+@derive(Eq, Show)
+pub struct EnvironmentMetadata {
+    pub schema_version: u64
+    pub source_url: str
+    pub release: str
+    pub python_version: str
+    pub python_executable: str
+    pub numpy_version: str
+    pub virtualenv_path: str
+    pub standalone_python: bool
+    pub update_check_disabled: bool
+    pub pinned: bool
+    pub python_requirement: str
+    pub numpy_requirement: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkModel {
+    /// Engine model name used by Radiance and the OpenAI-compatible endpoint.
+    pub name: str
+    pub repo_id: str
+    /// Immutable model revision; never silently replaced by a branch name.
+    pub revision: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkPreset {
+    pub model: str
+    pub name: str
+    pub version: u64
+    pub cards: Vec<str>
+    pub tensor_parallel_width: u64
+    pub power_limit_watts: f64
+}
+
+/// Installed-set facts are supplied through an updates/adapter boundary, not read from
+/// another module's database tables.
+@derive(Eq, Show)
+pub struct BenchmarkRunContext {
+    pub engine_commit: str
+    pub plugin_version: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkRunRequest {
+    pub model: BenchmarkModel
+    /// One or more presets for the selected model, executed sequentially.
+    pub presets: Vec<BenchmarkPreset>
+    pub phases: Vec<BenchmarkPhase>
+    pub pass_mode: PassMode
+    pub passes: u64
+    pub concurrency: u64
+    pub endpoint: str
+    pub api_key: Option<str>
+    pub context: BenchmarkRunContext
+}
+
+@derive(Eq, Show)
+pub struct QuietGpuContext {
+    pub affected_users: Vec<u64>
+    pub affected_models: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct QuietGpuReview {
+    pub cards: Vec<str>
+    pub affected_users: Vec<u64>
+    pub affected_models: Vec<str>
+    pub warning: str
+    pub requires_confirmation: bool
+}
+
+@derive(Eq, Show)
+pub struct QuietGpuConfirmation {
+    pub run_id: u64
+    pub confirmed_by: str
+    pub confirmed: bool
+}
+
+/// A typed subprocess request. The live adapter must use the pinned environment and
+/// BetterBench unmodified; `argv` is also available for contract inspection.
+@derive(Eq, Show)
+pub struct BetterBenchExecution {
+    pub run_id: u64
+    pub model: BenchmarkModel
+    pub preset: BenchmarkPreset
+    pub phases: Vec<BenchmarkPhase>
+    pub pass_mode: PassMode
+    pub passes: u64
+    pub concurrency: u64
+    pub endpoint: str
+    pub api_key: Option<str>
+    pub note: str
+    pub out_dir: str
+    pub environment: EnvironmentMetadata
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkMetric {
+    pub phase: BenchmarkPhase
+    pub name: str
+    pub value: f64
+    pub unit: str
+    pub corpus_version: str
+}
+
+@derive(Eq, Show)
+pub struct BetterBenchOutput {
+    pub exit_code: u64
+    pub results_json: str
+    pub report_html: str
+    pub corpus_version: str
+    pub metrics: Vec<BenchmarkMetric>
+}
+
+@derive(Eq, Show)
+pub struct AbExecution {
+    pub run_id: u64
+    pub left: BetterBenchExecution
+    pub right: BetterBenchExecution
+    pub environment: EnvironmentMetadata
+}
+
+@derive(Eq, Show)
+pub struct AbOutput {
+    pub exit_code: u64
+    pub left_metrics: Vec<BenchmarkMetric>
+    pub right_metrics: Vec<BenchmarkMetric>
+    pub results_json: str
+    pub report_html: str
+    pub corpus_version: str
+}
+
+/// Reports are data, not trusted HTML. The serving policy must be enforced by the web adapter.
+@derive(Eq, Show)
+pub struct RetainedReport {
+    pub run_id: u64
+    pub results_json_path: str
+    pub report_html_path: str
+    pub results_json: str
+    pub report_html: str
+    pub results_bytes: u64
+    pub report_bytes: u64
+    pub untrusted: bool
+    pub serving_mode: str
+    pub content_security_policy: str
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkResult {
+    pub run_id: u64
+    pub preset: BenchmarkPreset
+    pub metrics: Vec<BenchmarkMetric>
+    pub kind: ComparisonKind
+    pub noise_label: NoiseLabel
+}
+
+@derive(Eq, Show)
+pub struct AbConditions {
+    pub simultaneously_loadable: bool
+    pub equal_conditions: bool
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkRun {
+    pub id: u64
+    pub status: BenchmarkRunStatus
+    pub kind: BenchmarkRunKind
+    pub request: BenchmarkRunRequest
+    pub ab_right: Option<BenchmarkRunRequest>
+    pub ab_conditions: Option<AbConditions>
+    pub quiet_review: QuietGpuReview
+    pub confirmed_by: str
+    pub created_at_ns: i64
+    pub updated_at_ns: i64
+    pub note: str
+    pub results: Vec<BenchmarkResult>
+    pub reports: Vec<RetainedReport>
+    pub error: Option<BenchmarkError>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkAdmissionRequest {
+    pub request_id: str
+    pub model: str
+    pub cards: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub struct BenchmarkRequestDecision {
+    pub allowed: bool
+    pub reason: Option<BenchmarkError>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkComparisonRow {
+    pub phase: BenchmarkPhase
+    pub metric: str
+    pub left_value: f64
+    pub right_value: f64
+    pub delta: f64
+    pub relative_delta_percent: f64
+    pub label: NoiseLabel
+    pub paired: bool
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkComparison {
+    pub left_run_id: u64
+    pub right_run_id: u64
+    pub left_preset: BenchmarkPreset
+    pub right_preset: BenchmarkPreset
+    pub kind: ComparisonKind
+    pub noise_label: NoiseLabel
+    pub corpus_versions_match: bool
+    pub warnings: Vec<str>
+    /// Side-by-side rows; missing metrics are retained as unpaired rows.
+    pub rows: Vec<BenchmarkComparisonRow>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkModelState {
+    pub name: str
+    pub status: BenchmarkModelStatus
+    pub cards: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkFleet {
+    pub models: Vec<BenchmarkModelState>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkTransportRequest {
+    pub request_id: str
+    pub model: str
+    pub path: str
+    pub body: str
+    pub api_key: Option<str>
+}
+
+@derive(Eq, Show)
+pub struct BenchmarkTransportResponse {
+    pub status: u16
+    pub body: str
+    pub latency_ns: u64
+}
+
+@derive(Eq, Show)
+pub struct TuningStepRecord {
+    pub step: TuningStep
+    pub run_id: u64
+    pub preset: str
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct TuningResult {
+    pub run_ids: Vec<u64>
+    pub steps: Vec<TuningStepRecord>
+    pub restored_models: Vec<str>
+    pub status: BenchmarkRunStatus
+    pub error: Option<BenchmarkError>
+}
+
+@derive(Eq, Show)
+pub struct AbRequest {
+    pub left: BenchmarkRunRequest
+    pub right: BenchmarkRunRequest
+    pub affected: QuietGpuContext
+    /// A non-empty value is the explicit confirmation after the quiet-GPU review.
+    pub confirmed_by: str
+    pub simultaneously_loadable: bool
+    pub equal_conditions: bool
+}
+
+/// Injected clock effect; the fake uses a fixed value and no host clock is required.
+pub service BenchmarkClock {
+    fn now_ns() -> i64
+}
+
+/// Injected BetterBench subprocess boundary. No live subprocess is claimed by the runtime.
+pub service BetterBenchSubprocess {
+    fn environment() -> EnvironmentMetadata fails { BenchmarkError }
+    fn run(execution: BetterBenchExecution) -> BetterBenchOutput fails { BenchmarkError }
+    fn ab(execution: AbExecution) -> AbOutput fails { BenchmarkError }
+    fn cancel(run_id: u64) -> bool
+}
+
+/// OpenAI-compatible transport seam used for warmup and fake-server tests.
+pub service BenchmarkTransport {
+    fn send(request: BenchmarkTransportRequest) -> BenchmarkTransportResponse fails { BenchmarkError }
+    fn cancel(request_id: str)
+}
+
+/// Engine model-control seam. Implementations adapt the public engine API; they do not
+/// open engine tables or restart the application.
+pub service BenchmarkModelControl {
+    fn snapshot() -> BenchmarkFleet fails { BenchmarkError }
+    fn control(model: str, action: BenchmarkModelAction, wait: bool) -> BenchmarkModelState fails { BenchmarkError }
+}
+
+/// Filesystem seam for retained artifacts. Paths are benchmark-owned relative paths.
+pub service BenchmarkFileSystem {
+    fn write(path: str, content: str) fails { BenchmarkError }
+    fn read(path: str) -> str fails { BenchmarkError }
+}
+
+/// Version 1 benchmark contract. Volatile runtime state and unsupported durable/live
+/// adapters are reported explicitly through the status methods.
 pub service BenchmarkService {
     fn status() -> OperationStatus
+    fn live_status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn durable_status() -> OperationStatus
+    fn restore_status() -> OperationStatus
+    fn migrate() fails { BenchmarkError }
+    fn environment() -> EnvironmentMetadata fails { BenchmarkError }
+    fn prepare_run(request: BenchmarkRunRequest, affected: QuietGpuContext) -> BenchmarkRun fails { BenchmarkError }
+    fn confirm_run(run_id: u64, confirmation: QuietGpuConfirmation) -> BenchmarkRun fails { BenchmarkError }
+    fn execute_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn cancel(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn get_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn list_runs() -> Vec<BenchmarkRun>
+    fn history(model: str, limit: u64) -> Vec<BenchmarkRun>
+    fn get_reports(run_id: u64) -> Vec<RetainedReport> fails { BenchmarkError }
+    fn admit_request(request: BenchmarkAdmissionRequest) -> BenchmarkRequestDecision
+    fn compare(left_run_id: u64, right_run_id: u64) -> BenchmarkComparison fails { BenchmarkError }
+    fn run_ab(request: AbRequest) -> BenchmarkRun fails { BenchmarkError }
+    fn tuning_queue(
+        requests: Vec<BenchmarkRunRequest>,
+        affected: QuietGpuContext,
+        confirmed_by: str,
+    ) -> TuningResult fails { BenchmarkError }
+}
+
+priv fn valid_token(value: str, allow_slash: bool) -> bool {
+    if value.is_empty() { return false }
+    for b in std.bytes.of_str(value) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.'
+            || b == ':' || (allow_slash && b == '/')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_revision(revision: str) -> bool {
+    if revision.len() != 40u64 { return false }
+    for i in 0u64..revision.len() {
+        let b = revision.byte(i)
+        let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !hex { return false }
+    }
+    true
+}
+
+pub fn validate_environment(metadata: EnvironmentMetadata) -> Result<(), BenchmarkError> {
+    if metadata.schema_version != CONTRACT_VERSION { return .Err(.InvalidInput) }
+    if metadata.source_url != BETTERBENCH_SOURCE { return .Err(.InvalidInput) }
+    if metadata.release != BETTERBENCH_RELEASE { return .Err(.InvalidInput) }
+    if metadata.python_requirement != BETTERBENCH_PYTHON_REQUIREMENT { return .Err(.InvalidInput) }
+    if metadata.numpy_requirement != BETTERBENCH_NUMPY_REQUIREMENT { return .Err(.InvalidInput) }
+    if !metadata.standalone_python || !metadata.update_check_disabled || !metadata.pinned {
+        return .Err(.InvalidInput)
+    }
+    if metadata.python_version.is_empty() || metadata.python_executable.is_empty()
+        || metadata.numpy_version.is_empty() || metadata.virtualenv_path.is_empty() {
+        return .Err(.InvalidInput)
+    }
+    if metadata.virtualenv_path.contains("..") || metadata.virtualenv_path.contains("\0") {
+        return .Err(.InvalidInput)
+    }
+    .Ok(())
+}
+
+pub fn validate_run_request(request: BenchmarkRunRequest) -> Result<(), BenchmarkError> {
+    if !valid_token(request.model.name, false) || !valid_token(request.model.repo_id, true)
+        || !valid_revision(request.model.revision) { return .Err(.InvalidInput) }
+    if request.presets.len() == 0u64 || request.phases.len() == 0u64 { return .Err(.InvalidInput) }
+    if request.passes == 0u64 || request.concurrency == 0u64 { return .Err(.InvalidInput) }
+    if request.pass_mode is .Quick && request.passes != 1u64 { return .Err(.InvalidInput) }
+    if request.endpoint.is_empty() || !valid_token(request.context.engine_commit, false)
+        || !valid_token(request.context.plugin_version, false) { return .Err(.InvalidInput) }
+    if request.api_key is .Some(key) && key.is_empty() { return .Err(.InvalidInput) }
+    for i in 0u64..request.phases.len() {
+        for j in (i + 1u64)..request.phases.len() {
+            if request.phases[i] == request.phases[j] { return .Err(.InvalidInput) }
+        }
+    }
+    for preset in request.presets {
+        if preset.model != request.model.name || !valid_token(preset.name, false)
+            || preset.version == 0u64 || preset.cards.len() == 0u64
+            || preset.tensor_parallel_width != preset.cards.len()
+            || preset.tensor_parallel_width == 0u64 || preset.power_limit_watts <= 0.0 {
+            return .Err(.InvalidInput)
+        }
+        for card in preset.cards {
+            if !valid_token(card, true) { return .Err(.InvalidInput) }
+        }
+    }
+    .Ok(())
+}
+
+priv fn contains_string(items: Vec<str>, wanted: str) -> bool {
+    for item in items {
+        if item == wanted { return true }
+    }
+    false
+}
+
+pub fn quiet_review(request: BenchmarkRunRequest, affected: QuietGpuContext) -> QuietGpuReview {
+    let cards: Vec<str> = []
+    let models: Vec<str> = []
+    for preset in request.presets {
+        for card in preset.cards {
+            if !contains_string(cards.clone(), card.clone()) { cards.push(card.clone()) }
+        }
+    }
+    if !contains_string(models.clone(), request.model.name.clone()) {
+        models.push(request.model.name.clone())
+    }
+    for model in affected.affected_models {
+        if !contains_string(models.clone(), model.clone()) { models.push(model.clone()) }
+    }
+    let warning: str = "quiet GPUs required; new requests on tested cards are blocked until confirmation and cancellation".clone()
+    QuietGpuReview {
+        cards,
+        affected_users: affected.affected_users.clone(),
+        affected_models: models,
+        warning,
+        requires_confirmation: true,
+    }
+}
+
+priv fn u64_text(value: u64) -> str {
+    let out: str = "".clone()
+    std.text.push_u64(mut out, value)
+    out
+}
+
+priv fn cards_text(cards: Vec<str>) -> str {
+    let out: str = "".clone()
+    for i in 0u64..cards.len() {
+        if i > 0u64 { out.push("|") }
+        out.push(cards[i].clone())
+    }
+    out
+}
+
+/// The note is attached to every subprocess invocation and contains all provenance fields.
+pub fn build_run_note(request: BenchmarkRunRequest) -> str {
+    let out: str = "betterbench=".clone()
+    out.push(BETTERBENCH_RELEASE.clone())
+    out.push("; engine_commit=")
+    out.push(request.context.engine_commit.clone())
+    out.push("; plugin_version=")
+    out.push(request.context.plugin_version.clone())
+    out.push("; model_revision=")
+    out.push(request.model.revision.clone())
+    for preset in request.presets {
+        out.push("; preset=")
+        out.push(preset.name.clone())
+        out.push("@")
+        out.push(u64_text(preset.version))
+        out.push("; cards=")
+        out.push(cards_text(preset.cards.clone()))
+        out.push("; tp=")
+        out.push(u64_text(preset.tensor_parallel_width))
+        out.push("; power_limit_watts=")
+        out.push(std.text.show(preset.power_limit_watts))
+    }
+    out
+}
+
+/// Contract-level argv construction. A live adapter may add its own verified flags, but
+/// must preserve the pinned environment and `--no-update-check`.
+pub fn betterbench_argv(execution: BetterBenchExecution) -> Vec<str> {
+    let argv: Vec<str> = []
+    argv.push("--endpoint".clone())
+    argv.push(execution.endpoint.clone())
+    argv.push("--model".clone())
+    argv.push(execution.model.name.clone())
+    argv.push("--out".clone())
+    argv.push(execution.out_dir.clone())
+    if execution.api_key is .Some(key) {
+        argv.push("--api-key".clone())
+        argv.push(key.clone())
+    }
+    argv.push("--note".clone())
+    argv.push(execution.note.clone())
+    for phase in execution.phases {
+        match phase {
+            BenchmarkPhase.Decode => argv.push("--decode".clone()),
+            BenchmarkPhase.Prefill => argv.push("--prefill".clone()),
+            BenchmarkPhase.Concurrency => {
+                argv.push("--concurrency".clone())
+                argv.push(u64_text(execution.concurrency))
+            }
+        }
+    }
+    match execution.pass_mode {
+        PassMode.Quick => argv.push("--quick".clone()),
+        PassMode.Full => {
+            argv.push("--passes".clone())
+            argv.push(u64_text(execution.passes))
+        }
+    }
+    argv.push("--no-update-check".clone())
+    argv
+}
+
+pub fn make_retained_report(
+    run_id: u64,
+    output: BetterBenchOutput,
+    results_path: str,
+    report_path: str,
+) -> RetainedReport {
+    RetainedReport {
+        run_id,
+        results_json_path: results_path.clone(),
+        report_html_path: report_path.clone(),
+        results_json: output.results_json.clone(),
+        report_html: output.report_html.clone(),
+        results_bytes: output.results_json.len(),
+        report_bytes: output.report_html.len(),
+        untrusted: true,
+        serving_mode: "sandboxed-iframe".clone(),
+        content_security_policy: "sandbox; default-src 'none'; script-src 'none'".clone(),
+    }
+}
+
+pub fn make_result(
+    run_id: u64,
+    preset: BenchmarkPreset,
+    output: BetterBenchOutput,
+    kind: ComparisonKind,
+) -> BenchmarkResult {
+    let metrics = output.metrics.clone()
+    if !output.corpus_version.is_empty() {
+        for i in 0u64..metrics.len() { metrics[i].corpus_version = output.corpus_version.clone() }
+    }
+    BenchmarkResult {
+        run_id,
+        preset: preset.clone(),
+        metrics,
+        kind,
+        noise_label: if kind is .Ab { .Paired } else { .Unpaired },
+    }
+}
+
+priv fn find_metric(result: BenchmarkResult, phase: BenchmarkPhase, name: str) -> Option<u64> {
+    for i in 0u64..result.metrics.len() {
+        let metric = result.metrics[i].clone()
+        if metric.phase == phase && metric.name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Compare two retained results without hiding pairing, noise, or corpus mismatches.
+pub fn compare_results(left: BenchmarkResult, right: BenchmarkResult) -> BenchmarkComparison {
+    let kind: ComparisonKind = if left.kind is .Ab && right.kind is .Ab { .Ab } else { .Sequential }
+    let paired = kind is .Ab
+    let warnings: Vec<str> = []
+    if !paired { warnings.push("sequential runs are unpaired; small differences may be noise; repeat runs recommended".clone()) }
+    let corpus_versions_match = true
+    let rows: Vec<BenchmarkComparisonRow> = []
+    let overall_noise: NoiseLabel = if paired { .Paired } else { .Unpaired }
+    let corpus_match = corpus_versions_match
+    // Check every metric, including metrics present on only one side.
+    for left_metric in left.metrics {
+        for right_metric in right.metrics {
+            if left_metric.corpus_version != right_metric.corpus_version { corpus_match = false }
+        }
+    }
+    for left_metric in left.metrics {
+        let right_index = find_metric(right.clone(), left_metric.phase, left_metric.name.clone())
+        if right_index is .None {
+            warnings.push("unpaired metric: ${left_metric.name}".clone())
+            rows.push(BenchmarkComparisonRow {
+                phase: left_metric.phase,
+                metric: left_metric.name.clone(),
+                left_value: left_metric.value,
+                right_value: 0.0,
+                delta: -left_metric.value,
+                relative_delta_percent: 0.0,
+                label: .Unpaired,
+                paired: false,
+            })
+            continue
+        }
+        let .Some(right_index_value) = right_index else { continue }
+        let right_metric = right.metrics[right_index_value].clone()
+        if left_metric.corpus_version != right_metric.corpus_version { corpus_match = false }
+        let delta = right_metric.value - left_metric.value
+        let relative = if left_metric.value == 0.0 { 0.0 } else { delta / left_metric.value * 100.0 }
+        let magnitude = if relative < 0.0 { -relative } else { relative }
+        let label: NoiseLabel = if paired { .Paired } else if magnitude <= 5.0 { .PossiblyNoise } else { .Unpaired }
+        rows.push(BenchmarkComparisonRow {
+            phase: left_metric.phase,
+            metric: left_metric.name.clone(),
+            left_value: left_metric.value,
+            right_value: right_metric.value,
+            delta,
+            relative_delta_percent: relative,
+            label,
+            paired,
+        })
+    }
+    for right_metric in right.metrics {
+        if find_metric(left.clone(), right_metric.phase, right_metric.name.clone()) is .None {
+            warnings.push("unpaired metric: ${right_metric.name}".clone())
+            rows.push(BenchmarkComparisonRow {
+                phase: right_metric.phase,
+                metric: right_metric.name.clone(),
+                left_value: 0.0,
+                right_value: right_metric.value,
+                delta: right_metric.value,
+                relative_delta_percent: 0.0,
+                label: .Unpaired,
+                paired: false,
+            })
+        }
+    }
+    if !corpus_match {
+        warnings.push("corpus-version mismatch: comparisons require the same corpus version".clone())
+    }
+    let comparison_noise = overall_noise
+    if !paired {
+        for row in rows.clone() {
+            if row.label is .PossiblyNoise { comparison_noise = .PossiblyNoise }
+        }
+    }
+    BenchmarkComparison {
+        left_run_id: left.run_id,
+        right_run_id: right.run_id,
+        left_preset: left.preset.clone(),
+        right_preset: right.preset.clone(),
+        kind,
+        noise_label: comparison_noise,
+        corpus_versions_match: corpus_match,
+        warnings,
+        rows,
+    }
+}
+
+pub fn validate_ab_request(request: AbRequest) -> Result<(), BenchmarkError> {
+    validate_run_request(request.left)?
+    validate_run_request(request.right)?
+    if request.confirmed_by.is_empty() { return .Err(.ConfirmationRequired) }
+    if !request.simultaneously_loadable || !request.equal_conditions { return .Err(.InvalidInput) }
+    .Ok(())
 }

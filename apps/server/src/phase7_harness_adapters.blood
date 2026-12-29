@@ -1,0 +1,690 @@
+namespace radyard.server
+
+pub fn map_harness_operation_status(
+    status: radyard.harness.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready
+        .Unimplemented => .Unimplemented
+        .Simulated => .Simulated
+    }
+}
+
+pub fn map_harness_persistence(
+    status: radyard.harness.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported
+        .Volatile => .Volatile
+        .Durable => .Durable
+    }
+}
+
+pub fn map_harness_error(error: radyard.harness.api.v1.HarnessError) -> radyard.app.api.v1.HarnessError {
+    match error {
+        .InvalidInput => .InvalidInput
+        .NotAdmin => .NotAdmin
+        .PermissionDenied => .PermissionDenied
+        .NotFound => .NotFound
+        .Conflict => .Conflict
+        .Unsupported => .Unsupported
+        .PersistenceUnsupported => .PersistenceUnsupported
+        .HostFailed => .HostFailed
+        .HealthFailed => .HealthFailed
+        .SnapshotFailed => .SnapshotFailed
+        .RestoreFailed => .RestoreFailed
+        .ChecksumMismatch => .ChecksumMismatch
+        .InvalidTransition => .InvalidTransition
+    }
+}
+
+pub fn domain_harness_principal(
+    value: radyard.app.api.v1.HarnessPrincipal,
+) -> radyard.harness.api.v1.Principal {
+    radyard.harness.api.v1.Principal {
+        subject: value.subject.clone()
+        admin: value.admin
+        can_use_harness: value.can_use_harness
+    }
+}
+
+priv fn domain_harness_operation(value: radyard.app.api.v1.HarnessAdapterOperation) -> radyard.harness.api.v1.AdapterOperation {
+    match value {
+        .Detect => .Detect
+        .Install => .Install
+        .Configure => .Configure
+        .Start => .Start
+        .Stop => .Stop
+        .Health => .Health
+        .Version => .Version
+        .ListReleases => .ListReleases
+        .Update => .Update
+        .PluginOperations => .PluginOperations
+        .Snapshot => .Snapshot
+        .Restore => .Restore
+    }
+}
+
+priv fn app_harness_operation(value: radyard.harness.api.v1.AdapterOperation) -> radyard.app.api.v1.HarnessAdapterOperation {
+    match value {
+        .Detect => .Detect
+        .Install => .Install
+        .Configure => .Configure
+        .Start => .Start
+        .Stop => .Stop
+        .Health => .Health
+        .Version => .Version
+        .ListReleases => .ListReleases
+        .Update => .Update
+        .PluginOperations => .PluginOperations
+        .Snapshot => .Snapshot
+        .Restore => .Restore
+    }
+}
+
+priv fn domain_harness_plugin_operation(value: radyard.app.api.v1.HarnessPluginOperation) -> radyard.harness.api.v1.PluginOperation {
+    match value {
+        .Add => .Add
+        .Update => .Update
+        .Remove => .Remove
+        .List => .List
+    }
+}
+
+priv fn app_harness_plugin_operation(value: radyard.harness.api.v1.PluginOperation) -> radyard.app.api.v1.HarnessPluginOperation {
+    match value {
+        .Add => .Add
+        .Update => .Update
+        .Remove => .Remove
+        .List => .List
+    }
+}
+
+priv fn domain_harness_plugin_kind(value: radyard.app.api.v1.HarnessPluginKind) -> radyard.harness.api.v1.PluginKind {
+    match value {
+        .ProfilePlugin => .ProfilePlugin
+        .CompiledExtension => .CompiledExtension
+    }
+}
+
+priv fn app_harness_plugin_kind(value: radyard.harness.api.v1.PluginKind) -> radyard.app.api.v1.HarnessPluginKind {
+    match value {
+        .ProfilePlugin => .ProfilePlugin
+        .CompiledExtension => .CompiledExtension
+    }
+}
+
+pub fn app_harness_compatibility_status(value: radyard.harness.api.v1.CompatibilityStatus) -> radyard.app.api.v1.HarnessCompatibilityStatus {
+    match value {
+        .Compatible => .Compatible
+        .Incompatible => .Incompatible
+        .Unknown => .Unknown
+    }
+}
+
+priv fn app_harness_installation_status(value: radyard.harness.api.v1.InstallationStatus) -> radyard.app.api.v1.HarnessInstallationStatus {
+    match value {
+        .Staged => .Staged
+        .Installed => .Installed
+        .Active => .Active
+        .Failed => .Failed
+        .Discarded => .Discarded
+    }
+}
+
+priv fn domain_harness_data_kind(value: radyard.app.api.v1.HarnessDataKind) -> radyard.harness.api.v1.HarnessDataKind {
+    match value {
+        .Session => .Session
+        .UserData => .UserData
+    }
+}
+
+priv fn app_harness_data_kind(value: radyard.harness.api.v1.HarnessDataKind) -> radyard.app.api.v1.HarnessDataKind {
+    match value {
+        .Session => .Session
+        .UserData => .UserData
+    }
+}
+
+pub fn domain_harness_runtime(
+    value: radyard.app.api.v1.HarnessRuntimePin,
+) -> radyard.harness.api.v1.RuntimePin {
+    radyard.harness.api.v1.RuntimePin {
+        name: value.name.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        path: value.path.clone()
+    }
+}
+
+pub fn app_harness_runtime(
+    value: radyard.harness.api.v1.RuntimePin,
+) -> radyard.app.api.v1.HarnessRuntimePin {
+    radyard.app.api.v1.HarnessRuntimePin {
+        name: value.name.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        path: value.path.clone()
+    }
+}
+
+priv fn domain_harness_sandbox(
+    value: radyard.app.api.v1.HarnessSystemdSandbox,
+) -> radyard.harness.api.v1.SystemdSandbox {
+    radyard.harness.api.v1.SystemdSandbox {
+        unprivileged_user: value.unprivileged_user
+        approved_workspaces_only: value.approved_workspaces_only
+        no_app_data_or_keys: value.no_app_data_or_keys
+    }
+}
+
+priv fn app_harness_sandbox(
+    value: radyard.harness.api.v1.SystemdSandbox,
+) -> radyard.app.api.v1.HarnessSystemdSandbox {
+    radyard.app.api.v1.HarnessSystemdSandbox {
+        unprivileged_user: value.unprivileged_user
+        approved_workspaces_only: value.approved_workspaces_only
+        no_app_data_or_keys: value.no_app_data_or_keys
+    }
+}
+
+pub fn domain_harness_manifest(
+    value: radyard.app.api.v1.HarnessAdapterManifest,
+) -> radyard.harness.api.v1.AdapterManifest {
+    let operations: Vec<radyard.harness.api.v1.AdapterOperation> = []
+    for operation in value.operations.clone() { operations.push(domain_harness_operation(operation)) }
+    radyard.harness.api.v1.AdapterManifest {
+        schema_version: value.schema_version
+        adapter_version: value.adapter_version.clone()
+        harness_id: value.harness_id.clone()
+        name: value.name.clone()
+        repository_url: value.repository_url.clone()
+        distribution: value.distribution.clone()
+        runtime: domain_harness_runtime(value.runtime)
+        self_update_disabled: value.self_update_disabled
+        operations
+        plugin_kind: domain_harness_plugin_kind(value.plugin_kind)
+        profiles_supported: value.profiles_supported
+        localhost_only: value.localhost_only
+        sandbox: domain_harness_sandbox(value.sandbox)
+        simulated: value.simulated
+    }
+}
+
+pub fn app_harness_manifest(
+    value: radyard.harness.api.v1.AdapterManifest,
+) -> radyard.app.api.v1.HarnessAdapterManifest {
+    let operations: Vec<radyard.app.api.v1.HarnessAdapterOperation> = []
+    for operation in value.operations.clone() { operations.push(app_harness_operation(operation)) }
+    radyard.app.api.v1.HarnessAdapterManifest {
+        schema_version: value.schema_version
+        adapter_version: value.adapter_version.clone()
+        harness_id: value.harness_id.clone()
+        name: value.name.clone()
+        repository_url: value.repository_url.clone()
+        distribution: value.distribution.clone()
+        runtime: app_harness_runtime(value.runtime)
+        self_update_disabled: value.self_update_disabled
+        operations
+        plugin_kind: app_harness_plugin_kind(value.plugin_kind)
+        profiles_supported: value.profiles_supported
+        localhost_only: value.localhost_only
+        sandbox: app_harness_sandbox(value.sandbox)
+        simulated: value.simulated
+    }
+}
+
+pub fn domain_harness_release(
+    value: radyard.app.api.v1.HarnessRelease,
+) -> radyard.harness.api.v1.HarnessRelease {
+    let artifacts: Vec<radyard.harness.api.v1.ReleaseArtifact> = []
+    for artifact in value.artifacts.clone() {
+        artifacts.push(radyard.harness.api.v1.ReleaseArtifact { uri: artifact.uri.clone(), sha256: artifact.sha256.clone() })
+    }
+    radyard.harness.api.v1.HarnessRelease {
+        harness_id: value.harness_id.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        runtime: domain_harness_runtime(value.runtime)
+        artifacts
+        published_at_ns: value.published_at_ns
+    }
+}
+
+pub fn app_harness_release(
+    value: radyard.harness.api.v1.HarnessRelease,
+) -> radyard.app.api.v1.HarnessRelease {
+    let artifacts: Vec<radyard.app.api.v1.HarnessReleaseArtifact> = []
+    for artifact in value.artifacts.clone() {
+        artifacts.push(radyard.app.api.v1.HarnessReleaseArtifact { uri: artifact.uri.clone(), sha256: artifact.sha256.clone() })
+    }
+    radyard.app.api.v1.HarnessRelease {
+        harness_id: value.harness_id.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        runtime: app_harness_runtime(value.runtime)
+        artifacts
+        published_at_ns: value.published_at_ns
+    }
+}
+
+priv fn domain_harness_payloads(
+    values: Vec<radyard.app.api.v1.HarnessArtifactPayload>,
+) -> Vec<radyard.harness.api.v1.ArtifactPayload> {
+    let payloads: Vec<radyard.harness.api.v1.ArtifactPayload> = []
+    for payload in values { payloads.push(radyard.harness.api.v1.ArtifactPayload { uri: payload.uri.clone(), actual_sha256: payload.actual_sha256.clone() }) }
+    payloads
+}
+
+pub fn domain_harness_paths(
+    value: radyard.app.api.v1.HarnessPaths,
+) -> radyard.harness.api.v1.HarnessPaths {
+    radyard.harness.api.v1.HarnessPaths {
+        cache_dir: value.cache_dir.clone()
+        install_root: value.install_root.clone()
+        database_path: value.database_path.clone()
+        approved_workspaces: value.approved_workspaces.clone()
+    }
+}
+
+pub fn domain_harness_install_request(
+    value: radyard.app.api.v1.HarnessInstallRequest,
+) -> radyard.harness.api.v1.HarnessInstallRequest {
+    radyard.harness.api.v1.HarnessInstallRequest {
+        harness_id: value.harness_id.clone()
+        release: domain_harness_release(value.release)
+        paths: domain_harness_paths(value.paths)
+        payloads: domain_harness_payloads(value.payloads.clone())
+        user_id: value.user_id
+        profile: value.profile.clone()
+        selected_models: value.selected_models.clone()
+    }
+}
+
+pub fn domain_harness_update_request(
+    value: radyard.app.api.v1.HarnessUpdateRequest,
+) -> radyard.harness.api.v1.HarnessUpdateRequest {
+    radyard.harness.api.v1.HarnessUpdateRequest {
+        harness_id: value.harness_id.clone()
+        release: domain_harness_release(value.release)
+        paths: domain_harness_paths(value.paths)
+        payloads: domain_harness_payloads(value.payloads.clone())
+        user_id: value.user_id
+        profile: value.profile.clone()
+        selected_models: value.selected_models.clone()
+    }
+}
+
+pub fn app_harness_installation(
+    value: radyard.harness.api.v1.HarnessInstallation,
+) -> radyard.app.api.v1.HarnessInstallation {
+    radyard.app.api.v1.HarnessInstallation {
+        id: value.id
+        harness_id: value.harness_id.clone()
+        adapter_version: value.adapter_version.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        runtime: app_harness_runtime(value.runtime)
+        install_dir: value.install_dir.clone()
+        active_symlink: value.active_symlink.clone()
+        status: app_harness_installation_status(value.status)
+        self_update_disabled: value.self_update_disabled
+        config_path: value.config_path.clone()
+        lockfile_path: value.lockfile_path.clone()
+    }
+}
+
+pub fn app_harness_detection(
+    value: radyard.harness.api.v1.DetectionResult,
+) -> radyard.app.api.v1.HarnessDetectionResult {
+    radyard.app.api.v1.HarnessDetectionResult {
+        harness_id: value.harness_id.clone()
+        detected: value.detected
+        version: value.version.clone()
+        detail: value.detail.clone()
+    }
+}
+
+pub fn app_harness_receipt(
+    value: radyard.harness.api.v1.OperationReceipt,
+) -> radyard.app.api.v1.HarnessOperationReceipt {
+    radyard.app.api.v1.HarnessOperationReceipt {
+        harness_id: value.harness_id.clone()
+        operation: app_harness_operation(value.operation)
+        succeeded: value.succeeded
+        detail: value.detail.clone()
+    }
+}
+
+pub fn app_harness_version(
+    value: radyard.harness.api.v1.VersionResult,
+) -> radyard.app.api.v1.HarnessVersionResult {
+    radyard.app.api.v1.HarnessVersionResult {
+        harness_id: value.harness_id.clone()
+        version: value.version.clone()
+        detail: value.detail.clone()
+    }
+}
+
+pub fn app_harness_health(
+    value: radyard.harness.api.v1.HarnessHealth,
+) -> radyard.app.api.v1.HarnessHealth {
+    let checks: Vec<radyard.app.api.v1.HarnessHealthCheck> = []
+    for check in value.checks.clone() {
+        checks.push(radyard.app.api.v1.HarnessHealthCheck {
+            participant: check.participant.clone()
+            passed: check.passed
+            detail: check.detail.clone()
+        })
+    }
+    radyard.app.api.v1.HarnessHealth {
+        harness_id: value.harness_id.clone()
+        installation_id: value.installation_id
+        gateway_passed: value.gateway_passed
+        tool_call_passed: value.tool_call_passed
+        passed: value.passed
+        checks
+    }
+}
+
+priv fn app_harness_model_connection(
+    value: radyard.harness.api.v1.ModelConnection,
+) -> radyard.app.api.v1.HarnessModelConnection {
+    radyard.app.api.v1.HarnessModelConnection {
+        model: value.model.clone()
+        base_url: value.base_url.clone()
+        api_key: value.api_key.clone()
+        streaming: value.streaming
+        tool_calls: value.tool_calls
+        developer_role: value.developer_role
+    }
+}
+
+priv fn app_harness_generated_config(
+    value: radyard.harness.api.v1.GeneratedHarnessConfig,
+) -> radyard.app.api.v1.HarnessGeneratedConfig {
+    let models: Vec<radyard.app.api.v1.HarnessModelConnection> = []
+    for model in value.models.clone() { models.push(app_harness_model_connection(model)) }
+    radyard.app.api.v1.HarnessGeneratedConfig {
+        harness_id: value.harness_id.clone()
+        installation_id: value.installation_id
+        profile: value.profile.clone()
+        base_url: value.base_url.clone()
+        api_key: value.api_key.clone()
+        models
+        key_scope: value.key_scope.clone()
+        content: value.content.clone()
+        warnings: value.warnings.clone()
+    }
+}
+
+pub fn app_harness_profile(
+    value: radyard.harness.api.v1.HarnessProfile,
+) -> radyard.app.api.v1.HarnessProfile {
+    radyard.app.api.v1.HarnessProfile {
+        harness_id: value.harness_id.clone()
+        installation_id: value.installation_id
+        profile: value.profile.clone()
+        lockfile_version: value.lockfile_version
+        lockfile_path: value.lockfile_path.clone()
+        config: app_harness_generated_config(value.config)
+    }
+}
+
+pub fn domain_harness_configure_request(
+    value: radyard.app.api.v1.HarnessConfigureRequest,
+) -> radyard.harness.api.v1.ConfigureRequest {
+    radyard.harness.api.v1.ConfigureRequest {
+        installation_id: value.installation_id
+        profile: value.profile.clone()
+        user_id: value.user_id
+        selected_models: value.selected_models.clone()
+    }
+}
+
+pub fn app_harness_compatibility(
+    value: radyard.harness.api.v1.Compatibility,
+) -> radyard.app.api.v1.HarnessCompatibility {
+    radyard.app.api.v1.HarnessCompatibility {
+        status: app_harness_compatibility_status(value.status)
+        reason: value.reason.clone()
+    }
+}
+
+pub fn app_harness_plugin(
+    value: radyard.harness.api.v1.HarnessPlugin,
+) -> radyard.app.api.v1.HarnessPlugin {
+    radyard.app.api.v1.HarnessPlugin {
+        harness_id: value.harness_id.clone()
+        installation_id: value.installation_id
+        profile: value.profile.clone()
+        name: value.name.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        compatibility: app_harness_compatibility(value.compatibility)
+        lockfile_version: value.lockfile_version
+        lockfile_path: value.lockfile_path.clone()
+        requires_rebuild: value.requires_rebuild
+    }
+}
+
+pub fn domain_harness_plugin(
+    value: radyard.app.api.v1.HarnessPlugin,
+) -> radyard.harness.api.v1.HarnessPlugin {
+    let compatibility_status: radyard.harness.api.v1.CompatibilityStatus = match value.compatibility.status {
+        .Compatible => .Compatible
+        .Incompatible => .Incompatible
+        .Unknown => .Unknown
+    }
+    radyard.harness.api.v1.HarnessPlugin {
+        harness_id: value.harness_id.clone()
+        installation_id: value.installation_id
+        profile: value.profile.clone()
+        name: value.name.clone()
+        version: value.version.clone()
+        revision: value.revision.clone()
+        compatibility: radyard.harness.api.v1.Compatibility {
+            status: compatibility_status
+            reason: value.compatibility.reason.clone()
+        }
+        lockfile_version: value.lockfile_version
+        lockfile_path: value.lockfile_path.clone()
+        requires_rebuild: value.requires_rebuild
+    }
+}
+
+pub fn domain_harness_plugin_operation_request(
+    value: radyard.app.api.v1.HarnessPluginOperationRequest,
+) -> radyard.harness.api.v1.PluginOperationRequest {
+    radyard.harness.api.v1.PluginOperationRequest {
+        installation_id: value.installation_id
+        profile: value.profile.clone()
+        operation: domain_harness_plugin_operation(value.operation)
+        plugin: domain_harness_plugin(value.plugin)
+    }
+}
+
+pub fn app_harness_plugin_operation_result(
+    value: radyard.harness.api.v1.PluginOperationResult,
+) -> radyard.app.api.v1.HarnessPluginOperationResult {
+    let plugin: Option<radyard.app.api.v1.HarnessPlugin> = match value.plugin {
+        .Some(plugin) => .Some(app_harness_plugin(plugin)),
+        .None => .None,
+    }
+    let plugins: Vec<radyard.app.api.v1.HarnessPlugin> = []
+    for item in value.plugins.clone() { plugins.push(app_harness_plugin(item)) }
+    radyard.app.api.v1.HarnessPluginOperationResult {
+        operation: app_harness_plugin_operation(value.operation)
+        changed: value.changed
+        plugin
+        plugins
+        compatibility: app_harness_compatibility(value.compatibility)
+        snapshot_id: value.snapshot_id
+        requires_rebuild: value.requires_rebuild
+    }
+}
+
+pub fn domain_harness_data(
+    value: radyard.app.api.v1.HarnessData,
+) -> radyard.harness.api.v1.HarnessData {
+    radyard.harness.api.v1.HarnessData {
+        id: value.id
+        harness_id: value.harness_id.clone()
+        kind: domain_harness_data_kind(value.kind)
+        version: value.version.clone()
+        created_at_ns: value.created_at_ns
+        compatible: value.compatible
+        content: value.content.clone()
+    }
+}
+
+pub fn app_harness_data(
+    value: radyard.harness.api.v1.HarnessData,
+) -> radyard.app.api.v1.HarnessData {
+    radyard.app.api.v1.HarnessData {
+        id: value.id
+        harness_id: value.harness_id.clone()
+        kind: app_harness_data_kind(value.kind)
+        version: value.version.clone()
+        created_at_ns: value.created_at_ns
+        compatible: value.compatible
+        content: value.content.clone()
+    }
+}
+
+pub fn app_harness_snapshot(
+    value: radyard.harness.api.v1.HarnessSnapshot,
+) -> radyard.app.api.v1.HarnessSnapshot {
+    let installation: Option<radyard.app.api.v1.HarnessInstallation> = match value.installation {
+        .Some(installation) => .Some(app_harness_installation(installation)),
+        .None => .None,
+    }
+    let plugins: Vec<radyard.app.api.v1.HarnessPlugin> = []
+    for plugin in value.plugins.clone() { plugins.push(app_harness_plugin(plugin)) }
+    let profiles: Vec<radyard.app.api.v1.HarnessProfile> = []
+    for profile in value.profiles.clone() { profiles.push(app_harness_profile(profile)) }
+    let data: Vec<radyard.app.api.v1.HarnessData> = []
+    for item in value.data.clone() { data.push(app_harness_data(item)) }
+    radyard.app.api.v1.HarnessSnapshot {
+        id: value.id
+        harness_id: value.harness_id.clone()
+        adapter_version: value.adapter_version.clone()
+        installation
+        plugins
+        profiles
+        data
+        created_at_ns: value.created_at_ns
+        warnings: value.warnings.clone()
+    }
+}
+
+pub fn domain_harness_restore_request(
+    value: radyard.app.api.v1.HarnessRestoreRequest,
+) -> radyard.harness.api.v1.HarnessRestoreRequest {
+    radyard.harness.api.v1.HarnessRestoreRequest {
+        snapshot_id: value.snapshot_id
+        harness_id: value.harness_id.clone()
+    }
+}
+
+pub fn app_harness_restore_result(
+    value: radyard.harness.api.v1.HarnessRestoreResult,
+) -> radyard.app.api.v1.HarnessRestoreResult {
+    let installation: Option<radyard.app.api.v1.HarnessInstallation> = match value.installation {
+        .Some(installation) => .Some(app_harness_installation(installation)),
+        .None => .None,
+    }
+    let preserved: Vec<radyard.app.api.v1.HarnessData> = []
+    for item in value.preserved_data.clone() { preserved.push(app_harness_data(item)) }
+    let copied: Vec<radyard.app.api.v1.HarnessData> = []
+    for item in value.copied_incompatible_data.clone() { copied.push(app_harness_data(item)) }
+    radyard.app.api.v1.HarnessRestoreResult {
+        snapshot_id: value.snapshot_id
+        harness_id: value.harness_id.clone()
+        restored: value.restored
+        installation
+        preserved_data: preserved
+        copied_incompatible_data: copied
+        warnings: value.warnings.clone()
+        persistence: map_harness_persistence(value.persistence)
+    }
+}
+
+pub fn app_harness_update_result(
+    value: radyard.harness.api.v1.HarnessUpdateResult,
+) -> radyard.app.api.v1.HarnessUpdateResult {
+    let previous: Option<u64> = value.previous_installation_id
+    let health: Option<radyard.app.api.v1.HarnessHealth> = match value.health {
+        .Some(health) => .Some(app_harness_health(health)),
+        .None => .None,
+    }
+    radyard.app.api.v1.HarnessUpdateResult {
+        harness_id: value.harness_id.clone()
+        installation_id: value.installation_id
+        previous_installation_id: previous
+        snapshot_id: value.snapshot_id
+        activated: value.activated
+        discarded: value.discarded
+        self_update_disabled: value.self_update_disabled
+        health
+        warnings: value.warnings.clone()
+    }
+}
+
+pub fn harness_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.harness.api.v1.HarnessService }
+{
+    let status = map_harness_operation_status(radyard.harness.api.v1.HarnessService.status())
+    let live = map_harness_operation_status(radyard.harness.api.v1.HarnessService.live_status())
+    let durable = map_harness_operation_status(radyard.harness.api.v1.HarnessService.durable_status())
+    let persistence = map_harness_persistence(radyard.harness.api.v1.HarnessService.persistence())
+    if status is .Simulated {
+        .Simulated
+    } else if status is .Unimplemented || live is .Unimplemented || durable is .Unimplemented || persistence is .Unsupported {
+        .Unimplemented
+    } else {
+        .Ready
+    }
+}
+
+priv fn harness_row(label: str, value: str) -> radyard.app.api.v1.ViewRow {
+    radyard.app.api.v1.ViewRow { label: label.clone(), value: value.clone() }
+}
+
+pub fn append_harness_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.harness.api.v1.HarnessService }
+{
+    rows.push(harness_row("Harness operation", std.text.show(radyard.harness.api.v1.HarnessService.status())))
+    rows.push(harness_row("Harness live adapters", std.text.show(radyard.harness.api.v1.HarnessService.live_status())))
+    rows.push(harness_row("Harness persistence", std.text.show(radyard.harness.api.v1.HarnessService.persistence())))
+    rows.push(harness_row("Harness durable state", std.text.show(radyard.harness.api.v1.HarnessService.durable_status())))
+    let adapters = radyard.harness.api.v1.HarnessService.list_adapters()
+    if adapters.is_empty() {
+        rows.push(harness_row("Harness adapters", "No adapters registered; no live harness is claimed."))
+    }
+    for adapter in adapters {
+        rows.push(harness_row(
+            "Harness adapter ${adapter.harness_id}",
+            "name=${adapter.name}; simulated=${adapter.simulated}; operations=${adapter.operations.len()}; localhost_only=${adapter.localhost_only}; self_update_disabled=${adapter.self_update_disabled}; runtime=${adapter.runtime.name}@${adapter.runtime.version}; revision=${adapter.runtime.revision}",
+        ))
+    }
+    let installations = radyard.harness.api.v1.HarnessService.list_installations()
+    if installations.is_empty() {
+        rows.push(harness_row("Harness installations", "No installations recorded; volatile state is not durable."))
+    }
+    for installation in installations {
+        rows.push(harness_row(
+            "Harness installation ${installation.id}",
+            "harness=${installation.harness_id}; status=${std.text.show(installation.status)}; version=${installation.version}; revision=${installation.revision}; install_dir=${installation.install_dir}; active_symlink=${installation.active_symlink}; self_update_disabled=${installation.self_update_disabled}",
+        ))
+    }
+    for harness_id in ["deepseek-harness".clone(), "micro-pi".clone()] {
+        let plugins = radyard.harness.api.v1.HarnessService.list_plugins(harness_id.clone())
+        for plugin in plugins {
+            rows.push(harness_row(
+                "Harness plugin ${plugin.name}",
+                "harness=${plugin.harness_id}; installation=${plugin.installation_id}; version=${plugin.version}; compatibility=${std.text.show(plugin.compatibility.status)}; reason=${plugin.compatibility.reason}; requires_rebuild=${plugin.requires_rebuild}",
+            ))
+        }
+    }
+}
