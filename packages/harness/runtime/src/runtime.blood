@@ -1,0 +1,6 @@
+namespace radyard.harness.runtime
+
+/// Live composition placeholder: no host operation is claimed to have succeeded.
+pub layer Runtime: radyard.harness.api.v1.HarnessService {
+    fn status() -> radyard.harness.api.v1.OperationStatus { .Unimplemented }
+}

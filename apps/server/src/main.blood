@@ -1,0 +1,22 @@
+namespace radyard.server
+
+/// Minimal composition root: live wiring is a skeleton and returns explicit unimplemented statuses.
+pub layer CompositionRoot: radyard.app.api.v1.AppApi, radyard.web.api.v1.WebRoutes {
+    fn dashboard() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn restore() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn status() -> radyard.web.api.v1.OperationStatus { .Unimplemented }
+}
+
+pub fn main() -> u8 {
+    provide { CompositionRoot } {
+        let app_status = radyard.app.api.v1.AppApi.dashboard()
+        let web_status = radyard.web.api.v1.WebRoutes.status()
+        if app_status is .Ready && web_status is .Ready { 0 } else { 2 }
+    }
+}

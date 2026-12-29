@@ -1,0 +1,7 @@
+namespace radyard.monitor.api.v1
+
+test "monitor api v1 simulated contract" {
+    provide { radyard.monitor.fake.Fake } {
+        assert MonitorService.status() is .Simulated
+    }
+}

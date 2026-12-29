@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.harness.fake"
+    src: "."
+    deps: [Dep { name: "radyard.harness.api.v1", caps: [] }]
+    caps: []
+}

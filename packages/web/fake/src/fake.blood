@@ -1,0 +1,6 @@
+namespace radyard.web.fake
+
+/// Deterministic in-memory contract layer; no host or persistent state is required.
+pub layer Fake: radyard.web.api.v1.WebRoutes {
+    fn status() -> radyard.web.api.v1.OperationStatus { .Simulated }
+}

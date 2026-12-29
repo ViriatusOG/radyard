@@ -1,0 +1,6 @@
+namespace radyard.benchmark.runtime
+
+/// Live composition placeholder: no host operation is claimed to have succeeded.
+pub layer Runtime: radyard.benchmark.api.v1.BenchmarkService {
+    fn status() -> radyard.benchmark.api.v1.OperationStatus { .Unimplemented }
+}

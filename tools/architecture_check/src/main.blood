@@ -1,0 +1,602 @@
+namespace radyard.architecture_check
+
+priv const DOMAIN_MODULES: [str; 13] = [
+    "core", "auth", "gateway", "engine", "models", "presets", "plugins",
+    "updates", "restore", "benchmark", "harness", "monitor", "web",
+]
+
+priv struct Dependency {
+    name: str,
+    test_only: bool,
+    file: str,
+    line: u64,
+}
+
+priv struct PackageInfo {
+    path: str,
+    name: str,
+    manifest: str,
+    deps: Vec<Dependency>,
+}
+
+priv struct LayoutTarget {
+    module: str,
+    target: str,
+}
+
+priv fn issue(mut issues: Vec<str>, file: str, line: u64, module: str, target: str, message: str) {
+    issues.push("${file}:${line}: ${module}: ${target}: ${message}")
+}
+
+/// Returns the part of a line before a // comment, ignoring comment markers in
+/// quoted strings. The returned string owns its storage.
+priv fn code_part(line: str) -> str {
+    let bytes: [u8] = line
+    let quoted: bool = false
+    let escaped: bool = false
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let c: u8 = bytes[i]
+        if quoted {
+            if escaped {
+                escaped = false
+            } else if c == 92u8 {
+                escaped = true
+            } else if c == 34u8 {
+                quoted = false
+            }
+        } else {
+            if c == 34u8 {
+                quoted = true
+            } else if c == 47u8 && i + 1u64 < bytes.len() && bytes[i + 1u64] == 47u8 {
+                return line[0..i].clone()
+            }
+        }
+        i += 1u64
+    }
+    line.clone()
+}
+
+/// Counts square brackets outside strings and comments. Manifest dependency
+/// arrays can contain capability arrays, so a single line cannot simply be
+/// treated as the end of a dependency section.
+priv fn bracket_delta(line: str) -> i64 {
+    let clean: str = code_part(line)
+    let bytes: [u8] = clean
+    let quoted: bool = false
+    let escaped: bool = false
+    let delta: i64 = 0i64
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let c: u8 = bytes[i]
+        if quoted {
+            if escaped {
+                escaped = false
+            } else if c == 92u8 {
+                escaped = true
+            } else if c == 34u8 {
+                quoted = false
+            }
+        } else {
+            if c == 34u8 {
+                quoted = true
+            } else if c == 91u8 {
+                delta += 1i64
+            } else if c == 93u8 {
+                delta -= 1i64
+            }
+        }
+        i += 1u64
+    }
+    delta
+}
+
+/// Extracts the first double-quoted value after `marker`.
+priv fn quoted_after(text: str, marker: str) -> Option<str> {
+    let at: u64 = text.find(marker) ?? text.len()
+    if at == text.len() { return .None }
+    let first: u64 = text.find_from("\"", at + marker.len()) ?? text.len()
+    if first == text.len() { return .None }
+    let last: u64 = text.find_from("\"", first + 1u64) ?? text.len()
+    if last == text.len() { return .None }
+    .Some(text[first + 1u64..last].clone())
+}
+
+priv fn root_package_name(text: str) -> Option<str> {
+    let package_at: u64 = text.find("Package") ?? text.len()
+    if package_at == text.len() { return .None }
+    let name_at: u64 = text.find_from("name:", package_at) ?? text.len()
+    if name_at == text.len() { return .None }
+    quoted_after(text[name_at..], "name:")
+}
+
+/// Parses deps and test_deps while tracking nested capability brackets.
+priv fn manifest_dependencies(text: str, file: str) -> Vec<Dependency> {
+    let out: Vec<Dependency> = []
+    let section: u8 = 0u8
+    let depth: i64 = 0i64
+    let line_number: u64 = 0u64
+    for raw in text.lines() {
+        line_number += 1u64
+        let clean: str = code_part(raw)
+        let line: str = clean.trim()
+        if line.is_empty() { continue }
+        if section == 0u8 {
+            if line.starts_with("test_deps:") {
+                section = 2u8
+            } else if line.starts_with("deps:") {
+                section = 1u8
+            } else {
+                continue
+            }
+        }
+        let from: u64 = 0u64
+        while from < line.len() {
+            let at: u64 = line.find_from("name:", from) ?? line.len()
+            if at == line.len() { break }
+            if quoted_after(line[at..], "name:") is .Some(name) {
+                out.push(Dependency {
+                    name,
+                    test_only: section == 2u8,
+                    file: file.clone(),
+                    line: line_number,
+                })
+            }
+            from = at + 5u64
+        }
+        depth += bracket_delta(raw)
+        if depth <= 0i64 {
+            section = 0u8
+            depth = 0i64
+        }
+    }
+    out
+}
+
+/// Reads the quoted member patterns from workspace.blood.
+priv fn workspace_members(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let at: u64 = text.find("members:") ?? text.len()
+    if at == text.len() { return out }
+    let tail: str = text[at + 8u64..].clone()
+    let end: u64 = tail.find("]") ?? tail.len()
+    let array: str = tail[0..end].clone()
+    let parts: Vec<str> = array.split("\"")
+    let index: u64 = 0u64
+    for part in parts {
+        if index % 2u64 == 1u64 { out.push(part.clone()) }
+        index += 1u64
+    }
+    out
+}
+
+priv fn member_matches(path: str, pattern: str) -> bool {
+    if pattern.ends_with("/**") {
+        let prefix: str = pattern[0..pattern.len() - 2u64]
+        return path.starts_with(prefix)
+    }
+    if pattern.ends_with("/*") {
+        let prefix: str = pattern[0..pattern.len() - 1u64]
+        if !path.starts_with(prefix) { return false }
+        let rest: str = path[prefix.len()..]
+        return !rest.contains("/")
+    }
+    path == pattern
+}
+
+priv fn is_workspace_member(path: str, members: Vec<str>) -> bool {
+    for pattern in members {
+        if member_matches(path, pattern) { return true }
+    }
+    false
+}
+
+priv fn leaf_name(path: str) -> str {
+    match std.path.file_name_view(path) {
+        .Some(name) => name.to_owned(),
+        .None => "",
+    }
+}
+
+priv fn parent_path(path: str) -> str {
+    match std.path.parent_view(path) {
+        .Some(parent) => parent.to_owned(),
+        .None => "",
+    }
+}
+
+priv fn is_package_manifest(path: str) -> bool {
+    leaf_name(path) == "package.blood"
+}
+
+priv fn is_blood_source(path: str) -> bool {
+    let leaf: str = leaf_name(path)
+    path.ends_with(".blood") && leaf != "package.blood" && leaf != "workspace.blood"
+}
+
+priv fn is_test_file(path: str) -> bool {
+    let leaf: str = leaf_name(path)
+    leaf.ends_with("_tests.blood") || leaf.ends_with("_spec.blood") || leaf == "tests.blood" || path.contains("/tests/")
+}
+
+priv fn is_contract_test(path: str) -> bool {
+    is_test_file(path) && leaf_name(path).contains("contract")
+}
+
+priv fn is_api_path(path: str) -> bool {
+    path.ends_with("/api/v1")
+}
+
+priv fn is_fake_path(path: str) -> bool {
+    path.ends_with("/fake")
+}
+
+priv fn is_executable_path(path: str) -> bool {
+    path.starts_with("apps/")
+}
+
+/// Returns the first component below packages/, or an empty string for apps,
+/// tools, and other non-module packages.
+priv fn module_for_path(path: str) -> str {
+    if !path.starts_with("packages/") { return "" }
+    let rest: str = path[9u64..].clone()
+    let parts: Vec<str> = rest.split("/")
+    if parts.is_empty() { return "" }
+    parts[0].clone()
+}
+
+priv fn is_domain_module(module: str) -> bool {
+    for candidate in DOMAIN_MODULES {
+        if module == candidate { return true }
+    }
+    false
+}
+
+priv fn is_domain_package_path(path: str) -> bool {
+    let module: str = module_for_path(path)
+    is_domain_module(module) || module == "app"
+}
+
+priv fn find_package_by_name(packages: Vec<PackageInfo>, name: str) -> Option<u64> {
+    for i in 0..packages.len() {
+        if packages[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn owner_index(packages: Vec<PackageInfo>, path: str) -> Option<u64> {
+    let best: Option<u64> = .None
+    let best_len: u64 = 0u64
+    for i in 0..packages.len() {
+        let prefix: str = "${packages[i].path}/"
+        if path.starts_with(prefix) && prefix.len() > best_len {
+            best = .Some(i)
+            best_len = prefix.len()
+        }
+    }
+    best
+}
+
+priv fn read_workspace(root: str, mut issues: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path: str = std.path.join(root, "workspace.blood")
+    if !std.sys.Fs.exists(path)? {
+        issue(mut issues, "workspace.blood", 0u64, "workspace", "workspace.blood", "missing workspace manifest")
+        return []
+    }
+    let text: str = std.sys.Fs.read_text(path)?
+    if !text.contains("Workspace") || !text.contains("members:") {
+        issue(mut issues, "workspace.blood", 1u64, "workspace", "members", "missing Workspace members declaration")
+        return []
+    }
+    let members: Vec<str> = workspace_members(text)
+    if members.is_empty() {
+        issue(mut issues, "workspace.blood", 1u64, "workspace", "members", "no workspace members found")
+    }
+    members
+}
+
+priv fn collect_packages(root: str, members: Vec<str>, mut packages: Vec<PackageInfo>, mut issues: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for top in ["packages", "apps", "tools"] {
+        let directory: str = std.path.join(root, top)
+        if !std.sys.Fs.exists(directory)? { continue }
+        for entry in std.fs_ops.walk_dir(directory)? {
+            if entry.is_dir || !is_package_manifest(entry.path) { continue }
+            let relative: str = std.path.relative(root, entry.path)
+            let package_directory: str = parent_path(relative)
+            if !is_workspace_member(package_directory, members) {
+                issue(mut issues, relative, 1u64, "workspace", package_directory, "package is not included by workspace.blood")
+                continue
+            }
+            let text: str = std.sys.Fs.read_text(entry.path)?
+            let name: str = root_package_name(text) ?? ""
+            if name.is_empty() {
+                issue(mut issues, relative, 1u64, package_directory, "package.blood", "missing package name")
+                continue
+            }
+            if is_api_path(package_directory) && !name.ends_with(".api.v1") {
+                issue(mut issues, relative, 1u64, package_directory, name, "API package is not versioned as api/v1")
+            }
+            let deps: Vec<Dependency> = manifest_dependencies(text, relative)
+            packages.push(PackageInfo {
+                path: package_directory,
+                name,
+                manifest: relative,
+                deps,
+            })
+        }
+    }
+}
+
+priv fn require_path(root: str, relative: str, requirement: LayoutTarget, mut issues: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(std.path.join(root, relative))? {
+        issue(mut issues, relative, 0u64, requirement.module, requirement.target, "required path is missing")
+    }
+}
+
+priv fn has_contract_test(root: str, directory: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path: str = std.path.join(root, directory)
+    if !std.sys.Fs.exists(path)? { return false }
+    for entry in std.fs_ops.walk_dir(path)? {
+        if !entry.is_dir && is_contract_test(entry.path) { return true }
+    }
+    false
+}
+
+priv fn check_migration_sql(root: str, module: str, directory: str, mut issues: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let path: str = std.path.join(root, directory)
+    if !std.sys.Fs.exists(path)? {
+        issue(mut issues, directory, 0u64, module, "migrations", "required migrations directory is missing")
+        return
+    }
+    let sql_count: u64 = 0u64
+    for entry in std.fs_ops.walk_dir(path)? {
+        if entry.is_dir || !entry.path.ends_with(".sql") { continue }
+        sql_count += 1u64
+        let relative: str = std.path.relative(root, entry.path)
+        let text: str = std.sys.Fs.read_text(entry.path)?
+        let line_number: u64 = 0u64
+        for raw in text.lines() {
+            line_number += 1u64
+            let parts: Vec<str> = raw.split("--")
+            let line: str = parts[0]
+            for other in DOMAIN_MODULES {
+                if other == module { continue }
+                let prefix: str = "${other}_"
+                let singular: bool = (other == "presets" && line.contains("preset_")) ||
+                    (other == "plugins" && line.contains("plugin_")) ||
+                    (other == "updates" && line.contains("update_"))
+                if line.contains(prefix) || singular {
+                    issue(mut issues, relative, line_number, module, other, "cross-module SQL table reference")
+                }
+            }
+        }
+    }
+    if sql_count == 0u64 {
+        issue(mut issues, directory, 0u64, module, "migrations", "no SQL migration files found")
+    }
+}
+
+priv fn check_module_layouts(root: str, mut issues: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for module in DOMAIN_MODULES {
+        let base: str = "packages/${module}"
+        let api: str = "${base}/api/v1"
+        let runtime: str = "${base}/runtime"
+        require_path(root, "${api}/package.blood", LayoutTarget { module: module.clone(), target: "api/v1" }, mut issues)?
+        require_path(root, "${api}/README.md", LayoutTarget { module: module.clone(), target: "api/v1 README" }, mut issues)?
+        require_path(root, "${runtime}/package.blood", LayoutTarget { module: module.clone(), target: "runtime" }, mut issues)?
+        require_path(root, "${runtime}/README.md", LayoutTarget { module: module.clone(), target: "runtime README" }, mut issues)?
+        require_path(root, "${base}/fake/package.blood", LayoutTarget { module: module.clone(), target: "fake" }, mut issues)?
+        let has_api_contract: bool = has_contract_test(root, api)?
+        if !has_api_contract {
+            issue(mut issues, api, 0u64, module, "contract tests", "no contract test found")
+        }
+        check_migration_sql(root, module, "${runtime}/migrations", mut issues)?
+    }
+    let app_api: str = "packages/app/api/v1"
+    require_path(root, "${app_api}/package.blood", LayoutTarget { module: "app", target: "api/v1" }, mut issues)?
+    require_path(root, "${app_api}/README.md", LayoutTarget { module: "app", target: "api/v1 README" }, mut issues)?
+    let has_app_contract: bool = has_contract_test(root, app_api)?
+    if !has_app_contract {
+        issue(mut issues, app_api, 0u64, "app", "contract tests", "no contract test found")
+    }
+}
+
+priv fn module_edge_allowed(from: str, to: str) -> bool {
+    if from == "core" { return false }
+    if from == "auth" { return to == "core" }
+    if from == "gateway" { return to == "core" || to == "auth" || to == "engine" || to == "models" }
+    if from == "engine" { return to == "core" || to == "restore" }
+    if from == "models" { return to == "core" || to == "auth" || to == "engine" || to == "restore" }
+    if from == "presets" { return to == "core" || to == "models" || to == "engine" || to == "plugins" || to == "restore" }
+    if from == "plugins" { return to == "core" || to == "engine" || to == "restore" }
+    if from == "updates" { return to == "core" || to == "engine" || to == "plugins" || to == "restore" }
+    if from == "restore" { return to == "core" }
+    if from == "benchmark" {
+        return to == "core" || to == "engine" || to == "models" || to == "presets" ||
+            to == "gateway" || to == "monitor" || to == "updates" || to == "restore"
+    }
+    if from == "harness" { return to == "core" || to == "gateway" || to == "updates" || to == "restore" }
+    if from == "monitor" { return to == "core" || to == "engine" || to == "restore" }
+    if from == "app" { return is_domain_module(to) && to != "web" }
+    if from == "web" { return to == "app" }
+    false
+}
+
+priv fn web_edge_allowed(from: str, to: str, to_path: str) -> bool {
+    if from != "web" { return true }
+    if !is_domain_package_path(to_path) { return true }
+    to_path == "packages/app/api/v1" || to_path == "packages/web/api/v1"
+}
+
+priv fn check_edge(packages: Vec<PackageInfo>, from: u64, to: u64, file: str, line: u64, mut issues: Vec<str>) {
+    let from_path: str = packages[from].path
+    let to_path: str = packages[to].path
+    let from_module: str = module_for_path(from_path)
+    let to_module: str = module_for_path(to_path)
+    if is_executable_path(to_path) && (from_path.starts_with("packages/") || from_path.starts_with("tools/")) {
+        issue(mut issues, file, line, from_module, packages[to].name, "library imports an executable composition root")
+        return
+    }
+    if !from_path.starts_with("packages/") || !is_domain_package_path(to_path) { return }
+    if from_module == to_module { return }
+    if !is_api_path(to_path) {
+        issue(mut issues, file, line, from_module, packages[to].name, "production import of a non-API module package")
+        return
+    }
+    if !web_edge_allowed(from_module, to_module, to_path) {
+        issue(mut issues, file, line, from_module, packages[to].name, "web boundary violation")
+        return
+    }
+    if !module_edge_allowed(from_module, to_module) {
+        issue(mut issues, file, line, from_module, packages[to].name, "forbidden module dependency")
+    }
+}
+
+priv fn check_manifest_edges(packages: Vec<PackageInfo>, mut issues: Vec<str>) {
+    for i in 0..packages.len() {
+        for dep in packages[i].deps {
+            if dep.test_only { continue }
+            match find_package_by_name(packages, dep.name) {
+                .Some(target) => check_edge(packages, i, target, dep.file, dep.line, mut issues),
+                .None => (),
+            }
+        }
+    }
+}
+
+/// Avoid reporting both a package and its longer API/fake child for one
+/// qualified reference.
+priv fn shadowed_reference(line: str, packages: Vec<PackageInfo>, target: u64) -> bool {
+    let name: str = packages[target].name
+    for i in 0..packages.len() {
+        if i != target && packages[i].name.len() > name.len() && packages[i].name.starts_with(name) && line.contains(packages[i].name) {
+            return true
+        }
+    }
+    false
+}
+
+priv fn check_sources(root: str, packages: Vec<PackageInfo>, mut issues: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    for top in ["packages", "apps", "tools"] {
+        let directory: str = std.path.join(root, top)
+        if !std.sys.Fs.exists(directory)? { continue }
+        for entry in std.fs_ops.walk_dir(directory)? {
+            if entry.is_dir || !is_blood_source(entry.path) { continue }
+            let relative: str = std.path.relative(root, entry.path)
+            let owner: Option<u64> = owner_index(packages, relative)
+            if owner is .None || is_test_file(relative) { continue }
+            let source_owner: u64 = owner.unwrap_or(0u64)
+            if packages[source_owner].path.starts_with("apps/") { continue }
+            let text: str = std.sys.Fs.read_text(entry.path)?
+            let line_number: u64 = 0u64
+            for raw in text.lines() {
+                line_number += 1u64
+                let clean: str = code_part(raw)
+                for target in 0..packages.len() {
+                    if target == source_owner || !clean.contains(packages[target].name) || shadowed_reference(clean, packages, target) {
+                        continue
+                    }
+                    check_edge(packages, source_owner, target, relative, line_number, mut issues)
+                }
+            }
+        }
+    }
+}
+
+/// Kahn-style topological sort. Test-only edges are deliberately omitted.
+priv fn check_graph(packages: Vec<PackageInfo>, mut issues: Vec<str>) {
+    let n: u64 = packages.len()
+    let remaining: Vec<u64> = Vec.filled(n, 0u64)
+    let emitted: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n {
+        for dep in packages[i].deps {
+            if dep.test_only { continue }
+            match find_package_by_name(packages, dep.name) {
+                .Some(_) => remaining[i] += 1u64,
+                .None => (),
+            }
+        }
+    }
+    let count: u64 = 0u64
+    while count < n {
+        let progressed: bool = false
+        for i in 0..n {
+            if emitted[i] || remaining[i] != 0u64 { continue }
+            emitted[i] = true
+            count += 1u64
+            progressed = true
+            for j in 0..n {
+                for dep in packages[j].deps {
+                    if dep.test_only { continue }
+                    match find_package_by_name(packages, dep.name) {
+                        .Some(target) => if target == i && remaining[j] > 0u64 { remaining[j] -= 1u64 },
+                        .None => (),
+                    }
+                }
+            }
+        }
+        if !progressed { break }
+    }
+    if count != n {
+        for i in 0..n {
+            if !emitted[i] {
+                issue(mut issues, packages[i].manifest, 1u64, module_for_path(packages[i].path), packages[i].name, "dependency cycle")
+            }
+        }
+    }
+}
+
+priv fn check_all(root: str, mut issues: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let members: Vec<str> = read_workspace(root, mut issues)?
+    if members.is_empty() { return }
+    let packages: Vec<PackageInfo> = []
+    collect_packages(root, members, mut packages, mut issues)?
+    check_module_layouts(root, mut issues)?
+    check_manifest_edges(packages, mut issues)
+    check_sources(root, packages, mut issues)?
+    check_graph(packages, mut issues)
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let root: str = std.sys.Env.arg(0) ?? "."
+    let issues: Vec<str> = []
+    try {
+        check_all(root, mut issues)?
+    } catch {
+        std.sys.IoError { .. } => issue(mut issues, root, 0u64, "workspace", "filesystem", "I/O error"),
+        std.Malformed { .. } => issue(mut issues, root, 0u64, "workspace", "filesystem", "invalid UTF-8 input"),
+    }
+    if issues.is_empty() {
+        std.sys.Stdio.write_out("architecture check: ok\n")?
+        return 0
+    }
+    for message in issues {
+        std.sys.Stdio.eprintln(message)
+    }
+    std.sys.Stdio.eprintln("architecture check: ${issues.len()} error(s)\n")
+    1
+}
+
+test "workspace member patterns" {
+    assert member_matches("packages/core/runtime", "packages/**")
+    assert member_matches("apps/server", "apps/*")
+    assert !member_matches("apps/nested/server", "apps/*")
+    assert member_matches("tools/architecture_check", "tools/**")
+}
+
+test "manifest parser reads root name and both dependency sections" {
+    let text: str = "Package {\n name: \"radyard.core.api.v1\"\n deps: [Dep { name: \"radyard.core\", caps: [.Fs] }]\n test_deps: [Dep { name: \"radyard.core.fake\" }]\n}\n"
+    let name: str = root_package_name(text) ?? ""
+    assert name == "radyard.core.api.v1"
+    let deps: Vec<Dependency> = manifest_dependencies(text, "package.blood")
+    assert deps.len() == 2u64
+    assert !deps[0].test_only
+    assert deps[1].test_only
+}
+
+test "module dependency table" {
+    assert module_edge_allowed("auth", "core")
+    assert !module_edge_allowed("core", "auth")
+    assert module_edge_allowed("restore", "core")
+    assert !module_edge_allowed("restore", "engine")
+}

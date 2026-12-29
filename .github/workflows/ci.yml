@@ -1,0 +1,70 @@
+name: CI
+
+# Toolchain contract (no Docker, Node/npm, or project install script):
+#   * Blood 0.0.26, linux-x86_64 archive, SHA-256 below.
+#   * Clang and LLD 22.1.8 are the validated local setup.  A compatible
+#     Clang 16+ installation may be supplied by the CI image; set BLOOD_CC
+#     and BLOOD_WASM_LD to absolute paths when it is not on PATH.
+#   * BLOOD_DB and BLOOD_PKG_CACHE are runner-temp paths, never repository
+#     state.  The verify command itself is offline.
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    env:
+      BLOOD_VERSION: "0.0.26"
+      BLOOD_SHA256: "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6"
+      BLOOD_CC: clang
+      BLOOD_WASM_LD: wasm-ld
+      BLOOD_DB: ${{ runner.temp }}/radyard-blood-db
+      BLOOD_PKG_CACHE: ${{ runner.temp }}/radyard-blood-pkgs
+      BLOOD_OFFLINE: "1"
+      BLOOD_TOOLCHAIN_AUTO: "0"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned Blood archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$(uname -m)" != "x86_64" ]; then
+            echo "::error::this workflow pins the linux-x86_64 Blood archive; set up BLOOD explicitly for other hosts"
+            exit 1
+          fi
+          archive="$RUNNER_TEMP/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz"
+          curl --fail --location --retry 3 --max-time 180 \
+            "https://github.com/anomalyco/blood/releases/download/v${BLOOD_VERSION}/blood-${BLOOD_VERSION}-linux-x86_64.tar.gz" \
+            -o "$archive"
+          echo "${BLOOD_SHA256}  ${archive}" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/blood-toolchain"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/blood-toolchain"
+          echo "$RUNNER_TEMP/blood-toolchain" >> "$GITHUB_PATH"
+          blood --version
+
+      - name: Install Clang and LLD
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld
+
+      - name: Check Clang and LLD setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v "$BLOOD_CC"
+          command -v "$BLOOD_WASM_LD"
+          "$BLOOD_CC" --version
+          "$BLOOD_WASM_LD" --version
+
+      - name: Verify without GPU or network
+        shell: bash
+        run: make verify

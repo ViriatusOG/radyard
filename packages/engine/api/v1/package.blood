@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.engine.api.v1"
+    src: "."
+    test_deps: [Dep { name: "radyard.engine.fake", caps: [] }]
+    caps: []
+}

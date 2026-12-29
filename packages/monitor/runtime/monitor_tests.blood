@@ -1,0 +1,7 @@
+namespace radyard.monitor.runtime
+
+test "monitor runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.monitor.api.v1.MonitorService.status() is .Unimplemented
+    }
+}

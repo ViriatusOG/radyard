@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Radyard · Option C — Terminal workspace</title>
+  <style>
+    :root {
+      color-scheme: dark; --bg: #101411; --panel: #171d18; --panel-2: #202820;
+      --text: #e3ebdc; --muted: #93a18c; --line: #334034; --accent: #b7e66b;
+      --accent-2: #8bd3e8; --good: #9ce3a5; --warn: #e7c76d; --bad: #ee9b9b; --input: #111713;
+    }
+    body:has(#theme-toggle:checked) {
+      color-scheme: light; --bg: #f3f5ef; --panel: #ffffff; --panel-2: #e9eee3;
+      --text: #243022; --muted: #627058; --line: #d2dccd; --accent: #397522;
+      --accent-2: #17667c; --good: #217142; --warn: #8a6414; --bad: #a33e3e; --input: #f8faf5;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace; }
+    a { color: inherit; text-decoration: none; }
+    button, input, select { font: inherit; }
+    button, .button { display: inline-block; border: 1px solid var(--line); border-radius: 3px; padding: 7px 10px; background: var(--panel-2); color: var(--text); cursor: pointer; }
+    button:hover, .button:hover { border-color: var(--accent); color: var(--accent); }
+    .theme-switch { position: fixed; opacity: 0; pointer-events: none; }
+    .skip { position: absolute; left: -9999px; }
+    .skip:focus { left: 12px; top: 12px; z-index: 5; background: var(--panel); padding: 8px; }
+    .page { max-width: 1420px; margin: 0 auto; padding: 14px 20px 32px; }
+    .topline { display: flex; justify-content: space-between; align-items: center; gap: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--line); color: var(--muted); }
+    .brand { display: flex; align-items: center; gap: 9px; color: var(--text); font-size: 17px; font-weight: 800; letter-spacing: -.04em; }
+    .brand-mark { display: grid; place-items: center; width: 27px; height: 27px; border: 1px solid var(--accent); color: var(--accent); }
+    .brand small { display: block; color: var(--muted); font-size: 9px; font-weight: 500; letter-spacing: .1em; }
+    .topline-tools { display: flex; align-items: center; gap: 12px; }
+    .sample { color: var(--accent-2); }
+    .theme-control { display: flex; align-items: center; gap: 7px; cursor: pointer; white-space: nowrap; }
+    .toggle-track { width: 29px; height: 16px; border: 1px solid var(--line); position: relative; }
+    .toggle-track::after { content: ""; position: absolute; width: 10px; height: 10px; background: var(--accent); top: 2px; left: 2px; transition: transform .15s; }
+    body:has(#theme-toggle:checked) .toggle-track::after { transform: translateX(13px); }
+    nav { display: flex; flex-wrap: wrap; gap: 0; margin: 12px 0 20px; border: 1px solid var(--line); width: fit-content; }
+    nav a { padding: 8px 13px; border-right: 1px solid var(--line); color: var(--muted); }
+    nav a:last-child { border-right: 0; }
+    nav a:first-child, nav a:hover { background: var(--panel-2); color: var(--accent); }
+    section { scroll-margin-top: 14px; padding: 16px 0 22px; }
+    section + section { border-top: 1px dashed var(--line); }
+    .section-head { display: flex; justify-content: space-between; align-items: start; gap: 16px; margin-bottom: 14px; }
+    .eyebrow { margin: 0 0 4px; color: var(--accent); font-size: 10px; font-weight: 800; letter-spacing: .12em; text-transform: uppercase; }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 { font-size: 25px; letter-spacing: -.05em; margin-bottom: 5px; }
+    h2 { font-size: 21px; letter-spacing: -.04em; margin-bottom: 5px; }
+    h3 { font-size: 13px; margin-bottom: 5px; }
+    .section-head p:last-child, .muted { color: var(--muted); }
+    .section-head p:last-child { margin-bottom: 0; }
+    .status-pill, .badge { display: inline-block; border: 1px solid var(--line); border-radius: 2px; padding: 3px 7px; font-size: 10px; font-weight: 700; white-space: nowrap; }
+    .status-pill { color: var(--good); border-color: var(--good); }
+    .badge { color: var(--muted); } .badge.good { color: var(--good); border-color: var(--good); } .badge.warn { color: var(--warn); border-color: var(--warn); } .badge.bad { color: var(--bad); border-color: var(--bad); }
+    .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 7px; margin-bottom: 10px; }
+    .stat, .panel, .gpu { background: var(--panel); border: 1px solid var(--line); border-radius: 3px; }
+    .stat { padding: 10px 12px; }
+    .stat span { display: block; color: var(--muted); font-size: 10px; text-transform: uppercase; }
+    .stat strong { display: block; color: var(--accent); font-size: 18px; margin: 3px 0 1px; }
+    .stat small { color: var(--muted); font-size: 10px; }
+    .gpu-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+    .gpu { padding: 12px; }
+    .gpu-top, .panel-head, .model-row, .restore { display: flex; justify-content: space-between; align-items: start; gap: 9px; }
+    .gpu-top h3 { margin: 0; }
+    .pci { color: var(--accent-2); font-size: 10px; }
+    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; margin: 12px 0; }
+    .metric { padding: 7px; background: var(--panel-2); }
+    .metric span { display: block; color: var(--muted); font-size: 9px; text-transform: uppercase; }
+    .metric strong { display: block; margin-top: 3px; font-size: 12px; }
+    .model-list { display: grid; gap: 5px; margin-top: 9px; }
+    .model-row { align-items: center; padding: 6px 0; border-top: 1px solid var(--line); font-size: 11px; }
+    .model-row span:last-child { color: var(--muted); text-align: right; }
+    .panel { padding: 13px; margin-bottom: 9px; }
+    .panel-head { margin-bottom: 10px; }
+    .panel-head h3 { margin: 0; }
+    .panel-head p { margin: 3px 0 0; color: var(--muted); font-size: 10px; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; text-align: left; }
+    th { color: var(--muted); font-size: 9px; text-transform: uppercase; letter-spacing: .06em; }
+    th, td { padding: 8px 6px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    td { font-size: 11px; }
+    tr:last-child td { border-bottom: 0; }
+    .search-row { display: flex; gap: 6px; margin-bottom: 9px; }
+    input, select { width: 100%; border: 1px solid var(--line); border-radius: 2px; background: var(--input); color: var(--text); padding: 8px; }
+    input::placeholder { color: var(--muted); }
+    input[readonly] { color: var(--accent); }
+    .search-row input { flex: 1; }
+    .split { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: 9px; align-items: start; }
+    .field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .field { display: grid; gap: 4px; color: var(--muted); font-size: 10px; }
+    .field.wide { grid-column: 1 / -1; }
+    .diff, pre { margin: 9px 0 0; padding: 10px; overflow-x: auto; border: 1px solid var(--line); background: var(--input); color: var(--muted); font: 11px/1.55 ui-monospace, SFMono-Regular, Consolas, monospace; }
+    pre { color: var(--text); }
+    .diff .minus { color: var(--bad); } .diff .plus { color: var(--good); }
+    .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
+    .compat { display: grid; gap: 6px; }
+    .compat-row { display: grid; grid-template-columns: 1.2fr 1fr auto; gap: 8px; align-items: center; padding: 9px; border: 1px solid var(--line); }
+    .compat-row strong { display: block; } .compat-row small { color: var(--muted); }
+    .restore-list { display: grid; gap: 2px; }
+    .restore { align-items: center; padding: 9px 0; border-bottom: 1px solid var(--line); }
+    .restore:last-child { border-bottom: 0; }
+    .restore strong { display: block; } .restore small { color: var(--muted); }
+    .copy-field { display: grid; gap: 4px; margin: 9px 0; color: var(--muted); font-size: 10px; }
+    footer { margin-top: 18px; padding-top: 12px; border-top: 1px dashed var(--line); color: var(--muted); font-size: 10px; }
+    @media (max-width: 980px) { .gpu-grid { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, 1fr); } .split { grid-template-columns: 1fr; } }
+    @media (max-width: 620px) { .page { padding: 10px 12px 24px; } .topline, .section-head { display: block; } .topline-tools { margin-top: 12px; flex-wrap: wrap; } nav { width: 100%; } nav a { flex: 1; text-align: center; } .stats, .gpu-grid { grid-template-columns: 1fr; } .section-head .status-pill { margin-top: 10px; } .field-grid { grid-template-columns: 1fr; } .compat-row { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <input class="theme-switch" type="checkbox" id="theme-toggle" aria-label="Use light theme">
+  <a class="skip" href="#dashboard">Skip to dashboard</a>
+  <div class="page">
+    <header class="topline"><a class="brand" href="#dashboard"><span class="brand-mark">R</span><span>Radyard<small>TERMINAL WORKSPACE · C</small></span></a><div class="topline-tools"><span class="sample">// placeholder data · no backend</span><label class="theme-control" for="theme-toggle"><span>Light theme</span><span class="toggle-track" aria-hidden="true"></span></label></div></header>
+    <nav aria-label="Primary navigation"><a href="#dashboard">dashboard</a><a href="#models">models+presets</a><a href="#updates">updates+restore</a><a href="#api">api+connect</a></nav>
+
+    <section id="dashboard">
+      <div class="section-head"><div><p class="eyebrow">01 / fleet.status</p><h1>GPU rig / overview</h1><p>Compact telemetry for operators who want the important numbers first.</p></div><span class="status-pill">● engine: healthy</span></div>
+      <div class="stats"><div class="stat"><span>cards</span><strong>03</strong><small>sample inventory</small></div><div class="stat"><span>loaded_models</span><strong>02</strong><small>one card parked</small></div><div class="stat"><span>throughput</span><strong>42 tok/s</strong><small>aggregate estimate</small></div><div class="stat"><span>alerts</span><strong>00</strong><small>last check: now</small></div></div>
+      <div class="gpu-grid">
+        <article class="gpu"><div class="gpu-top"><div><h3>GPU 06:00.0</h3><span class="pci">24GB sample / active</span></div><span class="badge good">loaded</span></div><div class="metrics"><div class="metric"><span>vram</span><strong>18.4/24 GB</strong></div><div class="metric"><span>temp</span><strong>61°C</strong></div><div class="metric"><span>power</span><strong>148 W</strong></div></div><div class="model-list"><div class="model-row"><span>Qwen2.5-7B-Instruct</span><span>72% util</span></div><div class="model-row"><span>active_requests</span><span>03</span></div></div></article>
+        <article class="gpu"><div class="gpu-top"><div><h3>GPU 0c:00.0</h3><span class="pci">16GB sample / active</span></div><span class="badge good">loaded</span></div><div class="metrics"><div class="metric"><span>vram</span><strong>11.2/16 GB</strong></div><div class="metric"><span>temp</span><strong>58°C</strong></div><div class="metric"><span>power</span><strong>132 W</strong></div></div><div class="model-list"><div class="model-row"><span>Llama-3.1-8B</span><span>54% util</span></div><div class="model-row"><span>active_requests</span><span>01</span></div></div></article>
+        <article class="gpu"><div class="gpu-top"><div><h3>GPU 0f:00.0</h3><span class="pci">16GB sample / standby</span></div><span class="badge warn">parked</span></div><div class="metrics"><div class="metric"><span>vram</span><strong>1.8/16 GB</strong></div><div class="metric"><span>temp</span><strong>42°C</strong></div><div class="metric"><span>power</span><strong>38 W</strong></div></div><div class="model-list"><div class="model-row"><span>no_loaded_model</span><span>ready</span></div><div class="model-row"><span>headroom</span><span>14.2 GB</span></div></div></article>
+      </div>
+      <div class="panel" style="margin-top:9px"><div class="panel-head"><div><h3>engine.status</h3><p>Radiance 2.14.0 · ABI 54 · radiance-ktq 0.7.16 · uptime 6d 04h</p></div><a class="button" href="#updates">view update set →</a></div><div class="compat-row"><div><strong>● /health passing</strong><small>plugins loaded: 1 compatible set</small></div><div><small>model controls</small><strong>load / park / unload available</strong></div><span class="badge good">nominal</span></div></div>
+    </section>
+
+    <section id="models">
+      <div class="section-head"><div><p class="eyebrow">02 / catalog + config</p><h2>models &amp; presets</h2><p>Search the catalog, inspect local weights, and review the YAML candidate.</p></div><span class="badge">sample data</span></div>
+      <div class="split">
+        <div>
+          <div class="panel"><div class="panel-head"><div><h3>hugging_face.search</h3><p>Download candidates are pinned by revision and checksum-verified.</p></div></div><div class="search-row"><input aria-label="Search Hugging Face" placeholder="search models…" value="Qwen2.5 7B Instruct"><a class="button" href="#models">search</a></div><div class="table-wrap"><table><thead><tr><th>result</th><th>format / size</th><th>fit</th></tr></thead><tbody><tr><td><strong>Qwen/Qwen2.5-7B-Instruct</strong><br><span class="muted">Apache-2.0</span></td><td>GGUF q4_K_M<br>4.7 GB</td><td><span class="badge good">fits · 2 cards</span></td></tr><tr><td><strong>unsloth/Llama-3.1-8B-Instruct</strong><br><span class="muted">Apache-2.0</span></td><td>checkpoint<br>16.0 GB</td><td><span class="badge warn">estimate</span></td></tr></tbody></table></div></div>
+          <div class="panel"><div class="panel-head"><div><h3>local.library</h3><p>2 models · 20.7 GB on disk</p></div></div><div class="table-wrap"><table><thead><tr><th>model</th><th>presets</th><th>state</th><th></th></tr></thead><tbody><tr><td>Qwen2.5-7B-Instruct</td><td>balanced, long-context</td><td><span class="badge good">loaded</span></td><td><a href="#models">inspect</a></td></tr><tr><td>Llama-3.1-8B</td><td>default</td><td><span class="badge good">loaded</span></td><td><a href="#models">inspect</a></td></tr><tr><td>Qwen2.5-Coder-3B</td><td>coding</td><td><span class="badge">unloaded</span></td><td><a href="#models">load</a></td></tr></tbody></table></div></div>
+        </div>
+        <div>
+          <details class="panel" open><summary class="panel-head" style="cursor:pointer"><div><h3>preset.editor / balanced-v2</h3><p>Click to collapse · typed schema fields</p></div><span class="badge warn">draft</span></summary><div class="field-grid"><label class="field">context_length<input value="8192"></label><label class="field">tensor_parallel<input value="2" readonly></label><label class="field">cards<select><option>06:00.0 + 0c:00.0</option></select></label><label class="field">vram_headroom<input value="2048 MiB"></label><label class="field wide">sampling<input value="temperature 0.7 · top_p 0.9"></label></div><div class="actions"><button type="button">validate</button><button type="button">save draft</button></div></details>
+          <details class="panel" open><summary class="panel-head" style="cursor:pointer"><div><h3>yaml.diff / candidate</h3><p>Click to collapse · dry-run check passed</p></div><span class="badge good">ready</span></summary><pre class="diff"><code><span class="minus">- context_length: 4096</span>
+<span class="plus">+ context_length: 8192</span>
+  tensor_parallel: 2
+<span class="minus">- temperature: 0.8</span>
+<span class="plus">+ temperature: 0.7</span>
+  vram_headroom_mib: 2048</code></pre><div class="actions"><a class="button" href="#updates">apply + hot reload →</a></div></details>
+        </div>
+      </div>
+    </section>
+
+    <section id="updates">
+      <div class="section-head"><div><p class="eyebrow">03 / safe_changes</p><h2>updates &amp; restore</h2><p>Engine and plugins stay matched; every change has a health-gated recovery path.</p></div><span class="badge good">last_known_good: yes</span></div>
+      <div class="split">
+        <div class="panel"><div class="panel-head"><div><h3>compatibility.set</h3><p>ABI 54 current · incompatible candidates remain inactive</p></div></div><div class="compat"><div class="compat-row"><div><strong>Radiance 2.14.0</strong><small>ABI 54 / installed</small></div><div><small>source_changed</small><strong>2026-12-28</strong></div><span class="badge good">current</span></div><div class="compat-row"><div><strong>radiance-ktq 0.7.16</strong><small>ABI 54 / installed</small></div><div><small>target</small><strong>gfx1201 sample</strong></div><span class="badge good">matched</span></div><div class="compat-row"><div><strong>radiance-ktq 0.8.0</strong><small>ABI 55 / candidate</small></div><div><small>blocked_reason</small><strong>needs engine 2.15.0</strong></div><span class="badge bad">blocked</span></div></div><div class="actions"><button type="button">review update</button><button type="button">keep set</button></div></div>
+        <div class="panel"><div class="panel-head"><div><h3>restore_points</h3><p>Snapshots reference model revisions; restores are atomic.</p></div></div><div class="restore-list"><div class="restore"><div><strong>before_config_apply</strong><small>2026-12-29 08:42 UTC / last known good</small></div><button type="button">rollback now</button></div><div class="restore"><div><strong>engine_2.14.0</strong><small>2026-12-28 19:10 UTC / verified</small></div><button type="button">restore</button></div><div class="restore"><div><strong>manual_checkpoint</strong><small>2026-12-27 16:25 UTC / verified</small></div><button type="button">restore</button></div></div><div class="actions"><button type="button">create snapshot</button><a class="button" href="#api">export backup →</a></div></div>
+      </div>
+    </section>
+
+    <section id="api">
+      <div class="section-head"><div><p class="eyebrow">04 / gateway.access</p><h2>API keys / connect an app</h2><p>Copy a scoped key and connection example into your application.</p></div><span class="badge">key shown once</span></div>
+      <div class="split">
+        <div class="panel"><div class="panel-head"><div><h3>connect / local-chat</h3><p>Placeholder credentials for this static prototype.</p></div><span class="badge good">active</span></div><label class="copy-field">base_url<input readonly value="http://127.0.0.1:8080/v1" aria-label="Copyable base URL"></label><label class="copy-field">api_key<input readonly value="rd_mock_local_chat_7f3a9c2e" aria-label="Copyable API key"></label><pre><code>curl http://127.0.0.1:8080/v1/models \
+  -H "Authorization: Bearer rd_mock_local_chat_7f3a9c2e"</code></pre><div class="actions"><button type="button">copy curl</button><a class="button" href="#api">test connection →</a></div></div>
+        <div class="panel"><div class="panel-head"><div><h3>key.policy</h3><p>Hashed at rest · prompts not stored by default</p></div></div><div class="table-wrap"><table><tbody><tr><td>allowed_models</td><td><strong>Qwen2.5-7B, Llama-3.1-8B</strong></td></tr><tr><td>rate_limit</td><td>120 requests / minute</td></tr><tr><td>concurrency</td><td>4 active requests</td></tr><tr><td>expiry</td><td>2027-01-29 / 30 days</td></tr><tr><td>storage</td><td>hashed</td></tr></tbody></table><div class="actions"><button type="button">create key</button><button type="button">revoke</button></div></div></div>
+      </div>
+    </section>
+    <footer>Radyard option C · Static HTML/CSS mockup · No backend, external assets, or application code. All values are realistic placeholders.</footer>
+  </div>
+</body>
+</html>

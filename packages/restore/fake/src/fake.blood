@@ -1,0 +1,6 @@
+namespace radyard.restore.fake
+
+/// Deterministic in-memory contract layer; no host or persistent state is required.
+pub layer Fake: radyard.restore.api.v1.RestoreService {
+    fn status() -> radyard.restore.api.v1.OperationStatus { .Simulated }
+}

@@ -1,0 +1,7 @@
+namespace radyard.benchmark.runtime
+
+test "benchmark runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.benchmark.api.v1.BenchmarkService.status() is .Unimplemented
+    }
+}

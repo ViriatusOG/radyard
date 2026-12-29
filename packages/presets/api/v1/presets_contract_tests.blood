@@ -1,0 +1,7 @@
+namespace radyard.presets.api.v1
+
+test "presets api v1 simulated contract" {
+    provide { radyard.presets.fake.Fake } {
+        assert PresetService.status() is .Simulated
+    }
+}

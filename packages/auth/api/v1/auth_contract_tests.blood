@@ -1,0 +1,7 @@
+namespace radyard.auth.api.v1
+
+test "auth api v1 simulated contract" {
+    provide { radyard.auth.fake.Fake } {
+        assert AuthService.status() is .Simulated
+    }
+}

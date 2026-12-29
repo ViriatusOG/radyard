@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.updates.fake"
+    src: "."
+    deps: [Dep { name: "radyard.updates.api.v1", caps: [] }]
+    caps: []
+}

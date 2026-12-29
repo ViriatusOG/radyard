@@ -1,0 +1,6 @@
+namespace radyard.gateway.fake
+
+/// Deterministic in-memory contract layer; no host or persistent state is required.
+pub layer Fake: radyard.gateway.api.v1.GatewayService {
+    fn status() -> radyard.gateway.api.v1.OperationStatus { .Simulated }
+}

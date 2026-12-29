@@ -1,0 +1,7 @@
+Package {
+    name: "radyard.radctl"
+    src: "src"
+    entry: "radyard.radctl.main"
+    deps: [Dep { name: "radyard.restore.api.v1", caps: [] }]
+    caps: []
+}

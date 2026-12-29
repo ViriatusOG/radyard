@@ -1,0 +1,6 @@
+namespace radyard.plugins.fake
+
+/// Deterministic in-memory contract layer; no host or persistent state is required.
+pub layer Fake: radyard.plugins.api.v1.PluginService {
+    fn status() -> radyard.plugins.api.v1.OperationStatus { .Simulated }
+}

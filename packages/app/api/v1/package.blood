@@ -1,0 +1,19 @@
+Package {
+    name: "radyard.app.api.v1"
+    src: "."
+    deps: [
+        Dep { name: "radyard.core.api.v1", caps: [] }
+        Dep { name: "radyard.auth.api.v1", caps: [] }
+        Dep { name: "radyard.gateway.api.v1", caps: [] }
+        Dep { name: "radyard.engine.api.v1", caps: [] }
+        Dep { name: "radyard.models.api.v1", caps: [] }
+        Dep { name: "radyard.presets.api.v1", caps: [] }
+        Dep { name: "radyard.plugins.api.v1", caps: [] }
+        Dep { name: "radyard.updates.api.v1", caps: [] }
+        Dep { name: "radyard.restore.api.v1", caps: [] }
+        Dep { name: "radyard.benchmark.api.v1", caps: [] }
+        Dep { name: "radyard.harness.api.v1", caps: [] }
+        Dep { name: "radyard.monitor.api.v1", caps: [] }
+    ]
+    caps: []
+}

@@ -1,0 +1,7 @@
+namespace radyard.plugins.runtime
+
+test "plugins runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.plugins.api.v1.PluginService.status() is .Unimplemented
+    }
+}

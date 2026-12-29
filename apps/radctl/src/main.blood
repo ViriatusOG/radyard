@@ -1,0 +1,12 @@
+namespace radyard.radctl
+
+/// Minimal SSH/CLI restore composition root; restore remains explicitly unimplemented.
+pub layer CompositionRoot: radyard.restore.api.v1.RestoreService {
+    fn status() -> radyard.restore.api.v1.OperationStatus { .Unimplemented }
+}
+
+pub fn main() -> u8 {
+    provide { CompositionRoot } {
+        if radyard.restore.api.v1.RestoreService.status() is .Ready { 0 } else { 2 }
+    }
+}

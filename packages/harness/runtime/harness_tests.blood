@@ -1,0 +1,7 @@
+namespace radyard.harness.runtime
+
+test "harness runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.harness.api.v1.HarnessService.status() is .Unimplemented
+    }
+}

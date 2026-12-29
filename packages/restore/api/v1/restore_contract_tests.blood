@@ -1,0 +1,7 @@
+namespace radyard.restore.api.v1
+
+test "restore api v1 simulated contract" {
+    provide { radyard.restore.fake.Fake } {
+        assert RestoreService.status() is .Simulated
+    }
+}

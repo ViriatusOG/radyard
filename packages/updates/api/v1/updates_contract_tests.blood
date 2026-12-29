@@ -1,0 +1,7 @@
+namespace radyard.updates.api.v1
+
+test "updates api v1 simulated contract" {
+    provide { radyard.updates.fake.Fake } {
+        assert UpdateService.status() is .Simulated
+    }
+}

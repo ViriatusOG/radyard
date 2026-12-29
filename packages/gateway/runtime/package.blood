@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.gateway"
+    src: "."
+    deps: [Dep { name: "radyard.gateway.api.v1", caps: [] }]
+    caps: []
+}

@@ -1,0 +1,5 @@
+Package {
+    name: "radyard.auth.argon2"
+    src: "."
+    caps: []
+}

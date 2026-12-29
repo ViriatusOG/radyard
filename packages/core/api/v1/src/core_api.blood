@@ -1,0 +1,14 @@
+namespace radyard.core.api.v1
+
+/// Phase 1 contract status. Implementations must not report Ready until their operation exists.
+@derive(Copy, Eq, Show)
+pub enum OperationStatus {
+    Ready
+    Unimplemented
+    Simulated
+}
+
+/// Version 1 core contract probe; the full core services are added with their implementations.
+pub service CoreApi {
+    fn status() -> OperationStatus
+}

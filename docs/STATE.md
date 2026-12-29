@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Phase 0 — research checkpoint committed; awaiting user approval. Formal application `make verify` and production release gates remain.
+Phase 1 — workspace skeleton checkpoint committed; awaiting user approval. Phase 0 checkpoint `ee25bc785a24704505e33b30493813ef9ec94e62` and Option B design are approved by the user.
 
 ## Repository rules
 
@@ -31,11 +31,16 @@ Phase 0 — research checkpoint committed; awaiting user approval. Formal applic
 - Consolidated the release-gate report with backup size/contention qualifications and cleartext-only network limitations.
 - Passed clean-upstream native full suites: YAML 27/27 and diff 25/25, both exit 0.
 - Committed the Phase 0 research checkpoint on `next`.
+- Approved the Phase 0 checkpoint and conditional Blood recommendation on 2026-12-29; started Phase 1.
+- Completed the acyclic module architecture and three static mockups; user selected Option B — Editorial workspace and approved it in `docs/DESIGN.md`.
+- Created the 13-module Blood workspace skeleton with versioned APIs, runtimes, fakes, migrations, composition roots, and contract tests.
+- Added CI, a Blood architecture checker, and a no-GPU `make verify` gate.
+- Passed integrated Phase 1 verification: architecture check, `blood check`, and 31/31 tests; server and radctl binaries build and intentionally exit 2 as unimplemented skeletons.
 
 ## Next
 
-- Await user approval of the Phase 0 checkpoint and Blood recommendation.
-- After approval, start Phase 1 architecture, UI mockups, workspace skeleton, CI, and fakes; do not promote to `main` without `make verify` and approval.
+- Await user approval of the Phase 1 checkpoint.
+- After approval, start Phase 2 `core`, `auth`, and the approved `web` shell with first-run setup; do not promote to `main` without `make verify` and approval.
 
 ## User confirmation
 
@@ -47,6 +52,8 @@ Phase 0 — research checkpoint committed; awaiting user approval. Formal applic
 - Research clones and mirrors live under `.research/`, which is gitignored so large offline sources do not pollute the project commit.
 - No Docker, Node/npm runtime, install script, or data deletion has been used in Phase 0. One approved sudo Clang/LLD installation was attempted but failed because the container has `no new privileges` enabled.
 - Phase 0 will stop for user approval before architecture, mockups, or application code.
+- Phase 1 uses server-rendered HTML + HTMX + embedded JS/CSS as the default web approach, with `ui.web` optional pending browser/portability gates.
+- Option B — Editorial workspace is the approved design: light default theme, top navigation, medium density, semantic server-rendered HTML.
 
 ## Known gaps
 
@@ -57,4 +64,4 @@ Phase 0 — research checkpoint committed; awaiting user approval. Formal applic
 - AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
 - Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
 - GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
-- The application has no `Makefile` or `make verify` target yet; formal phase exit and promotion remain pending the Phase 1 workspace/test skeleton.
+- Production modules remain explicit `Unimplemented` skeletons; migrations are placeholders and have not been applied. Real Radiance/Hugging Face integration, GPU, browser E2E, portable packaging, and production feature tests remain future work.

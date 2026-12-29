@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.monitor.api.v1"
+    src: "."
+    test_deps: [Dep { name: "radyard.monitor.fake", caps: [] }]
+    caps: []
+}

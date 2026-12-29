@@ -1,0 +1,9 @@
+namespace radyard.auth.argon2
+
+/// Phase 1 boundary for the future isolated libargon2 FFI; no cryptographic operation is claimed.
+@derive(Copy, Eq, Show)
+pub enum Argon2Status {
+    Unimplemented
+}
+
+pub fn status() -> Argon2Status { .Unimplemented }

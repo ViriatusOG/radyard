@@ -1,0 +1,7 @@
+namespace radyard.benchmark.api.v1
+
+test "benchmark api v1 simulated contract" {
+    provide { radyard.benchmark.fake.Fake } {
+        assert BenchmarkService.status() is .Simulated
+    }
+}

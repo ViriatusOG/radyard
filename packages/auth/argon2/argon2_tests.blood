@@ -1,0 +1,5 @@
+namespace radyard.auth.argon2
+
+test "argon2 boundary is explicitly unimplemented" {
+    assert status() is .Unimplemented
+}

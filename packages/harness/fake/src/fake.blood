@@ -1,0 +1,6 @@
+namespace radyard.harness.fake
+
+/// Deterministic in-memory contract layer; no host or persistent state is required.
+pub layer Fake: radyard.harness.api.v1.HarnessService {
+    fn status() -> radyard.harness.api.v1.OperationStatus { .Simulated }
+}

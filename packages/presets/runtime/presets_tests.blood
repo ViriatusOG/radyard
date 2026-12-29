@@ -1,0 +1,7 @@
+namespace radyard.presets.runtime
+
+test "presets runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.presets.api.v1.PresetService.status() is .Unimplemented
+    }
+}

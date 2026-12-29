@@ -1,0 +1,7 @@
+namespace radyard.gateway.api.v1
+
+test "gateway api v1 simulated contract" {
+    provide { radyard.gateway.fake.Fake } {
+        assert GatewayService.status() is .Simulated
+    }
+}

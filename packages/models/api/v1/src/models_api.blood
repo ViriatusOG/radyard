@@ -1,0 +1,10 @@
+namespace radyard.models.api.v1
+
+/// Phase 1 contract status; no operation is silently reported as ready.
+@derive(Copy, Eq, Show)
+pub enum OperationStatus { Ready, Unimplemented, Simulated }
+
+/// Version 1 Hugging Face search, downloads, and local model library contract probe; full operations are added with their implementations.
+pub service ModelService {
+    fn status() -> OperationStatus
+}

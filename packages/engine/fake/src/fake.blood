@@ -1,0 +1,12 @@
+namespace radyard.engine.fake
+
+// Minimal fake Radiance server skeleton: simulated state only, with no HTTP socket or GPU.
+@derive(Copy, Eq, Show)
+pub enum FakeRadianceStatus { Offline, Healthy }
+
+pub fn fake_radiance_status() -> FakeRadianceStatus { .Healthy }
+
+/// Deterministic in-memory contract layer; simulated Radiance responses are not live integration.
+pub layer Fake: radyard.engine.api.v1.EngineService {
+    fn status() -> radyard.engine.api.v1.OperationStatus { .Simulated }
+}

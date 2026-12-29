@@ -1,0 +1,7 @@
+namespace radyard.engine.api.v1
+
+test "engine api v1 simulated contract" {
+    provide { radyard.engine.fake.Fake } {
+        assert EngineService.status() is .Simulated
+    }
+}

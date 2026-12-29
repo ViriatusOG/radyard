@@ -1,0 +1,28 @@
+# Radyard
+
+Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server. This repository is currently in the Phase 1 architecture and workspace-skeleton stage; it is not a production release.
+
+## Approved direction
+
+- Backend and tooling: Blood, with server-rendered HTML + HTMX + embedded JS/CSS as the default web approach. Blood `ui.web` remains optional.
+- Engine baseline researched: Radiance 2.14.0 / plugin ABI 54 and radiance-ktq `ktq-2.14.0-r0.7.16`.
+- Preferred host baseline, subject to hardware validation: Ubuntu 24.04.5 LTS + HWE 7.0 + exact ROCm 10.1.0.
+- GitHub repository: `https://github.com/ViriatusOG/radyard`.
+
+## Documentation
+
+- [Build brief](docs/BRIEF.md)
+- [Phase 0 findings](docs/FINDINGS.md)
+- [Architecture](docs/ARCHITECTURE.md)
+- [Approved UI design](docs/DESIGN.md)
+- [UI mockup comparison](docs/mockups/README.md)
+- [Dependencies](docs/DEPENDENCIES.md)
+- [Project state](docs/STATE.md)
+
+## Branch and release rules
+
+All phase work, commits, and pushes belong on `next`. `main` is production-ready only and is never pushed or force-pushed directly. Promotion requires a passing `make verify` and user approval. Production releases use Semantic Versioning tags on `main`; `next` test builds use pre-release identifiers.
+
+## Current verification
+
+Phase 0 research and the Phase 1 workspace/design checkpoint are complete. The integrated `make verify` gate passed the architecture check, `blood check`, and 31/31 tests. Server and radctl skeleton binaries build and intentionally exit 2 because their operations are not implemented yet. No application runtime, hardware, browser E2E, or production release pass is claimed yet.

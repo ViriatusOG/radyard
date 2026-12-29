@@ -1,0 +1,7 @@
+namespace radyard.restore.runtime
+
+test "restore runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.restore.api.v1.RestoreService.status() is .Unimplemented
+    }
+}

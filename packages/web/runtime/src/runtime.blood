@@ -1,0 +1,11 @@
+namespace radyard.web.runtime
+
+/// Live composition placeholder; no web route is claimed to be implemented.
+pub layer Runtime: radyard.web.api.v1.WebRoutes {
+    fn status() -> radyard.web.api.v1.OperationStatus { .Unimplemented }
+}
+
+/// Web uses application behavior only through the public app façade.
+pub fn app_dashboard_status() -> radyard.app.api.v1.OperationStatus needs { radyard.app.api.v1.AppApi } {
+    radyard.app.api.v1.AppApi.dashboard()
+}

@@ -1,0 +1,7 @@
+namespace radyard.plugins.api.v1
+
+test "plugins api v1 simulated contract" {
+    provide { radyard.plugins.fake.Fake } {
+        assert PluginService.status() is .Simulated
+    }
+}

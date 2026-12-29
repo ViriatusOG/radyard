@@ -1,0 +1,7 @@
+namespace radyard.auth.runtime
+
+test "auth runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.auth.api.v1.AuthService.status() is .Unimplemented
+    }
+}

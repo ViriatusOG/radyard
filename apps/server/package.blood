@@ -1,0 +1,10 @@
+Package {
+    name: "radyard.server"
+    src: "src"
+    entry: "radyard.server.main"
+    deps: [
+        Dep { name: "radyard.app.api.v1", caps: [] }
+        Dep { name: "radyard.web.api.v1", caps: [] }
+    ]
+    caps: []
+}

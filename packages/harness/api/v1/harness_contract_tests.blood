@@ -1,0 +1,7 @@
+namespace radyard.harness.api.v1
+
+test "harness api v1 simulated contract" {
+    provide { radyard.harness.fake.Fake } {
+        assert HarnessService.status() is .Simulated
+    }
+}

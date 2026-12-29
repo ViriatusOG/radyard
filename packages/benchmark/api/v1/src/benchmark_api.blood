@@ -1,0 +1,10 @@
+namespace radyard.benchmark.api.v1
+
+/// Phase 1 contract status; no operation is silently reported as ready.
+@derive(Copy, Eq, Show)
+pub enum OperationStatus { Ready, Unimplemented, Simulated }
+
+/// Version 1 BetterBench runs, results, reports, and comparisons contract probe; full operations are added with their implementations.
+pub service BenchmarkService {
+    fn status() -> OperationStatus
+}

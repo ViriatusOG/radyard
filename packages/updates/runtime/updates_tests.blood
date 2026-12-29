@@ -1,0 +1,7 @@
+namespace radyard.updates.runtime
+
+test "updates runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.updates.api.v1.UpdateService.status() is .Unimplemented
+    }
+}

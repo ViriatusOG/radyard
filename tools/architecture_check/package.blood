@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.architecture_check"
+    entry: "radyard.architecture_check.main"
+    src: "."
+    caps: [.Fs, .Env, .Stdio]
+}

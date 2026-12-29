@@ -1,0 +1,6 @@
+namespace radyard.gateway.runtime
+
+/// Live composition placeholder: no host operation is claimed to have succeeded.
+pub layer Runtime: radyard.gateway.api.v1.GatewayService {
+    fn status() -> radyard.gateway.api.v1.OperationStatus { .Unimplemented }
+}

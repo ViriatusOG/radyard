@@ -1,0 +1,7 @@
+namespace radyard.core.runtime
+
+test "core runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.core.api.v1.CoreApi.status() is .Unimplemented
+    }
+}

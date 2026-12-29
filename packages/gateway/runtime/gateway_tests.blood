@@ -1,0 +1,7 @@
+namespace radyard.gateway.runtime
+
+test "gateway runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.gateway.api.v1.GatewayService.status() is .Unimplemented
+    }
+}

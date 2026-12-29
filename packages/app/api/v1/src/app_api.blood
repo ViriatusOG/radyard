@@ -1,0 +1,21 @@
+namespace radyard.app.api.v1
+
+/// Shared façade status; no workflow is claimed ready in Phase 1.
+@derive(Copy, Eq, Show)
+pub enum OperationStatus {
+    Ready
+    Unimplemented
+    Simulated
+}
+
+/// Public application façade used by web; module internals stay behind this contract.
+pub service AppApi {
+    fn dashboard() -> OperationStatus
+    fn models() -> OperationStatus
+    fn presets() -> OperationStatus
+    fn keys() -> OperationStatus
+    fn updates() -> OperationStatus
+    fn restore() -> OperationStatus
+    fn benchmark() -> OperationStatus
+    fn harness() -> OperationStatus
+}

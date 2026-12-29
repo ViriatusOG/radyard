@@ -1,0 +1,25 @@
+namespace radyard.app.api.v1
+
+layer ContractProbe: AppApi {
+    fn dashboard() -> OperationStatus { .Simulated }
+    fn models() -> OperationStatus { .Simulated }
+    fn presets() -> OperationStatus { .Simulated }
+    fn keys() -> OperationStatus { .Simulated }
+    fn updates() -> OperationStatus { .Simulated }
+    fn restore() -> OperationStatus { .Simulated }
+    fn benchmark() -> OperationStatus { .Simulated }
+    fn harness() -> OperationStatus { .Simulated }
+}
+
+test "app api v1 simulated contract" {
+    provide { ContractProbe } {
+        assert AppApi.dashboard() is .Simulated
+        assert AppApi.models() is .Simulated
+        assert AppApi.presets() is .Simulated
+        assert AppApi.keys() is .Simulated
+        assert AppApi.updates() is .Simulated
+        assert AppApi.restore() is .Simulated
+        assert AppApi.benchmark() is .Simulated
+        assert AppApi.harness() is .Simulated
+    }
+}

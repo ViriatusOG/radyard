@@ -1,0 +1,7 @@
+namespace radyard.engine.runtime
+
+test "engine runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.engine.api.v1.EngineService.status() is .Unimplemented
+    }
+}

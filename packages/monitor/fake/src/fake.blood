@@ -1,0 +1,6 @@
+namespace radyard.monitor.fake
+
+/// Deterministic in-memory contract layer; no host or persistent state is required.
+pub layer Fake: radyard.monitor.api.v1.MonitorService {
+    fn status() -> radyard.monitor.api.v1.OperationStatus { .Simulated }
+}

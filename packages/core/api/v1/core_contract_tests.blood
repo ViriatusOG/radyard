@@ -1,0 +1,7 @@
+namespace radyard.core.api.v1
+
+test "core api v1 simulated contract" {
+    provide { radyard.core.fake.Fake } {
+        assert CoreApi.status() is .Simulated
+    }
+}

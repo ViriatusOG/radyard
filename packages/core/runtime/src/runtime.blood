@@ -1,0 +1,6 @@
+namespace radyard.core.runtime
+
+/// Live composition placeholder: no host operation is claimed to have succeeded.
+pub layer Runtime: radyard.core.api.v1.CoreApi {
+    fn status() -> radyard.core.api.v1.OperationStatus { .Unimplemented }
+}

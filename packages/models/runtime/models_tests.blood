@@ -1,0 +1,7 @@
+namespace radyard.models.runtime
+
+test "models runtime is explicitly unimplemented" {
+    provide { Runtime } {
+        assert radyard.models.api.v1.ModelService.status() is .Unimplemented
+    }
+}

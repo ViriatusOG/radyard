@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.benchmark"
+    src: "."
+    deps: [Dep { name: "radyard.benchmark.api.v1", caps: [] }]
+    caps: []
+}

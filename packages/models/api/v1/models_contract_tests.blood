@@ -1,0 +1,7 @@
+namespace radyard.models.api.v1
+
+test "models api v1 simulated contract" {
+    provide { radyard.models.fake.Fake } {
+        assert ModelService.status() is .Simulated
+    }
+}

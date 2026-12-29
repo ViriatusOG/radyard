@@ -1,0 +1,6 @@
+namespace radyard.restore.runtime
+
+/// Live composition placeholder: no host operation is claimed to have succeeded.
+pub layer Runtime: radyard.restore.api.v1.RestoreService {
+    fn status() -> radyard.restore.api.v1.OperationStatus { .Unimplemented }
+}

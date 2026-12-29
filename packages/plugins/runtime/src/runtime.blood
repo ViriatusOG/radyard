@@ -1,0 +1,6 @@
+namespace radyard.plugins.runtime
+
+/// Live composition placeholder: no host operation is claimed to have succeeded.
+pub layer Runtime: radyard.plugins.api.v1.PluginService {
+    fn status() -> radyard.plugins.api.v1.OperationStatus { .Unimplemented }
+}

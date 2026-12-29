@@ -212,4 +212,4 @@ Production promotion requires a deliberately matched Blood compiler/std-store, n
 - Hardware tests: not run because no KFD/DRI devices are exposed.
 - Focused SQLite backup and real SSE/WebSocket gate probes: passed with the qualifications above; exact commands and logs are consolidated in `.research/blood-release-gates.md`.
 - Full native YAML/diff suites: clean-upstream `blood load` returned `ok: load`; YAML passed 27/27 and diff passed 25/25, both exit 0. Earlier VM timeout/budget results and the staged-workspace setup blockers remain recorded in `.research/native-*.log`.
-- No application workspace or `Makefile` exists yet, so no `make verify` pass is claimed. Formal phase exit remains subject to the brief's test gate; this commit is a research checkpoint with known gaps, not a production release.
+- At the Phase 0 checkpoint, no application workspace or `Makefile` existed, so no `make verify` pass was claimed. Phase 1 subsequently added the workspace and CI gate; the integrated `make verify` run passed the architecture check, `blood check`, and 31/31 tests on 2026-12-29. This does not change the Phase 0 research findings or constitute a production release.

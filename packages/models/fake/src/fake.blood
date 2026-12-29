@@ -1,0 +1,12 @@
+namespace radyard.models.fake
+
+// Minimal fake Hugging Face server skeleton: simulated state only, with no network or downloads.
+@derive(Copy, Eq, Show)
+pub enum FakeHuggingFaceStatus { Offline, Ready }
+
+pub fn fake_hugging_face_status() -> FakeHuggingFaceStatus { .Ready }
+
+/// Deterministic in-memory contract layer; simulated Hugging Face responses are not live integration.
+pub layer Fake: radyard.models.api.v1.ModelService {
+    fn status() -> radyard.models.api.v1.OperationStatus { .Simulated }
+}
