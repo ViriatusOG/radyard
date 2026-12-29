@@ -10,6 +10,10 @@ Package {
         Dep { name: "radyard.monitor.api.v1", caps: [] }
         Dep { name: "radyard.restore", caps: [.Clock] }
         Dep { name: "radyard.restore.api.v1", caps: [] }
+        Dep { name: "radyard.models", caps: [.Clock] }
+        Dep { name: "radyard.models.api.v1", caps: [] }
+        Dep { name: "radyard.presets", caps: [] }
+        Dep { name: "radyard.presets.api.v1", caps: [] }
         Dep { name: "radyard.web", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "radyard.auth", caps: [.Clock, .Random] }
         Dep { name: "radyard.auth.api.v1", caps: [] }
@@ -21,6 +25,8 @@ Package {
         Dep { name: "radyard.engine.fake", caps: [] }
         Dep { name: "radyard.monitor.fake", caps: [] }
         Dep { name: "radyard.restore.fake", caps: [.Clock] }
+        Dep { name: "radyard.models.fake", caps: [.Clock] }
+        Dep { name: "radyard.presets.fake", caps: [] }
     ]
     caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Env, .Stdio, .Tty]
 }

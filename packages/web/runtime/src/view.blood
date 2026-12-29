@@ -128,6 +128,7 @@ priv fn status_text(status: radyard.app.api.v1.OperationStatus) -> str {
         .Ready => "Ready",
         .Unimplemented => "Unimplemented",
         .Simulated => "Simulated",
+        .Unsupported => "Unsupported",
     }
 }
 
@@ -136,6 +137,7 @@ priv fn status_class(status: radyard.app.api.v1.OperationStatus) -> str {
         .Ready => "good",
         .Unimplemented => "warn",
         .Simulated => "warn",
+        .Unsupported => "bad",
     }
 }
 
@@ -284,14 +286,25 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<button type=\"submit\">Unload model</button></form></div></div>")
         },
         .Models => {
-            b.raw_trusted("<div class=\"panel\"><h3>Search Hugging Face</h3><p class=\"muted\">Search and download operations are not yet connected to the models module.</p><form method=\"post\" action=\"/models/search\" hx-post=\"/models/search\" hx-target=\"#main-content\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Search Hugging Face</h3><p class=\"muted\">Search results are labeled with the composed operation and persistence status.</p><form method=\"post\" action=\"/models/search\" hx-post=\"/models/search\" hx-target=\"#main-content\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"search-row\"><input name=\"query\" aria-label=\"Search Hugging Face\" placeholder=\"Search models…\"><button type=\"submit\">Search</button></div></form></div>")
+            b.raw_trusted("<div class=\"search-row\"><input name=\"query\" aria-label=\"Search Hugging Face\" placeholder=\"Search models…\"><input name=\"limit\" aria-label=\"Search limit\" inputmode=\"numeric\" value=\"10\"><button type=\"submit\">Search</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Queue a model download</h3><p class=\"muted\">A queued download is not a completed or durable library entry until its adapter verifies it.</p><form method=\"post\" action=\"/models/download\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Repository<input name=\"repo_id\" placeholder=\"org/model\" required></label><label class=\"field\">Commit<input name=\"commit\" placeholder=\"40-character revision\" required></label><label class=\"field wide\">File path<input name=\"file_path\" placeholder=\"model.rad\" required></label><label class=\"field\">Expected bytes<input name=\"expected_size_bytes\" inputmode=\"numeric\" required></label><label class=\"field\">Expected checksum<input name=\"expected_checksum\" required></label><label class=\"field\">Checksum<input name=\"checksum_algorithm\" value=\"blake3\"></label><label class=\"field\">Token scope<select name=\"token_scope\"><option value=\"server\">Server</option><option value=\"user\">User</option></select></label><label class=\"field\">User ID (optional)<input name=\"user_id\" inputmode=\"numeric\"></label><label class=\"field\">Gated<input name=\"gated\" type=\"checkbox\" value=\"true\"></label></div><div class=\"actions\"><button type=\"submit\">Queue download</button></div></form></div>")
         },
         .Presets => {
-            b.raw_trusted("<div class=\"panel\"><h3>Preset editor and YAML diff</h3><p class=\"muted\">Typed schema editing and dry-run validation are not yet connected to the presets module.</p><form method=\"post\" action=\"/presets/apply\" hx-post=\"/presets/apply\" hx-target=\"#main-content\">")
+            b.raw_trusted("<div class=\"panel\"><h3>Create a typed preset</h3><p class=\"muted\">Stable PCI card identifiers are required; no GPU identity is invented by the form.</p><form method=\"post\" action=\"/presets/create\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Preset name<input name=\"preset\" required></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\"></label><label class=\"field wide\">Candidate YAML<textarea name=\"yaml\" placeholder=\"No candidate YAML is available\"></textarea></label></div><div class=\"actions\"><button type=\"submit\">Validate and apply</button></div></form></div>")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" placeholder=\"/models/model.rad\" required></label><label class=\"field\">Preset name<input name=\"name\" required></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\" value=\"4096\"></label><label class=\"field\">Tensor parallel width<input name=\"tensor_parallel_width\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">Stable PCI cards (comma separated)<input name=\"cards\" placeholder=\"0000:01:00.0\"></label><label class=\"field\">VRAM headroom bytes<input name=\"vram_headroom_bytes\" inputmode=\"numeric\" value=\"100663296\"></label></div><div class=\"actions\"><button type=\"submit\">Create preset</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Update or apply a preset</h3><p class=\"muted\">Expected version and exact raw YAML protect hand edits and concurrent updates.</p><form method=\"post\" action=\"/presets/update\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" required></label><label class=\"field\">Preset name<input name=\"name\" required></label><label class=\"field\">Expected version<input name=\"expected_version\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\" value=\"4096\"></label><label class=\"field\">Tensor parallel width<input name=\"tensor_parallel_width\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">Stable PCI cards<input name=\"cards\"></label><label class=\"field wide\">Expected raw YAML<textarea name=\"expected_raw_yaml\"></textarea></label></div><div class=\"actions\"><button type=\"submit\">Update preset</button></div></form><form method=\"post\" action=\"/presets/apply\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" required></label><label class=\"field\">Preset name<input name=\"name\" required></label><label class=\"field\">Expected version<input name=\"expected_version\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\" value=\"4096\"></label><label class=\"field\">Tensor parallel width<input name=\"tensor_parallel_width\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">Stable PCI cards<input name=\"cards\"></label><label class=\"field wide\">Expected raw YAML<textarea name=\"expected_raw_yaml\"></textarea></label></div><div class=\"actions\"><button type=\"submit\">Validate and apply</button></div></form></div>")
+            b.raw_trusted("<div class=\"panel\"><h3>Validate candidate YAML</h3><p class=\"muted\">Validation status includes command and reload adapter results; unsupported adapters are not reported as valid.</p><form method=\"post\" action=\"/presets/validate\">")
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted("<label class=\"field wide\">Candidate YAML<textarea name=\"yaml\" placeholder=\"models: {}\"></textarea></label><div class=\"actions\"><button type=\"submit\">Validate</button></div></form></div>")
         },
         .Updates => {
             b.raw_trusted("<div class=\"panel\"><h3>Compatible update set</h3><p class=\"muted\">Engine and plugin updates remain inactive until the updates module is composed.</p><form method=\"post\" action=\"/updates/check\">")

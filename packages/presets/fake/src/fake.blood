@@ -1,6 +1,104 @@
 namespace radyard.presets.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.presets.api.v1.PresetService {
-    fn status() -> radyard.presets.api.v1.OperationStatus { .Simulated }
+/// Test-only controls for the deterministic Radiance adapter. No socket, GPU, clock, or internet
+/// is used, and every call is recorded so validation/restart boundaries can be asserted.
+pub service FakeRadianceControl {
+    fn set_command(result: radyard.presets.api.v1.RadianceCheckResult)
+    fn set_reload_check(result: radyard.presets.api.v1.RadianceCheckResult)
+    fn set_reload_result(result: radyard.presets.api.v1.ApplyResult)
+    fn set_restart_result(result: radyard.presets.api.v1.ApplyResult)
+    fn calls() -> Vec<str>
 }
+
+priv struct FakeAdapterState {
+    command: radyard.presets.api.v1.RadianceCheckResult,
+    reload_check: radyard.presets.api.v1.RadianceCheckResult,
+    reload_result: radyard.presets.api.v1.ApplyResult,
+    restart_result: radyard.presets.api.v1.ApplyResult,
+    calls: Vec<str>,
+}
+
+priv fn initial_state() -> FakeAdapterState {
+    FakeAdapterState {
+        command: radyard.presets.api.v1.RadianceCheckResult {
+            status: .Valid,
+            detail: "fake radiance --check accepted".clone(),
+            hot_reload_possible: true,
+            restart_required: false,
+        },
+        reload_check: radyard.presets.api.v1.RadianceCheckResult {
+            status: .Valid,
+            detail: "fake reload check accepted".clone(),
+            hot_reload_possible: true,
+            restart_required: false,
+        },
+        reload_result: radyard.presets.api.v1.ApplyResult {
+            mode: .HotReload,
+            applied: true,
+            detail: "fake hot reload applied".clone(),
+            version: 0u64,
+        },
+        restart_result: radyard.presets.api.v1.ApplyResult {
+            mode: .RestartRequired,
+            applied: true,
+            detail: "fake restart applied".clone(),
+            version: 0u64,
+        },
+        calls: [],
+    }
+}
+
+pub layer FakeRadianceAdapter: radyard.presets.api.v1.RadiancePresetAdapter, FakeRadianceControl {
+    let state: std.sync.Mutex<FakeAdapterState> = std.sync.Mutex.new(initial_state())
+
+    fn check_command(candidate_yaml: str) -> radyard.presets.api.v1.RadianceCheckResult {
+        state.with({ (mut st: FakeAdapterState) -> radyard.presets.api.v1.RadianceCheckResult => {
+            st.calls.push("check_command".clone())
+            st.command.clone()
+        } })
+    }
+
+    fn check_reload(candidate_yaml: str) -> radyard.presets.api.v1.RadianceCheckResult {
+        state.with({ (mut st: FakeAdapterState) -> radyard.presets.api.v1.RadianceCheckResult => {
+            st.calls.push("check_reload".clone())
+            st.reload_check.clone()
+        } })
+    }
+
+    fn reload(candidate_yaml: str) -> radyard.presets.api.v1.ApplyResult {
+        state.with({ (mut st: FakeAdapterState) -> radyard.presets.api.v1.ApplyResult => {
+            st.calls.push("reload".clone())
+            st.reload_result.clone()
+        } })
+    }
+
+    fn restart(candidate_yaml: str) -> radyard.presets.api.v1.ApplyResult {
+        state.with({ (mut st: FakeAdapterState) -> radyard.presets.api.v1.ApplyResult => {
+            st.calls.push("restart".clone())
+            st.restart_result.clone()
+        } })
+    }
+
+    fn set_command(result: radyard.presets.api.v1.RadianceCheckResult) {
+        state.with({ (mut st: FakeAdapterState) -> () => { st.command = result.clone() } })
+    }
+
+    fn set_reload_check(result: radyard.presets.api.v1.RadianceCheckResult) {
+        state.with({ (mut st: FakeAdapterState) -> () => { st.reload_check = result.clone() } })
+    }
+
+    fn set_reload_result(result: radyard.presets.api.v1.ApplyResult) {
+        state.with({ (mut st: FakeAdapterState) -> () => { st.reload_result = result.clone() } })
+    }
+
+    fn set_restart_result(result: radyard.presets.api.v1.ApplyResult) {
+        state.with({ (mut st: FakeAdapterState) -> () => { st.restart_result = result.clone() } })
+    }
+
+    fn calls() -> Vec<str> {
+        state.with({ (mut st: FakeAdapterState) -> Vec<str> => st.calls.clone() })
+    }
+}
+
+/// Fresh volatile presets state and deterministic Radiance behavior per provide block.
+pub bundle Fake = { radyard.presets.runtime.Runtime, FakeRadianceAdapter }

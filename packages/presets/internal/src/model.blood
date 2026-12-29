@@ -1,0 +1,249 @@
+namespace radyard.presets.internal
+
+priv struct PresetRecord {
+    priv current: radyard.presets.api.v1.Preset,
+    priv history: Vec<radyard.presets.api.v1.PresetVersion>,
+}
+
+/// Volatile state shared by the runtime and deterministic fake. No SQL or host adapter is
+/// implied by this type; durable migration remains an explicit runtime capability.
+pub struct PresetState {
+    priv records: Vec<PresetRecord> = [],
+}
+
+pub fn presets_state_new() -> PresetState { PresetState {} }
+
+priv fn identity_error(model: str, name: str) -> Option<radyard.presets.api.v1.PresetError> {
+    if !valid_identity_token(model, true) { return .Some(.InvalidModel) }
+    if !valid_identity_token(name, false) { return .Some(.InvalidName) }
+    .None
+}
+
+priv fn valid_identity_token(value: str, allow_slash: bool) -> bool {
+    if value.is_empty() { return false }
+    for b in std.bytes.of_str(value) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':'
+            || (allow_slash && b == '/')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn settings_error(settings: radyard.presets.api.v1.PresetSettings) -> bool {
+    radyard.presets.api.v1.validate_settings(settings).is_err()
+}
+
+priv fn find_index(
+    state: PresetState,
+    model: str,
+    name: str,
+) -> Option<u64> {
+    for i in 0u64..state.records.len() {
+        if state.records[i].current.model == model && state.records[i].current.name == name {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn presets_create(
+    mut state: PresetState,
+    model: str,
+    name: str,
+    settings: radyard.presets.api.v1.PresetSettings,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    if identity_error(model, name) is .Some(error) { return .Err(error) }
+    if settings_error(settings) { return .Err(.InvalidSettings) }
+    if find_index(state, model, name).is_some() { return .Err(.DuplicatePreset) }
+    let current = radyard.presets.api.v1.Preset {
+        model: model.clone(),
+        name: name.clone(),
+        version: 1u64,
+        raw_yaml: radyard.presets.api.v1.generate_preset_yaml(model, name, settings.clone()),
+        settings: settings.clone(),
+        source: .Generated,
+    }
+    state.records.push(PresetRecord { current: current.clone(), history: [] })
+    .Ok(current)
+}
+
+pub fn presets_get(
+    state: PresetState,
+    model: str,
+    name: str,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    let index = find_index(state, model, name) ?? return .Err(.NotFound)
+    .Ok(state.records[index].current.clone())
+}
+
+pub fn presets_list(state: PresetState, model: str) -> Vec<radyard.presets.api.v1.Preset> {
+    let out: Vec<radyard.presets.api.v1.Preset> = []
+    for record in state.records {
+        if record.current.model == model { out.push(record.current.clone()) }
+    }
+    out
+}
+
+pub fn presets_update(
+    mut state: PresetState,
+    model: str,
+    name: str,
+    expected_version: u64,
+    expected_raw_yaml: str,
+    settings: radyard.presets.api.v1.PresetSettings,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    if settings_error(settings) { return .Err(.InvalidSettings) }
+    let index = find_index(state, model, name) ?? return .Err(.NotFound)
+    if state.records[index].current.raw_yaml != expected_raw_yaml {
+        return .Err(.HandEditConflict)
+    }
+    if state.records[index].current.version != expected_version { return .Err(.VersionConflict) }
+    let previous = radyard.presets.api.v1.PresetVersion {
+        version: state.records[index].current.version,
+        settings: state.records[index].current.settings.clone(),
+        raw_yaml: state.records[index].current.raw_yaml.clone(),
+        source: state.records[index].current.source,
+    }
+    state.records[index].history.push(previous)
+    let next_version = state.records[index].current.version + 1u64
+    state.records[index].current = radyard.presets.api.v1.Preset {
+        model: model.clone(),
+        name: name.clone(),
+        version: next_version,
+        settings: settings.clone(),
+        raw_yaml: radyard.presets.api.v1.generate_preset_yaml(model, name, settings),
+        source: .Generated,
+    }
+    .Ok(state.records[index].current.clone())
+}
+
+/// An explicit hand edit is a new version. A later typed update must supply both the current
+/// version and the exact hand-edited raw YAML, making overwriting an intentional operation.
+pub fn presets_hand_edit(
+    mut state: PresetState,
+    model: str,
+    name: str,
+    expected_version: u64,
+    raw_yaml: str,
+    settings: radyard.presets.api.v1.PresetSettings,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    if raw_yaml.is_empty() { return .Err(.InvalidYaml) }
+    if settings_error(settings) { return .Err(.InvalidSettings) }
+    let index = find_index(state, model, name) ?? return .Err(.NotFound)
+    if state.records[index].current.version != expected_version { return .Err(.VersionConflict) }
+    let previous = radyard.presets.api.v1.PresetVersion {
+        version: state.records[index].current.version,
+        settings: state.records[index].current.settings.clone(),
+        raw_yaml: state.records[index].current.raw_yaml.clone(),
+        source: state.records[index].current.source,
+    }
+    state.records[index].history.push(previous)
+    let next_version = state.records[index].current.version + 1u64
+    state.records[index].current = radyard.presets.api.v1.Preset {
+        model: model.clone(),
+        name: name.clone(),
+        version: next_version,
+        settings: settings.clone(),
+        raw_yaml: raw_yaml.clone(),
+        source: .HandEdited,
+    }
+    .Ok(state.records[index].current.clone())
+}
+
+pub fn presets_clone(
+    mut state: PresetState,
+    source_model: str,
+    source_name: str,
+    target_model: str,
+    target_name: str,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    if identity_error(target_model, target_name) is .Some(error) { return .Err(error) }
+    let source_index = find_index(state, source_model, source_name) ?? return .Err(.NotFound)
+    if find_index(state, target_model, target_name).is_some() { return .Err(.DuplicatePreset) }
+    let source = state.records[source_index].current.clone()
+    let current = radyard.presets.api.v1.Preset {
+        model: target_model.clone(),
+        name: target_name.clone(),
+        version: 1u64,
+        settings: source.settings.clone(),
+        raw_yaml: radyard.presets.api.v1.generate_preset_yaml(
+            target_model,
+            target_name,
+            source.settings.clone(),
+        ),
+        source: .Generated,
+    }
+    state.records.push(PresetRecord { current: current.clone(), history: [] })
+    .Ok(current)
+}
+
+pub fn presets_history(
+    state: PresetState,
+    model: str,
+    name: str,
+) -> Result<Vec<radyard.presets.api.v1.PresetVersion>, radyard.presets.api.v1.PresetError> {
+    let index = find_index(state, model, name) ?? return .Err(.NotFound)
+    let out: Vec<radyard.presets.api.v1.PresetVersion> = []
+    for version in state.records[index].history { out.push(version.clone()) }
+    out.push(radyard.presets.api.v1.PresetVersion {
+        version: state.records[index].current.version,
+        settings: state.records[index].current.settings.clone(),
+        raw_yaml: state.records[index].current.raw_yaml.clone(),
+        source: state.records[index].current.source,
+    })
+    .Ok(out)
+}
+
+pub fn presets_compare(
+    state: PresetState,
+    source_model: str,
+    source_name: str,
+    target_model: str,
+    target_name: str,
+) -> Result<radyard.presets.api.v1.PresetDiff, radyard.presets.api.v1.PresetError> {
+    let left = find_index(state, source_model, source_name) ?? return .Err(.NotFound)
+    let right = find_index(state, target_model, target_name) ?? return .Err(.NotFound)
+    .Ok(radyard.presets.api.v1.diff_preset_yaml(
+        state.records[left].current.raw_yaml,
+        state.records[right].current.raw_yaml,
+    ))
+}
+
+pub fn presets_import(
+    mut state: PresetState,
+    import: radyard.presets.api.v1.PresetImport,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    if import.format_version != 1u64 || import.raw_yaml.is_empty() { return .Err(.InvalidImport) }
+    if identity_error(import.model, import.name) is .Some(error) { return .Err(error) }
+    if settings_error(import.settings) { return .Err(.InvalidSettings) }
+    if find_index(state, import.model, import.name).is_some() { return .Err(.DuplicatePreset) }
+    let current = radyard.presets.api.v1.Preset {
+        model: import.model.clone(),
+        name: import.name.clone(),
+        version: 1u64,
+        settings: import.settings.clone(),
+        raw_yaml: import.raw_yaml.clone(),
+        source: .Imported,
+    }
+    state.records.push(PresetRecord { current: current.clone(), history: [] })
+    .Ok(current)
+}
+
+pub fn presets_export(
+    state: PresetState,
+    model: str,
+    name: str,
+) -> Result<radyard.presets.api.v1.PresetExport, radyard.presets.api.v1.PresetError> {
+    let index = find_index(state, model, name) ?? return .Err(.NotFound)
+    let current = state.records[index].current.clone()
+    .Ok(radyard.presets.api.v1.PresetExport {
+        format_version: 1u64,
+        model: current.model.clone(),
+        name: current.name.clone(),
+        version: current.version,
+        settings: current.settings.clone(),
+        raw_yaml: current.raw_yaml.clone(),
+        source: current.source,
+    })
+}

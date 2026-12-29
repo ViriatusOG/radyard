@@ -1,6 +1,10 @@
 Package {
     name: "radyard.presets.fake"
     src: "."
-    deps: [Dep { name: "radyard.presets.api.v1", caps: [] }]
+    deps: [
+        Dep { name: "radyard.presets.api.v1", caps: [] },
+        Dep { name: "radyard.presets.internal", caps: [] },
+        Dep { name: "radyard.presets", caps: [] },
+    ]
     caps: []
 }

@@ -1,0 +1,57 @@
+namespace radyard.models.runtime
+
+/// Explicit no-live-adapter layers. Composing these with Runtime produces Unsupported errors,
+/// rather than pretending that a host operation succeeded.
+pub layer UnsupportedTransport: radyard.models.api.v1.ModelTransport {
+    fn search(_query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.models.api.v1.ModelSearchResult>
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        fail .Unsupported
+    }
+
+    fn resolve(_repo_id: str, _revision: str) -> radyard.models.api.v1.ModelSearchResult
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        fail .Unsupported
+    }
+
+    fn download(
+        _repo_id: str,
+        _commit: str,
+        _file_path: str,
+        _token: Option<str>,
+        _offset: u64,
+        _max_bytes: u64,
+    ) -> radyard.models.api.v1.DownloadChunk fails { radyard.models.api.v1.ModelsError } {
+        fail .Unsupported
+    }
+}
+
+pub layer UnsupportedFileSystem: radyard.models.api.v1.ModelFileSystem {
+    fn read(_path: str) -> Vec<u8> fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+    fn write(_path: str, _data: [u8]) fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+    fn append(_path: str, _data: [u8]) fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+    fn remove(_path: str) -> bool fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+    fn size(_path: str) -> u64 fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+}
+
+pub layer UnsupportedChecksum: radyard.models.api.v1.ChecksumService {
+    fn digest(
+        _algorithm: radyard.models.api.v1.ChecksumAlgorithm,
+        _data: [u8],
+    ) -> str fails { radyard.models.api.v1.ModelsError } {
+        fail .Unsupported
+    }
+}
+
+pub layer UnsupportedTokenCipher: radyard.models.api.v1.TokenCipher {
+    fn encrypt(_token: str) -> str fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+    fn decrypt(_ciphertext: str) -> str fails { radyard.models.api.v1.ModelsError } { fail .Unsupported }
+}
+
+pub layer UnsupportedAdapters = {
+    UnsupportedTransport,
+    UnsupportedFileSystem,
+    UnsupportedChecksum,
+    UnsupportedTokenCipher,
+}

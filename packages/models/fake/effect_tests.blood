@@ -1,0 +1,18 @@
+namespace radyard.models.fake
+
+test "fake transport is pure VM compatible" {
+    provide { FakeTransport } {
+        let results = radyard.models.api.v1.ModelTransport.search(
+            radyard.models.api.v1.SearchQuery { query: "model", limit: 1u64 },
+        )?
+        assert results.len() == 1u64
+    }
+}
+
+test "fake filesystem is pure VM compatible" {
+    provide { FakeFileSystem } {
+        radyard.models.api.v1.ModelFileSystem.write("model.rad", std.bytes.of_str("data").view_of())?
+        let bytes = radyard.models.api.v1.ModelFileSystem.read("model.rad")?
+        assert bytes.len() == 4u64
+    }
+}

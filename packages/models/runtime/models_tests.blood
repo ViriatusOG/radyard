@@ -1,7 +1,47 @@
 namespace radyard.models.runtime
 
-test "models runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.models.api.v1.ModelService.status() is .Unimplemented
+priv fn runtime_request() -> radyard.models.api.v1.DownloadRequest {
+    radyard.models.api.v1.DownloadRequest {
+        repo_id: "org/model",
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        file_path: "model.rad",
+        expected_size_bytes: 10u64,
+        expected_checksum: "checksum",
+        checksum_algorithm: .Blake3,
+        gated: false,
+        token: radyard.models.api.v1.TokenSelector { scope: .Server, user_id: Option.None },
+    }
+}
+
+test "runtime request validation rejects path traversal" {
+    let request = runtime_request()
+    assert validate_request(request).is_ok()
+    request.file_path = "../model.rad"
+    assert validate_request(request) is .Err(.InvalidPath)
+}
+
+test "runtime destination contains the pinned commit" {
+    let path = destination_path(
+        "org/model",
+        "0123456789abcdef0123456789abcdef01234567",
+        "model.rad",
+    )
+    assert path == "models/org/model/0123456789abcdef0123456789abcdef01234567/model.rad"
+}
+
+test "runtime reports unsupported live adapters explicitly" {
+    provide { Runtime, UnsupportedAdapters, std.sys.Clock.Fixed } {
+        assert radyard.models.api.v1.ModelService.persistence() is .Unsupported
+        assert radyard.models.api.v1.ModelService.network() is .Unimplemented
+        let unsupported = try {
+            let _ = radyard.models.api.v1.ModelService.search(
+                radyard.models.api.v1.SearchQuery { query: "model", limit: 1u64 },
+            )?
+            false
+        } catch {
+            radyard.models.api.v1.ModelsError.Unsupported => true,
+            err => fail err,
+        }
+        assert unsupported
     }
 }

@@ -1,7 +1,43 @@
 namespace radyard.models.api.v1
 
-test "models api v1 simulated contract" {
-    provide { radyard.models.fake.Fake } {
-        assert ModelService.status() is .Simulated
+priv fn contract_result() -> ModelSearchResult {
+    ModelSearchResult {
+        repo_id: "org/model",
+        commit: "0123456789abcdef0123456789abcdef01234567",
+        licence: "apache-2.0",
+        format: .Gguf,
+        architecture: .Some("rad"),
+        files: [],
+        size_bytes: 100u64,
+        gated: false,
     }
+}
+
+priv fn contract_inventory() -> EngineInventory {
+    EngineInventory {
+        supported_architectures: ["rad"],
+        installed_plugins: [],
+        disk_free_bytes: 1_000u64,
+        vram_free_bytes: 50u64,
+    }
+}
+
+test "api v1 validates commit revisions and relative paths" {
+    assert valid_commit_revision("0123456789abcdef0123456789abcdef01234567")
+    assert !valid_commit_revision("main")
+    assert valid_relative_path("nested/model.rad")
+    assert !valid_relative_path("../model.rad")
+    assert !valid_relative_path("/model.rad")
+    assert !valid_relative_path("nested/../model.rad")
+    assert format_from_path("model.gguf") is .Gguf
+    assert format_from_path("model.rad") is .Rad
+}
+
+test "api v1 fit results are explicitly estimates" {
+    let estimate = estimate_fit(contract_result(), contract_inventory())
+    assert estimate.is_estimate
+    assert estimate.support.plugin_required
+    assert estimate.support.status is .Unsupported
+    assert estimate.disk.status is .Fits
+    assert estimate.vram.status is .DoesNotFit
 }

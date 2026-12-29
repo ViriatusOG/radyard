@@ -1,10 +1,504 @@
 namespace radyard.presets.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Lifecycle of an operation, separate from the api/v1 contract version.
 @derive(Copy, Eq, Show)
-pub enum OperationStatus { Ready, Unimplemented, Simulated }
+pub enum OperationStatus { Ready, Unimplemented, Simulated, Unsupported }
 
-/// Version 1 typed presets, YAML generation, validation, and history contract probe; full operations are added with their implementations.
+/// Persistence is reported explicitly; volatile state is never presented as durable.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+@derive(Copy, Eq, Show)
+pub enum PresetError {
+    InvalidName
+    InvalidModel
+    InvalidSettings
+    DuplicatePreset
+    NotFound
+    VersionConflict
+    HandEditConflict
+    InvalidImport
+    InvalidYaml
+    ValidationFailed
+    Unsupported
+    Engine
+    PersistenceUnsupported
+}
+
+@derive(Copy, Eq, Show)
+pub enum PresetSource { Generated, Imported, HandEdited }
+
+@derive(Copy, Eq, Show)
+pub enum ValidationStatus { Valid, Invalid, Unsupported, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum ApplyMode { HotReload, RestartRequired, Unsupported, Blocked }
+
+@derive(Eq, Show)
+pub struct SamplingDefaults {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub top_k: Option<u64>,
+    pub min_p: Option<f64>,
+    pub max_tokens: Option<u64>,
+}
+
+@derive(Eq, Show)
+pub struct DrafterSettings {
+    pub enabled: bool,
+    pub model: Option<str>,
+    pub speculative_tokens: u64,
+    pub window: str,
+    pub coupling: bool,
+}
+
+@derive(Eq, Show)
+pub struct ParkingSettings {
+    pub load_at_startup: bool,
+    pub keep_pinned: bool,
+    pub unload_after_idle_seconds: Option<u64>,
+    pub park_mode: str,
+}
+
+@derive(Eq, Show)
+pub enum PluginValue {
+    Text(str)
+    Number(u64)
+    Boolean(bool)
+}
+
+@derive(Eq, Show)
+pub struct PluginOption {
+    pub key: str,
+    pub value: PluginValue,
+}
+
+/// Typed settings use stable PCI addresses in `cards`; a live engine adapter translates them
+/// to Radiance's process-local numeric card IDs before validation.
+@derive(Eq, Show)
+pub struct PresetSettings {
+    pub context_length: u64,
+    pub tensor_parallel_width: u64,
+    pub cards: Vec<str>,
+    pub sampling: SamplingDefaults,
+    pub drafter: DrafterSettings,
+    pub parking: ParkingSettings,
+    pub vram_headroom_bytes: u64,
+    pub plugin_options: Vec<PluginOption>,
+}
+
+pub fn PresetSettings.default() -> PresetSettings {
+    PresetSettings {
+        context_length: 4096u64,
+        tensor_parallel_width: 1u64,
+        // No GPU identity is invented; callers select stable PCI addresses before create.
+        cards: [],
+        sampling: SamplingDefaults {
+            temperature: .Some(1.0),
+            top_p: .Some(1.0),
+            top_k: .Some(64u64),
+            min_p: .None,
+            max_tokens: .None,
+        },
+        drafter: DrafterSettings {
+            enabled: false,
+            model: .None,
+            speculative_tokens: 0u64,
+            window: "fixed".clone(),
+            coupling: false,
+        },
+        parking: ParkingSettings {
+            load_at_startup: false,
+            keep_pinned: false,
+            unload_after_idle_seconds: .None,
+            park_mode: "ram".clone(),
+        },
+        vram_headroom_bytes: 100_663_296u64,
+        plugin_options: [],
+    }
+}
+
+@derive(Eq, Show)
+pub struct Preset {
+    pub model: str,
+    pub name: str,
+    pub version: u64,
+    pub settings: PresetSettings,
+    pub raw_yaml: str,
+    pub source: PresetSource,
+}
+
+@derive(Eq, Show)
+pub struct PresetVersion {
+    pub version: u64,
+    pub settings: PresetSettings,
+    pub raw_yaml: str,
+    pub source: PresetSource,
+}
+
+@derive(Eq, Show)
+pub struct PresetImport {
+    pub format_version: u64,
+    pub model: str,
+    pub name: str,
+    pub settings: PresetSettings,
+    pub raw_yaml: str,
+}
+
+@derive(Eq, Show)
+pub struct PresetExport {
+    pub format_version: u64,
+    pub model: str,
+    pub name: str,
+    pub version: u64,
+    pub settings: PresetSettings,
+    pub raw_yaml: str,
+    pub source: PresetSource,
+}
+
+@derive(Eq, Show)
+pub struct PresetDiff {
+    pub changed: bool,
+    pub unified: str,
+    pub added: u64,
+    pub deleted: u64,
+}
+
+@derive(Eq, Show)
+pub struct RadianceCheckResult {
+    pub status: ValidationStatus,
+    pub detail: str,
+    pub hot_reload_possible: bool,
+    pub restart_required: bool,
+}
+
+@derive(Eq, Show)
+pub struct ValidationReport {
+    pub status: ValidationStatus,
+    pub command_status: ValidationStatus,
+    pub reload_status: ValidationStatus,
+    pub detail: str,
+    pub hot_reload_possible: bool,
+    pub restart_required: bool,
+}
+
+@derive(Eq, Show)
+pub struct ApplyResult {
+    pub mode: ApplyMode,
+    pub applied: bool,
+    pub detail: str,
+    pub version: u64,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PresetFieldKind { Integer, Float, String, Boolean, StringList, PluginOptions }
+
+@derive(Eq, Show)
+pub struct PresetFieldSchema {
+    pub key: str,
+    pub label: str,
+    pub kind: PresetFieldKind,
+    pub required: bool,
+}
+
+@derive(Eq, Show)
+pub struct PresetSchema {
+    pub api_version: u64,
+    pub fields: Vec<PresetFieldSchema>,
+}
+
+priv fn valid_token(value: str, allow_slash: bool) -> bool {
+    if value.is_empty() { return false }
+    for b in std.bytes.of_str(value) {
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+            || (b >= '0' && b <= '9') || b == '-' || b == '_' || b == '.' || b == ':'
+            || (allow_slash && b == '/')
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn valid_probability(value: f64) -> bool {
+    value >= 0.0 && value <= 1.0
+}
+
+/// Local typed validation is deliberately separate from Radiance's injected checks.
+pub fn validate_settings(settings: PresetSettings) -> Result<(), PresetError> {
+    if settings.context_length == 0u64 { return .Err(PresetError.InvalidSettings) }
+    if settings.tensor_parallel_width == 0u64 { return .Err(PresetError.InvalidSettings) }
+    if settings.cards.len() == 0u64 || settings.cards.len() != settings.tensor_parallel_width {
+        return .Err(PresetError.InvalidSettings)
+    }
+    for card in settings.cards {
+        if !valid_token(card, true) { return .Err(PresetError.InvalidSettings) }
+    }
+    if settings.sampling.temperature is .Some(value) && value < 0.0 {
+        return .Err(PresetError.InvalidSettings)
+    }
+    if settings.sampling.top_p is .Some(value) && !valid_probability(value) {
+        return .Err(PresetError.InvalidSettings)
+    }
+    if settings.sampling.min_p is .Some(value) && !valid_probability(value) {
+        return .Err(PresetError.InvalidSettings)
+    }
+    if settings.sampling.top_k is .Some(value) && value == 0u64 { return .Err(PresetError.InvalidSettings) }
+    if settings.sampling.max_tokens is .Some(value) && value == 0u64 { return .Err(PresetError.InvalidSettings) }
+    if settings.drafter.enabled && settings.drafter.speculative_tokens == 0u64 {
+        return .Err(PresetError.InvalidSettings)
+    }
+    if !valid_token(settings.drafter.window, false)
+        || !valid_token(settings.parking.park_mode, false) {
+        return .Err(PresetError.InvalidSettings)
+    }
+    for i in 0u64..settings.plugin_options.len() {
+        let option = settings.plugin_options[i]
+        if !valid_token(option.key, false) { return .Err(PresetError.InvalidSettings) }
+        for j in (i + 1u64)..settings.plugin_options.len() {
+            if option.key == settings.plugin_options[j].key { return .Err(PresetError.InvalidSettings) }
+        }
+    }
+    .Ok(())
+}
+
+priv fn u64_text(value: u64) -> str {
+    let out: str = "".clone()
+    std.text.push_u64(mut out, value)
+    out
+}
+
+/// Quote a YAML string without relying on a host YAML adapter.
+pub fn yaml_quote(value: str) -> str {
+    let out: std.bytes.Bytes = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for b in std.bytes.of_str(value) {
+        if b == '"' { out.push_str("\\\"") }
+        else if b == '\\' { out.push_str("\\\\") }
+        else if b == '\n' { out.push_str("\\n") }
+        else if b == '\r' { out.push_str("\\r") }
+        else if b == '\t' { out.push_str("\\t") }
+        else if b < 0x20u8 || b == 0x7fu8 {
+            out.push_str("\\x")
+            out.push_hex(b.to_u64(), 2, .Upper)
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    out.to_str() ?? "\"\"".clone()
+}
+
+priv fn plugin_value_yaml(value: PluginValue) -> str {
+    match value {
+        .Text(text) => yaml_quote(text),
+        .Number(number) => u64_text(number),
+        .Boolean(flag) => if flag { "true".clone() } else { "false".clone() },
+    }
+}
+
+/// Generate a deterministic Radiance-shaped candidate. The engine adapter remains responsible
+/// for translating stable PCI IDs and checking plugin-specific keys with the real engine.
+pub fn generate_preset_yaml(model: str, name: str, settings: PresetSettings) -> str {
+    let out: str = "memory:\n  gpu-headroom-mib: "
+    out.push(u64_text(settings.vram_headroom_bytes / 1_048_576u64))
+    out.push("\nmodels:\n  ")
+    out.push(yaml_quote(name))
+    out.push(":\n    model: ")
+    out.push(yaml_quote(model))
+    out.push("\n    tp: ")
+    out.push(u64_text(settings.tensor_parallel_width))
+    out.push("\n    cards: [")
+    for i in 0u64..settings.cards.len() {
+        if i > 0u64 { out.push(", ") }
+        out.push(yaml_quote(settings.cards[i]))
+    }
+    out.push("]\n    max-model-len: ")
+    out.push(u64_text(settings.context_length))
+    if settings.sampling.temperature is .Some(value) {
+        out.push("\n    temp: ")
+        out.push(std.text.show(value))
+    }
+    if settings.sampling.top_p is .Some(value) {
+        out.push("\n    top-p: ")
+        out.push(std.text.show(value))
+    }
+    if settings.sampling.top_k is .Some(value) {
+        out.push("\n    top-k: ")
+        out.push(u64_text(value))
+    }
+    if settings.sampling.min_p is .Some(value) {
+        out.push("\n    min-p: ")
+        out.push(std.text.show(value))
+    }
+    if settings.sampling.max_tokens is .Some(value) {
+        out.push("\n    max-tokens: ")
+        out.push(u64_text(value))
+    }
+    if settings.drafter.enabled {
+        out.push("\n    num-speculative-tokens: ")
+        out.push(u64_text(settings.drafter.speculative_tokens))
+        out.push("\n    draft-window: ")
+        out.push(yaml_quote(settings.drafter.window))
+        out.push("\n    draft-coupling: ")
+        out.push(if settings.drafter.coupling { "on".clone() } else { "off".clone() })
+        if settings.drafter.model is .Some(drafter_model) {
+            out.push("\n    drafter-model: ")
+            out.push(yaml_quote(drafter_model))
+        }
+    }
+    out.push("\n    preload: ")
+    out.push(if settings.parking.load_at_startup { "true".clone() } else { "false".clone() })
+    out.push("\n    pin: ")
+    out.push(if settings.parking.keep_pinned { "true".clone() } else { "false".clone() })
+    out.push("\n    park: ")
+    out.push(yaml_quote(settings.parking.park_mode))
+    if settings.parking.unload_after_idle_seconds is .Some(seconds) {
+        out.push("\n    ttl: ")
+        out.push(u64_text(seconds))
+        out.push("s")
+    }
+    if settings.plugin_options.len() > 0u64 {
+        out.push("\n    plugin-options:")
+        for option in settings.plugin_options {
+            out.push("\n      ")
+            out.push(yaml_quote(option.key))
+            out.push(": ")
+            out.push(plugin_value_yaml(option.value))
+        }
+    }
+    out.push("\n")
+    out
+}
+
+/// A small deterministic unified display. It intentionally favors readable output over a
+/// dependency on a particular diff algorithm; the engine adapter can render a native patch later.
+pub fn diff_preset_yaml(before: str, after: str) -> PresetDiff {
+    if before == after {
+        return PresetDiff { changed: false, unified: "".clone(), added: 0u64, deleted: 0u64 }
+    }
+    let old_lines = before.lines()
+    let new_lines = after.lines()
+    let out: str = "--- before\n+++ after\n"
+    let added: u64 = 0u64
+    let deleted: u64 = 0u64
+    let i: u64 = 0u64
+    while i < old_lines.len() || i < new_lines.len() {
+        let has_old = i < old_lines.len()
+        let has_new = i < new_lines.len()
+        let old_line = if has_old { old_lines[i].clone() } else { "".clone() }
+        let new_line = if has_new { new_lines[i].clone() } else { "".clone() }
+        if has_old && has_new && old_line == new_line {
+            out.push("  ")
+            out.push(old_line)
+            out.push("\n")
+        } else {
+            if has_old {
+                out.push("-")
+                out.push(old_line)
+                out.push("\n")
+            }
+            if has_new {
+                out.push("+")
+                out.push(new_line)
+                out.push("\n")
+            }
+        }
+        i += 1u64
+    }
+    let added_count: u64 = added
+    let deleted_count: u64 = deleted
+    for i in 0u64..old_lines.len() {
+        if i >= new_lines.len() || old_lines[i] != new_lines[i] { deleted_count += 1u64 }
+    }
+    for i in 0u64..new_lines.len() {
+        if i >= old_lines.len() || old_lines[i] != new_lines[i] { added_count += 1u64 }
+    }
+    PresetDiff { changed: true, unified: out, added: added_count, deleted: deleted_count }
+}
+
+priv fn schema_field(key: str, label: str, kind: PresetFieldKind, required: bool) -> PresetFieldSchema {
+    PresetFieldSchema { key: key.clone(), label: label.clone(), kind, required }
+}
+
+/// Typed form schema for the version 1 editor.
+pub fn preset_schema() -> PresetSchema {
+    let fields: Vec<PresetFieldSchema> = [
+        schema_field("context_length".clone(), "Context length".clone(), .Integer, true),
+        schema_field("tensor_parallel_width".clone(), "Tensor parallel width".clone(), .Integer, true),
+        schema_field("cards".clone(), "Stable PCI cards".clone(), .StringList, true),
+        schema_field("sampling.temperature".clone(), "Temperature".clone(), .Float, false),
+        schema_field("sampling.top_p".clone(), "Top-p".clone(), .Float, false),
+        schema_field("sampling.top_k".clone(), "Top-k".clone(), .Integer, false),
+        schema_field("sampling.min_p".clone(), "Min-p".clone(), .Float, false),
+        schema_field("sampling.max_tokens".clone(), "Maximum tokens".clone(), .Integer, false),
+        schema_field("drafter.enabled".clone(), "Enable drafter".clone(), .Boolean, false),
+        schema_field("drafter.model".clone(), "Drafter model".clone(), .String, false),
+        schema_field("drafter.speculative_tokens".clone(), "Speculative tokens".clone(), .Integer, false),
+        schema_field("drafter.window".clone(), "Draft window".clone(), .String, false),
+        schema_field("drafter.coupling".clone(), "Draft coupling".clone(), .Boolean, false),
+        schema_field("parking.load_at_startup".clone(), "Load at startup".clone(), .Boolean, false),
+        schema_field("parking.keep_pinned".clone(), "Keep pinned".clone(), .Boolean, false),
+        schema_field("parking.unload_after_idle_seconds".clone(), "Idle unload seconds".clone(), .Integer, false),
+        schema_field("parking.park_mode".clone(), "Park mode".clone(), .String, false),
+        schema_field("vram_headroom_bytes".clone(), "VRAM headroom bytes".clone(), .Integer, true),
+        schema_field("plugin_options".clone(), "Plugin options".clone(), .PluginOptions, false),
+    ]
+    PresetSchema { api_version: 1u64, fields }
+}
+
+/// Narrow injected boundary for `radiance --check`, `/admin/reload/check`, hot reload, and restart.
+/// No method in this service is implemented by the domain runtime itself.
+pub service RadiancePresetAdapter {
+    fn check_command(candidate_yaml: str) -> RadianceCheckResult fails { PresetError }
+    fn check_reload(candidate_yaml: str) -> RadianceCheckResult fails { PresetError }
+    fn reload(candidate_yaml: str) -> ApplyResult fails { PresetError }
+    fn restart(candidate_yaml: str) -> ApplyResult fails { PresetError }
+}
+
+/// Version 1 public presets contract. Implementations must report volatile or unsupported
+/// persistence and unsupported engine operations instead of silently claiming success.
 pub service PresetService {
     fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn migrate() fails { PresetError }
+    fn create_preset(model: str, name: str, settings: PresetSettings) -> Preset fails { PresetError }
+    fn get_preset(model: str, name: str) -> Preset fails { PresetError }
+    fn list_presets(model: str) -> Vec<Preset>
+    fn update_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: PresetSettings,
+    ) -> Preset fails { PresetError }
+    fn hand_edit_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        raw_yaml: str,
+        settings: PresetSettings,
+    ) -> Preset fails { PresetError }
+    fn clone_preset(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> Preset fails { PresetError }
+    fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError }
+    fn compare_presets(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> PresetDiff fails { PresetError }
+    fn import_preset(import: PresetImport) -> Preset fails { PresetError }
+    fn export_preset(model: str, name: str) -> PresetExport fails { PresetError }
+    fn validate_yaml(candidate_yaml: str) -> ValidationReport fails { PresetError }
+    fn apply_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: PresetSettings,
+    ) -> ApplyResult fails { PresetError }
+    fn schema() -> PresetSchema
 }

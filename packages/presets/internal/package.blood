@@ -1,0 +1,6 @@
+Package {
+    name: "radyard.presets.internal"
+    src: "."
+    deps: [Dep { name: "radyard.presets.api.v1", caps: [] }]
+    caps: []
+}

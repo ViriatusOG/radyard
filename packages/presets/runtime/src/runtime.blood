@@ -1,6 +1,278 @@
 namespace radyard.presets.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.presets.api.v1.PresetService {
-    fn status() -> radyard.presets.api.v1.OperationStatus { .Unimplemented }
+priv fn combine_reports(
+    command: radyard.presets.api.v1.RadianceCheckResult,
+    reload: radyard.presets.api.v1.RadianceCheckResult,
+) -> radyard.presets.api.v1.ValidationReport {
+    let status: radyard.presets.api.v1.ValidationStatus =
+        if command.status is .Invalid || reload.status is .Invalid { .Invalid }
+        else if command.status is .Unsupported || reload.status is .Unsupported { .Unsupported }
+        else if command.status is .Unknown || reload.status is .Unknown { .Unknown }
+        else { .Valid }
+    let detail: str = "radiance --check: "
+    detail.push(command.detail)
+    detail.push("\n/admin/reload/check: ")
+    detail.push(reload.detail)
+    radyard.presets.api.v1.ValidationReport {
+        status,
+        command_status: command.status,
+        reload_status: reload.status,
+        detail,
+        hot_reload_possible: command.hot_reload_possible && reload.hot_reload_possible,
+        restart_required: command.restart_required || reload.restart_required,
+    }
 }
+
+priv fn validate_with_adapter(candidate_yaml: str) -> radyard.presets.api.v1.ValidationReport
+    needs { radyard.presets.api.v1.RadiancePresetAdapter }
+    fails { radyard.presets.api.v1.PresetError }
+{
+    let command = radyard.presets.api.v1.RadiancePresetAdapter.check_command(candidate_yaml)?
+    let reload = radyard.presets.api.v1.RadiancePresetAdapter.check_reload(candidate_yaml)?
+    combine_reports(command, reload)
+}
+
+/// Volatile domain runtime. The adapter is injected at the composition root; this layer does
+/// not claim a live `radiance --check`, HTTP reload, restart, or durable database operation.
+pub layer Runtime: radyard.presets.api.v1.PresetService
+    needs { radyard.presets.api.v1.RadiancePresetAdapter } {
+    let state: std.sync.Mutex<radyard.presets.internal.PresetState> =
+        std.sync.Mutex.new(radyard.presets.internal.presets_state_new())
+
+    fn status() -> radyard.presets.api.v1.OperationStatus { .Simulated }
+    fn persistence() -> radyard.presets.api.v1.PersistenceStatus { .Volatile }
+    fn migrate() fails { radyard.presets.api.v1.PresetError } {
+        fail radyard.presets.api.v1.PresetError.PersistenceUnsupported
+    }
+
+    fn create_preset(
+        model: str,
+        name: str,
+        settings: radyard.presets.api.v1.PresetSettings,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_create(mut st, model, name, settings)
+            })
+        result?
+    }
+
+    fn get_preset(
+        model: str,
+        name: str,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_get(st, model, name)
+            })
+        result?
+    }
+
+    fn list_presets(model: str) -> Vec<radyard.presets.api.v1.Preset> {
+        state.with({ (mut st: radyard.presets.internal.PresetState) -> Vec<radyard.presets.api.v1.Preset> =>
+            radyard.presets.internal.presets_list(st, model)
+        })
+    }
+
+    fn update_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: radyard.presets.api.v1.PresetSettings,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_update(
+                    mut st, model, name, expected_version, expected_raw_yaml, settings,
+                )
+            })
+        result?
+    }
+
+    fn hand_edit_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        raw_yaml: str,
+        settings: radyard.presets.api.v1.PresetSettings,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_hand_edit(
+                    mut st, model, name, expected_version, raw_yaml, settings,
+                )
+            })
+        result?
+    }
+
+    fn clone_preset(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_clone(
+                    mut st, source_model, source_name, target_model, target_name,
+                )
+            })
+        result?
+    }
+
+    fn history_preset(
+        model: str,
+        name: str,
+    ) -> Vec<radyard.presets.api.v1.PresetVersion> fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<Vec<radyard.presets.api.v1.PresetVersion>, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<Vec<radyard.presets.api.v1.PresetVersion>, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_history(st, model, name)
+            })
+        result?
+    }
+
+    fn compare_presets(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> radyard.presets.api.v1.PresetDiff fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.PresetDiff, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.PresetDiff, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_compare(
+                    st, source_model, source_name, target_model, target_name,
+                )
+            })
+        result?
+    }
+
+    fn import_preset(
+        import: radyard.presets.api.v1.PresetImport,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_import(mut st, import)
+            })
+        result?
+    }
+
+    fn export_preset(
+        model: str,
+        name: str,
+    ) -> radyard.presets.api.v1.PresetExport fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.PresetExport, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.PresetExport, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_export(st, model, name)
+            })
+        result?
+    }
+
+    fn validate_yaml(
+        candidate_yaml: str,
+    ) -> radyard.presets.api.v1.ValidationReport fails { radyard.presets.api.v1.PresetError } {
+        validate_with_adapter(candidate_yaml)?
+    }
+
+    fn apply_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: radyard.presets.api.v1.PresetSettings,
+    ) -> radyard.presets.api.v1.ApplyResult fails { radyard.presets.api.v1.PresetError } {
+        let current_result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_get(st, model, name)
+            })
+        let current = current_result?
+        if current.version != expected_version { fail radyard.presets.api.v1.PresetError.VersionConflict }
+        if current.raw_yaml != expected_raw_yaml { fail radyard.presets.api.v1.PresetError.HandEditConflict }
+        if radyard.presets.api.v1.validate_settings(settings).is_err() {
+            fail radyard.presets.api.v1.PresetError.InvalidSettings
+        }
+        let candidate_yaml = radyard.presets.api.v1.generate_preset_yaml(model, name, settings.clone())
+        let report = validate_with_adapter(candidate_yaml.clone())?
+        let mode: radyard.presets.api.v1.ApplyMode =
+            if report.status is .Invalid || report.status is .Unknown { .Blocked }
+            else if report.status is .Unsupported { .Unsupported }
+            else if report.restart_required { .RestartRequired }
+            else { .HotReload }
+        if mode is .Blocked || mode is .Unsupported {
+            return radyard.presets.api.v1.ApplyResult {
+                mode,
+                applied: false,
+                detail: report.detail,
+                version: current.version,
+            }
+        }
+        let applied = if report.restart_required {
+            radyard.presets.api.v1.RadiancePresetAdapter.restart(candidate_yaml)?
+        } else {
+            radyard.presets.api.v1.RadiancePresetAdapter.reload(candidate_yaml)?
+        }
+        if !applied.applied || applied.mode is .Unsupported {
+            return radyard.presets.api.v1.ApplyResult {
+                mode: applied.mode,
+                applied: false,
+                detail: applied.detail,
+                version: current.version,
+            }
+        }
+        let updated_result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                radyard.presets.internal.presets_update(
+                    mut st, model, name, expected_version, expected_raw_yaml, settings,
+                )
+            })
+        let updated = updated_result?
+        radyard.presets.api.v1.ApplyResult {
+            mode: applied.mode,
+            applied: true,
+            detail: applied.detail,
+            version: updated.version,
+        }
+    }
+
+    fn schema() -> radyard.presets.api.v1.PresetSchema {
+        radyard.presets.api.v1.preset_schema()
+    }
+}
+
+/// Explicit no-engine composition for tests and early server wiring.
+priv layer UnsupportedRadianceAdapter: radyard.presets.api.v1.RadiancePresetAdapter {
+    fn check_command(candidate_yaml: str) -> radyard.presets.api.v1.RadianceCheckResult {
+        radyard.presets.api.v1.RadianceCheckResult {
+            status: .Unsupported,
+            detail: "live radiance --check adapter is not composed".clone(),
+            hot_reload_possible: false,
+            restart_required: true,
+        }
+    }
+    fn check_reload(candidate_yaml: str) -> radyard.presets.api.v1.RadianceCheckResult {
+        radyard.presets.api.v1.RadianceCheckResult {
+            status: .Unsupported,
+            detail: "live /admin/reload/check adapter is not composed".clone(),
+            hot_reload_possible: false,
+            restart_required: true,
+        }
+    }
+    fn reload(candidate_yaml: str) -> radyard.presets.api.v1.ApplyResult {
+        radyard.presets.api.v1.ApplyResult {
+            mode: .Unsupported,
+            applied: false,
+            detail: "live hot reload adapter is not composed".clone(),
+            version: 0u64,
+        }
+    }
+    fn restart(candidate_yaml: str) -> radyard.presets.api.v1.ApplyResult {
+        radyard.presets.api.v1.ApplyResult {
+            mode: .Unsupported,
+            applied: false,
+            detail: "live restart adapter is not composed".clone(),
+            version: 0u64,
+        }
+    }
+}
+
+pub bundle RuntimeWithoutEngine = { Runtime, UnsupportedRadianceAdapter }

@@ -605,6 +605,63 @@ pub layer UnsupportedRestoreAdapters: radyard.restore.api.v1.SnapshotParticipant
     }
 }
 
+/// The live server has no Hugging Face, durable model filesystem, checksum, or
+/// token-cipher adapter yet. These explicit failures keep the composed runtime
+/// honest: queued state may exist, but no network or durable success is invented.
+pub layer UnsupportedModelAdapters: radyard.models.api.v1.ModelTransport,
+    radyard.models.api.v1.ModelFileSystem,
+    radyard.models.api.v1.ChecksumService,
+    radyard.models.api.v1.TokenCipher {
+    fn search(
+        _query: radyard.models.api.v1.SearchQuery,
+    ) -> Vec<radyard.models.api.v1.ModelSearchResult> fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn resolve(
+        _repo_id: str,
+        _revision: str,
+    ) -> radyard.models.api.v1.ModelSearchResult fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn download(
+        _repo_id: str,
+        _commit: str,
+        _file_path: str,
+        _token: Option<str>,
+        _offset: u64,
+        _max_bytes: u64,
+    ) -> radyard.models.api.v1.DownloadChunk fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn read(_path: str) -> Vec<u8> fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn write(_path: str, _data: [u8]) fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn append(_path: str, _data: [u8]) fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn remove(_path: str) -> bool fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn size(_path: str) -> u64 fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn digest(
+        _algorithm: radyard.models.api.v1.ChecksumAlgorithm,
+        _data: [u8],
+    ) -> str fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn encrypt(_token: str) -> str fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+    fn decrypt(_ciphertext: str) -> str fails { radyard.models.api.v1.ModelsError } {
+        fail radyard.models.api.v1.ModelsError.Unsupported
+    }
+}
+
 /// Adapts the public auth and restore services to the web-facing application façade.
 /// Domain status methods intentionally remain Unimplemented until their modules
 /// are composed; they are not silently reported as ready.
@@ -615,10 +672,19 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.engine.api.v1.EngineService,
     radyard.monitor.api.v1.MonitorService,
     radyard.restore.api.v1.RestoreService,
+    radyard.models.api.v1.ModelService,
+    radyard.models.api.v1.ModelDownloadService,
+    radyard.models.api.v1.ModelTokenService,
+    radyard.models.api.v1.ModelLibrary,
+    radyard.presets.api.v1.PresetService,
 } {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { combined_dashboard_status() }
-    fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn models() -> radyard.app.api.v1.OperationStatus {
+        map_model_operation_status(radyard.models.api.v1.ModelService.status())
+    }
+    fn presets() -> radyard.app.api.v1.OperationStatus {
+        map_preset_operation_status(radyard.presets.api.v1.PresetService.status())
+    }
     fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn restore() -> radyard.app.api.v1.OperationStatus {
@@ -626,6 +692,333 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+
+    fn model_persistence() -> radyard.app.api.v1.PersistenceStatus { model_persistence_for_view() }
+    fn model_network_status() -> radyard.app.api.v1.OperationStatus {
+        map_model_operation_status(radyard.models.api.v1.ModelService.network())
+    }
+    fn search_models(
+        query: radyard.app.api.v1.SearchQuery,
+    ) -> Vec<radyard.app.api.v1.ModelSearchResult> fails { radyard.app.api.v1.ModelsError } {
+        let results = radyard.models.api.v1.ModelService.search(domain_search_query(query)) catch {
+            err => fail map_models_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.ModelSearchResult> = []
+        for result in results { out.push(app_model_search_result(result)) }
+        out
+    }
+    fn resolve_model(
+        repo_id: str,
+        revision: str,
+    ) -> radyard.app.api.v1.ModelSearchResult fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelService.resolve(repo_id, revision) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_search_result(result)
+    }
+    fn estimate_model(
+        result: radyard.app.api.v1.ModelSearchResult,
+        inventory: radyard.app.api.v1.EngineInventory,
+    ) -> radyard.app.api.v1.FitEstimate {
+        app_fit_estimate(radyard.models.api.v1.ModelService.estimate(
+            domain_model_search_result(result),
+            domain_engine_inventory(inventory),
+        ))
+    }
+    fn queue_model_download(
+        request: radyard.app.api.v1.DownloadRequest,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.queue(domain_download_request(request)) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn get_model_download(
+        download_id: u64,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.get_download(download_id) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn list_model_downloads() -> Vec<radyard.app.api.v1.ModelDownload> {
+        let out: Vec<radyard.app.api.v1.ModelDownload> = []
+        for result in radyard.models.api.v1.ModelDownloadService.list_downloads() {
+            out.push(app_model_download(result))
+        }
+        out
+    }
+    fn start_model_download(
+        download_id: u64,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.start_download(download_id) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn pause_model_download(
+        download_id: u64,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.pause_download(download_id) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn resume_model_download(
+        download_id: u64,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.resume_download(download_id) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn advance_model_download(
+        download_id: u64,
+        max_bytes: u64,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.advance_download(download_id, max_bytes) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn cancel_model_download(
+        download_id: u64,
+    ) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelDownloadService.cancel_download(download_id) catch {
+            err => fail map_models_error(err),
+        }
+        app_model_download(result)
+    }
+    fn set_model_token(
+        selector: radyard.app.api.v1.TokenSelector,
+        token: str,
+    ) -> radyard.app.api.v1.TokenStatus fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelTokenService.set_token(domain_token_selector(selector), token) catch {
+            err => fail map_models_error(err),
+        }
+        app_token_status(result)
+    }
+    fn model_token_status(
+        selector: radyard.app.api.v1.TokenSelector,
+    ) -> radyard.app.api.v1.TokenStatus {
+        app_token_status(radyard.models.api.v1.ModelTokenService.token_status(domain_token_selector(selector)))
+    }
+    fn clear_model_token(
+        selector: radyard.app.api.v1.TokenSelector,
+    ) -> radyard.app.api.v1.TokenStatus fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelTokenService.clear_token(domain_token_selector(selector)) catch {
+            err => fail map_models_error(err),
+        }
+        app_token_status(result)
+    }
+    fn model_token_audit() -> Vec<radyard.app.api.v1.TokenAuditEntry> {
+        let out: Vec<radyard.app.api.v1.TokenAuditEntry> = []
+        for entry in radyard.models.api.v1.ModelTokenService.token_audit() {
+            out.push(app_token_audit(entry))
+        }
+        out
+    }
+    fn list_model_library() -> Vec<radyard.app.api.v1.LibraryModel> fails { radyard.app.api.v1.ModelsError } {
+        let items = radyard.models.api.v1.ModelLibrary.list_library() catch {
+            err => fail map_models_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.LibraryModel> = []
+        for item in items { out.push(app_library_model(item)) }
+        out
+    }
+    fn register_model_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { radyard.app.api.v1.ModelsError } {
+        radyard.models.api.v1.ModelLibrary.register_preset(repo_id, commit, file_path, preset_id) catch {
+            err => fail map_models_error(err),
+        }
+    }
+    fn unregister_model_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { radyard.app.api.v1.ModelsError } {
+        radyard.models.api.v1.ModelLibrary.unregister_preset(repo_id, commit, file_path, preset_id) catch {
+            err => fail map_models_error(err),
+        }
+    }
+    fn delete_model(
+        request: radyard.app.api.v1.DeleteRequest,
+    ) -> radyard.app.api.v1.DeleteResult fails { radyard.app.api.v1.ModelsError } {
+        let result = radyard.models.api.v1.ModelLibrary.delete(domain_delete_request(request)) catch {
+            err => fail map_models_error(err),
+        }
+        app_delete_result(result)
+    }
+
+    fn preset_persistence() -> radyard.app.api.v1.PersistenceStatus {
+        map_preset_persistence(radyard.presets.api.v1.PresetService.persistence())
+    }
+    fn migrate_presets() fails { radyard.app.api.v1.PresetError } {
+        radyard.presets.api.v1.PresetService.migrate() catch {
+            err => fail map_preset_error(err),
+        }
+    }
+    fn create_preset(
+        model: str,
+        name: str,
+        settings: radyard.app.api.v1.PresetSettings,
+    ) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.create_preset(
+            model,
+            name,
+            domain_preset_settings(settings),
+        ) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset(result)
+    }
+    fn get_preset(
+        model: str,
+        name: str,
+    ) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.get_preset(model, name) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset(result)
+    }
+    fn list_presets(model: str) -> Vec<radyard.app.api.v1.Preset> {
+        let out: Vec<radyard.app.api.v1.Preset> = []
+        for preset in radyard.presets.api.v1.PresetService.list_presets(model) {
+            out.push(app_preset(preset))
+        }
+        out
+    }
+    fn update_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: radyard.app.api.v1.PresetSettings,
+    ) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.update_preset(
+            model,
+            name,
+            expected_version,
+            expected_raw_yaml,
+            domain_preset_settings(settings),
+        ) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset(result)
+    }
+    fn hand_edit_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        raw_yaml: str,
+        settings: radyard.app.api.v1.PresetSettings,
+    ) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.hand_edit_preset(
+            model,
+            name,
+            expected_version,
+            raw_yaml,
+            domain_preset_settings(settings),
+        ) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset(result)
+    }
+    fn clone_preset(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.clone_preset(
+            source_model,
+            source_name,
+            target_model,
+            target_name,
+        ) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset(result)
+    }
+    fn history_preset(
+        model: str,
+        name: str,
+    ) -> Vec<radyard.app.api.v1.PresetVersion> fails { radyard.app.api.v1.PresetError } {
+        let versions = radyard.presets.api.v1.PresetService.history_preset(model, name) catch {
+            err => fail map_preset_error(err),
+        }
+        let out: Vec<radyard.app.api.v1.PresetVersion> = []
+        for version in versions { out.push(app_preset_version(version)) }
+        out
+    }
+    fn compare_presets(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> radyard.app.api.v1.PresetDiff fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.compare_presets(
+            source_model,
+            source_name,
+            target_model,
+            target_name,
+        ) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset_diff(result)
+    }
+    fn import_preset(
+        import: radyard.app.api.v1.PresetImport,
+    ) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.import_preset(domain_preset_import(import)) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset(result)
+    }
+    fn export_preset(
+        model: str,
+        name: str,
+    ) -> radyard.app.api.v1.PresetExport fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.export_preset(model, name) catch {
+            err => fail map_preset_error(err),
+        }
+        app_preset_export(result)
+    }
+    fn validate_preset_yaml(
+        candidate_yaml: str,
+    ) -> radyard.app.api.v1.ValidationReport fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.validate_yaml(candidate_yaml) catch {
+            err => fail map_preset_error(err),
+        }
+        app_validation_report(result)
+    }
+    fn apply_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: radyard.app.api.v1.PresetSettings,
+    ) -> radyard.app.api.v1.ApplyResult fails { radyard.app.api.v1.PresetError } {
+        let result = radyard.presets.api.v1.PresetService.apply_preset(
+            model,
+            name,
+            expected_version,
+            expected_raw_yaml,
+            domain_preset_settings(settings),
+        ) catch {
+            err => fail map_preset_error(err),
+        }
+        app_apply_result(result)
+    }
+    fn preset_schema() -> radyard.app.api.v1.PresetSchema {
+        app_preset_schema(radyard.presets.api.v1.PresetService.schema())
+    }
+
     fn restore_persistence() -> radyard.app.api.v1.PersistenceStatus {
         map_restore_persistence(radyard.restore.api.v1.RestoreService.persistence())
     }
@@ -728,19 +1121,46 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
     }
     fn models_view() -> radyard.app.api.v1.ViewModel {
+        let status = models_view_status()
+        let persistence = model_persistence_for_view()
+        let network = map_model_operation_status(radyard.models.api.v1.ModelService.network())
+        let description: str = if status is .Simulated {
+            "Simulated model runtime; persistence=${std.text.show(persistence)}; network=${std.text.show(network)}. Fake bundles and unsupported live adapters are not live Hugging Face data.".clone()
+        } else if status is .Unimplemented {
+            "Model search, download, token, or library operations are explicitly unimplemented.".clone()
+        } else if status is .Unsupported {
+            "Model persistence or network support is unavailable; mutations fail explicitly.".clone()
+        } else {
+            "Composed model services; status and persistence are reported without inferring durability.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_model_view_rows(mut rows)
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status,
             title: "Models & presets",
-            description: "The models module is not composed yet.",
-            rows: [],
+            description,
+            rows,
         }
     }
     fn presets_view() -> radyard.app.api.v1.ViewModel {
+        let status = presets_view_status()
+        let persistence = map_preset_persistence(radyard.presets.api.v1.PresetService.persistence())
+        let description: str = if status is .Simulated {
+            "Simulated presets; persistence=${std.text.show(persistence)}. Radiance validation and apply operations depend on the composed adapter.".clone()
+        } else if status is .Unimplemented {
+            "The presets module is explicitly unimplemented.".clone()
+        } else if status is .Unsupported {
+            "Preset persistence or Radiance support is unavailable; mutations report unsupported results.".clone()
+        } else {
+            "Composed preset services; volatile state is not presented as durable engine state.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_preset_view_rows(mut rows)
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status,
             title: "Preset editor",
-            description: "The presets module is not composed yet.",
-            rows: [],
+            description,
+            rows,
         }
     }
     fn updates_view() -> radyard.app.api.v1.ViewModel {
@@ -813,6 +1233,9 @@ pub fn main() -> u8 {
         radyard.engine.runtime.Runtime,
         radyard.monitor.runtime.Runtime,
         radyard.restore.runtime.Runtime,
+        radyard.models.runtime.Runtime,
+        UnsupportedModelAdapters,
+        radyard.presets.runtime.RuntimeWithoutEngine,
         UnsupportedRestoreAdapters,
         HttpRadianceTransport,
         SysfsPciInventory,

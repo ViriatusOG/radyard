@@ -2,5 +2,5 @@ Package {
     name: "radyard.models"
     src: "."
     deps: [Dep { name: "radyard.models.api.v1", caps: [] }]
-    caps: []
+    caps: [.Clock]
 }

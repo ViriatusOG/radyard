@@ -1,6 +1,564 @@
 namespace radyard.models.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.models.api.v1.ModelService {
-    fn status() -> radyard.models.api.v1.OperationStatus { .Unimplemented }
+priv fn fetch_chunk(
+    repo_id: str,
+    commit: str,
+    file_path: str,
+    token: Option<str>,
+    offset: u64,
+    max_bytes: u64,
+) -> Result<radyard.models.api.v1.DownloadChunk, radyard.models.api.v1.ModelsError>
+    needs { radyard.models.api.v1.ModelTransport }
+{
+    try {
+        let chunk = radyard.models.api.v1.ModelTransport.download(
+            repo_id,
+            commit,
+            file_path,
+            token,
+            offset,
+            max_bytes,
+        )?
+        .Ok(chunk)
+    } catch { err => .Err(err) }
+}
+
+priv fn append_chunk(path: str, data: [u8]) -> Result<(), radyard.models.api.v1.ModelsError>
+    needs { radyard.models.api.v1.ModelFileSystem }
+{
+    try {
+        radyard.models.api.v1.ModelFileSystem.append(path, data)?
+        .Ok(())
+    } catch { err => .Err(err) }
+}
+
+priv fn read_file(path: str) -> Result<Vec<u8>, radyard.models.api.v1.ModelsError>
+    needs { radyard.models.api.v1.ModelFileSystem }
+{
+    try {
+        let bytes = radyard.models.api.v1.ModelFileSystem.read(path)?
+        .Ok(bytes)
+    } catch { err => .Err(err) }
+}
+
+priv fn file_size(path: str) -> Result<u64, radyard.models.api.v1.ModelsError>
+    needs { radyard.models.api.v1.ModelFileSystem }
+{
+    try {
+        let size = radyard.models.api.v1.ModelFileSystem.size(path)?
+        .Ok(size)
+    } catch { err => .Err(err) }
+}
+
+priv fn remove_file(path: str) -> Result<bool, radyard.models.api.v1.ModelsError>
+    needs { radyard.models.api.v1.ModelFileSystem }
+{
+    try {
+        let removed = radyard.models.api.v1.ModelFileSystem.remove(path)?
+        .Ok(removed)
+    } catch { err => .Err(err) }
+}
+
+priv fn digest_file(
+    algorithm: radyard.models.api.v1.ChecksumAlgorithm,
+    data: [u8],
+) -> Result<str, radyard.models.api.v1.ModelsError>
+    needs { radyard.models.api.v1.ChecksumService }
+{
+    try {
+        let digest = radyard.models.api.v1.ChecksumService.digest(algorithm, data)?
+        .Ok(digest)
+    } catch { err => .Err(err) }
+}
+
+/// Volatile domain runtime. Live network, durable storage, and cryptography are composition-root
+/// responsibilities; the status methods deliberately report what this layer actually provides.
+pub layer Runtime: radyard.models.api.v1.ModelService,
+    radyard.models.api.v1.ModelDownloadService,
+    radyard.models.api.v1.ModelTokenService,
+    radyard.models.api.v1.ModelLibrary
+    needs {
+        radyard.models.api.v1.ModelTransport,
+        radyard.models.api.v1.ModelFileSystem,
+        radyard.models.api.v1.ChecksumService,
+        radyard.models.api.v1.TokenCipher,
+        std.sys.Clock,
+    } {
+    let state: std.sync.Mutex<State> =
+        std.sync.Mutex.new(empty_state())
+
+    fn status() -> radyard.models.api.v1.OperationStatus { .Simulated }
+    fn persistence() -> radyard.models.api.v1.PersistenceStatus { .Unsupported }
+    fn network() -> radyard.models.api.v1.OperationStatus { .Unimplemented }
+
+    fn search(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.models.api.v1.ModelSearchResult>
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        radyard.models.api.v1.ModelTransport.search(query)?
+    }
+
+    fn resolve(repo_id: str, revision: str) -> radyard.models.api.v1.ModelSearchResult
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        radyard.models.api.v1.ModelTransport.resolve(repo_id, revision)?
+    }
+
+    fn estimate(
+        result: radyard.models.api.v1.ModelSearchResult,
+        inventory: radyard.models.api.v1.EngineInventory,
+    ) -> radyard.models.api.v1.FitEstimate {
+        radyard.models.api.v1.estimate_fit(result, inventory)
+    }
+
+    fn set_token(
+        selector: radyard.models.api.v1.TokenSelector,
+        token: str,
+    ) -> radyard.models.api.v1.TokenStatus fails { radyard.models.api.v1.ModelsError } {
+        if token.len() == 0u64 || !valid_selector(selector) { fail .InvalidInput }
+        let ciphertext = radyard.models.api.v1.TokenCipher.encrypt(token)?
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.TokenStatus, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.TokenStatus, radyard.models.api.v1.ModelsError> {
+                    let audit_id = next_id(mut st)
+                    let existing = find_token(st, selector)
+                    if existing is .Some(index) {
+                        st.tokens[index].ciphertext = ciphertext.clone()
+                        st.tokens[index].updated_at_ns = at_ns
+                    } else {
+                        st.tokens.push(TokenRecord {
+                            scope: selector.scope,
+                            user_id: selector.user_id,
+                            ciphertext: ciphertext.clone(),
+                            updated_at_ns: at_ns,
+                        })
+                    }
+                    st.audit.push(radyard.models.api.v1.TokenAuditEntry {
+                        id: audit_id,
+                        at_ns,
+                        action: "token.set",
+                    })
+                    .Ok(token_status_for(st, selector))
+                },
+            )
+        result?
+    }
+
+    fn token_status(selector: radyard.models.api.v1.TokenSelector) -> radyard.models.api.v1.TokenStatus {
+        state.with(
+            |mut st: State| -> radyard.models.api.v1.TokenStatus { token_status_for(st, selector) },
+        )
+    }
+
+    fn clear_token(
+        selector: radyard.models.api.v1.TokenSelector,
+    ) -> radyard.models.api.v1.TokenStatus fails { radyard.models.api.v1.ModelsError } {
+        if !valid_selector(selector) { fail .InvalidInput }
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.TokenStatus, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.TokenStatus, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_token(st, selector) else { return .Err(.NotFound) }
+                    let _removed = st.tokens.remove(index) ?? fail .NotFound
+                    let audit_id = next_id(mut st)
+                    st.audit.push(radyard.models.api.v1.TokenAuditEntry {
+                        id: audit_id,
+                        at_ns,
+                        action: "token.clear",
+                    })
+                    .Ok(token_status_for(st, selector))
+                },
+            )
+        result?
+    }
+
+    fn token_audit() -> Vec<radyard.models.api.v1.TokenAuditEntry> {
+        state.with(
+            |mut st: State| -> Vec<radyard.models.api.v1.TokenAuditEntry> {
+                let out: Vec<radyard.models.api.v1.TokenAuditEntry> = []
+                for entry in st.audit { out.push(entry.clone()) }
+                out
+            },
+        )
+    }
+
+    fn queue(request: radyard.models.api.v1.DownloadRequest) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        validate_request(request)?
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let token = token_for_request(st, request.token)?
+                    if request.gated && token is .None { return .Err(.TokenMissing) }
+                    if has_active_download(st, request.repo_id, request.commit, request.file_path) {
+                        return .Err(.AlreadyQueued)
+                    }
+                    let id = next_id(mut st)
+                    let record = radyard.models.api.v1.ModelDownload {
+                        id,
+                        repo_id: request.repo_id.clone(),
+                        commit: request.commit.clone(),
+                        file_path: request.file_path.clone(),
+                        token: request.token,
+                        status: .Queued,
+                        downloaded_bytes: 0u64,
+                        total_bytes: request.expected_size_bytes,
+                        expected_checksum: request.expected_checksum.clone(),
+                        checksum_algorithm: request.checksum_algorithm,
+                        checksum: Option.None,
+                        error: Option.None,
+                        updated_at_ns: at_ns,
+                    }
+                    st.downloads.push(record.clone())
+                    .Ok(record)
+                },
+            )
+        result?
+    }
+
+    fn get_download(download_id: u64) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        result?
+    }
+
+    fn list_downloads() -> Vec<radyard.models.api.v1.ModelDownload> {
+        state.with(
+            |mut st: State| -> Vec<radyard.models.api.v1.ModelDownload> {
+                let out: Vec<radyard.models.api.v1.ModelDownload> = []
+                for item in st.downloads { out.push(item.clone()) }
+                out
+            },
+        )
+    }
+
+    fn start_download(download_id: u64) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    let status = st.downloads[index].status
+                    if !(status is .Queued || status is .Paused || status is .Failed) {
+                        return .Err(.InvalidTransition)
+                    }
+                    st.downloads[index].status = .Downloading
+                    st.downloads[index].error = Option.None
+                    st.downloads[index].updated_at_ns = at_ns
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        result?
+    }
+
+    fn pause_download(download_id: u64) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    if !(st.downloads[index].status is .Downloading) { return .Err(.InvalidTransition) }
+                    st.downloads[index].status = .Paused
+                    st.downloads[index].updated_at_ns = at_ns
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        result?
+    }
+
+    fn resume_download(download_id: u64) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    let status = st.downloads[index].status
+                    if !(status is .Paused || status is .Failed) { return .Err(.InvalidTransition) }
+                    st.downloads[index].status = .Queued
+                    st.downloads[index].error = Option.None
+                    st.downloads[index].updated_at_ns = at_ns
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        result?
+    }
+
+    fn cancel_download(download_id: u64) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    let status = st.downloads[index].status
+                    if status is .Completed || status is .Cancelled { return .Err(.InvalidTransition) }
+                    st.downloads[index].status = .Cancelled
+                    st.downloads[index].updated_at_ns = at_ns
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        result?
+    }
+
+    fn advance_download(download_id: u64, max_bytes: u64) -> radyard.models.api.v1.ModelDownload
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        if max_bytes == 0u64 { fail .InvalidInput }
+        let before_result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        let before = before_result?
+        if !(before.status is .Downloading) { fail .InvalidTransition }
+        let token_result: Result<Option<str>, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<Option<str>, radyard.models.api.v1.ModelsError> {
+                    token_for_request(st, before.token)
+                },
+            )
+        let token = token_result?
+        let path = destination_path(before.repo_id, before.commit, before.file_path)
+        let chunk: radyard.models.api.v1.DownloadChunk = match fetch_chunk(
+            before.repo_id,
+            before.commit,
+            before.file_path,
+            token,
+            before.downloaded_bytes,
+            max_bytes,
+        ) {
+            .Ok(value) => value,
+            .Err(err) => {
+                mark_failed(state, download_id, err)
+                fail err
+            }
+        }
+        if chunk.total_bytes != before.total_bytes || chunk.data.len() > max_bytes {
+            mark_failed(state, download_id, .SizeMismatch)
+            fail .SizeMismatch
+        }
+        if before.downloaded_bytes > before.total_bytes
+            || chunk.data.len() > before.total_bytes - before.downloaded_bytes {
+            mark_failed(state, download_id, .SizeMismatch)
+            fail .SizeMismatch
+        }
+        let new_downloaded = before.downloaded_bytes + chunk.data.len()
+        if chunk.done && new_downloaded != before.total_bytes {
+            mark_failed(state, download_id, .SizeMismatch)
+            fail .SizeMismatch
+        }
+        let appended = append_chunk(path, chunk.data.view_of())
+        if appended is .Err(err) {
+            mark_failed(state, download_id, err)
+            fail err
+        }
+        if !chunk.done {
+            let at_ns = now_ns()
+            let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+                state.with(
+                    |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                        let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                        st.downloads[index].downloaded_bytes = new_downloaded
+                        st.downloads[index].updated_at_ns = at_ns
+                        .Ok(st.downloads[index].clone())
+                    },
+                )
+            return result?
+        }
+        let verifying_result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    st.downloads[index].status = .Verifying
+                    st.downloads[index].downloaded_bytes = new_downloaded
+                    st.downloads[index].updated_at_ns = now_ns()
+                    .Ok(st.downloads[index].clone())
+                },
+            )
+        verifying_result?
+        let bytes: Vec<u8> = match read_file(path) {
+            .Ok(value) => value,
+            .Err(err) => {
+                mark_failed(state, download_id, err)
+                fail err
+            }
+        }
+        let actual: str = match digest_file(before.checksum_algorithm, bytes.view_of()) {
+            .Ok(value) => value,
+            .Err(err) => {
+                mark_failed(state, download_id, err)
+                fail err
+            }
+        }
+        if actual != before.expected_checksum {
+            mark_failed(state, download_id, .ChecksumMismatch)
+            fail .ChecksumMismatch
+        }
+        let disk_size: u64 = match file_size(path) {
+            .Ok(value) => value,
+            .Err(err) => {
+                mark_failed(state, download_id, err)
+                fail err
+            }
+        }
+        if disk_size != new_downloaded {
+            mark_failed(state, download_id, .SizeMismatch)
+            fail .SizeMismatch
+        }
+        let at_ns = now_ns()
+        let result: Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.ModelDownload, radyard.models.api.v1.ModelsError> {
+                    let .Some(download_index) = find_download(st, download_id) else { return .Err(.NotFound) }
+                    st.downloads[download_index].status = .Completed
+                    st.downloads[download_index].checksum = .Some(actual.clone())
+                    st.downloads[download_index].error = Option.None
+                    st.downloads[download_index].updated_at_ns = at_ns
+                    let library_index = find_library(st, before.repo_id, before.commit, before.file_path)
+                    if library_index is .Some(index) {
+                        st.library[index].size_on_disk_bytes = disk_size
+                    } else {
+                        st.library.push(radyard.models.api.v1.LibraryModel {
+                            repo_id: before.repo_id.clone(),
+                            commit: before.commit.clone(),
+                            file_path: before.file_path.clone(),
+                            path: path.clone(),
+                            size_on_disk_bytes: disk_size,
+                            preset_ids: [],
+                        })
+                    }
+                    .Ok(st.downloads[download_index].clone())
+                },
+            )
+        result?
+    }
+
+    fn list_library() -> Vec<radyard.models.api.v1.LibraryModel> fails { radyard.models.api.v1.ModelsError } {
+        let records: Vec<radyard.models.api.v1.LibraryModel> =
+            state.with(
+                |mut st: State| -> Vec<radyard.models.api.v1.LibraryModel> {
+                    let out: Vec<radyard.models.api.v1.LibraryModel> = []
+                    for item in st.library { out.push(item.clone()) }
+                    out
+                },
+            )
+        let out: Vec<radyard.models.api.v1.LibraryModel> = []
+        for record in records {
+            let size = file_size(record.path)?
+            let item = record.clone()
+            item.size_on_disk_bytes = size
+            out.push(item)
+        }
+        out
+    }
+
+    fn register_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { radyard.models.api.v1.ModelsError } {
+        if !radyard.models.api.v1.valid_repo_id(repo_id)
+            || !radyard.models.api.v1.valid_commit_revision(commit)
+            || !radyard.models.api.v1.valid_relative_path(file_path)
+            || preset_id.len() == 0u64 { fail .InvalidInput }
+        let result: Result<(), radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<(), radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_library(st, repo_id, commit, file_path) else { return .Err(.NotFound) }
+                    if !st.library[index].preset_ids.contains(preset_id) {
+                        st.library[index].preset_ids.push(preset_id.clone())
+                    }
+                    .Ok(())
+                },
+            )
+        result?
+    }
+
+    fn unregister_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { radyard.models.api.v1.ModelsError } {
+        let result: Result<(), radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<(), radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_library(st, repo_id, commit, file_path) else { return .Err(.NotFound) }
+                    for j in 0u64..st.library[index].preset_ids.len() {
+                        if st.library[index].preset_ids[j] == preset_id {
+                            let _removed = st.library[index].preset_ids.remove(j) ?? fail .NotFound
+                            break
+                        }
+                    }
+                    .Ok(())
+                },
+            )
+        result?
+    }
+
+    fn delete(request: radyard.models.api.v1.DeleteRequest) -> radyard.models.api.v1.DeleteResult
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        if !radyard.models.api.v1.valid_repo_id(request.repo_id)
+            || !radyard.models.api.v1.valid_commit_revision(request.commit)
+            || !radyard.models.api.v1.valid_relative_path(request.file_path) { fail .InvalidInput }
+        let result: Result<radyard.models.api.v1.DeleteResult, radyard.models.api.v1.ModelsError> =
+            state.with(
+                |mut st: State| -> Result<radyard.models.api.v1.DeleteResult, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_library(st, request.repo_id, request.commit, request.file_path) else {
+                        return .Err(.NotFound)
+                    }
+                    let item: radyard.models.api.v1.LibraryModel = st.library[index].clone()
+                    let preset_ids = item.preset_ids.clone()
+                    if has_active_download(st, request.repo_id, request.commit, request.file_path) {
+                        return .Ok(radyard.models.api.v1.DeleteResult {
+                            deleted: false,
+                            blocked_reason: .Some(.DownloadActive),
+                            preset_ids,
+                        })
+                    }
+                    if !request.force && preset_ids.len() > 0u64 {
+                        return .Ok(radyard.models.api.v1.DeleteResult {
+                            deleted: false,
+                            blocked_reason: .Some(.PresetInUse),
+                            preset_ids,
+                        })
+                    }
+                    if request.force && request.expected_preset_ids != preset_ids {
+                        return .Ok(radyard.models.api.v1.DeleteResult {
+                            deleted: false,
+                            blocked_reason: .Some(.PresetInUse),
+                            preset_ids,
+                        })
+                    }
+                    let _removed = remove_file(item.path)?
+                    let _library_removed = st.library.remove(index) ?? fail .NotFound
+                    .Ok(radyard.models.api.v1.DeleteResult {
+                        deleted: true,
+                        blocked_reason: Option.None,
+                        preset_ids,
+                    })
+                },
+            )
+        result?
+    }
 }

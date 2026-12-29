@@ -68,17 +68,188 @@ priv fn fake_restore_view() -> radyard.app.api.v1.ViewModel {
     }
 }
 
+priv fn fake_model_result() -> radyard.app.api.v1.ModelSearchResult {
+    radyard.app.api.v1.ModelSearchResult {
+        repo_id: "org/model".clone(),
+        commit: "0123456789abcdef0123456789abcdef01234567".clone(),
+        licence: "apache-2.0".clone(),
+        format: .Rad,
+        architecture: .Some("rad".clone()),
+        files: [],
+        size_bytes: 10u64,
+        gated: false,
+    }
+}
+
+priv fn fake_download(status: radyard.app.api.v1.DownloadStatus) -> radyard.app.api.v1.ModelDownload {
+    radyard.app.api.v1.ModelDownload {
+        id: 1u64,
+        repo_id: "org/model".clone(),
+        commit: "0123456789abcdef0123456789abcdef01234567".clone(),
+        file_path: "model.rad".clone(),
+        token: radyard.app.api.v1.TokenSelector { scope: .Server, user_id: .None },
+        status,
+        downloaded_bytes: if status is .Completed { 10u64 } else { 0u64 },
+        total_bytes: 10u64,
+        expected_checksum: "fake".clone(),
+        checksum_algorithm: .Blake3,
+        checksum: .None,
+        error: .None,
+        updated_at_ns: 1i64,
+    }
+}
+
+priv fn fake_library() -> radyard.app.api.v1.LibraryModel {
+    radyard.app.api.v1.LibraryModel {
+        repo_id: "org/model".clone(),
+        commit: "0123456789abcdef0123456789abcdef01234567".clone(),
+        file_path: "model.rad".clone(),
+        path: "/fake/model.rad".clone(),
+        size_on_disk_bytes: 10u64,
+        preset_ids: [],
+    }
+}
+
+priv fn fake_preset(model: str, name: str) -> radyard.app.api.v1.Preset {
+    radyard.app.api.v1.Preset {
+        model: model.clone(),
+        name: name.clone(),
+        version: 1u64,
+        settings: radyard.app.api.v1.default_preset_settings(),
+        raw_yaml: "models: {}\n".clone(),
+        source: .Generated,
+    }
+}
+
+priv fn fake_model_view() -> radyard.app.api.v1.ViewModel {
+    radyard.app.api.v1.ViewModel {
+        status: .Simulated,
+        title: "Models & presets",
+        description: "Simulated model data; persistence=Volatile; network=Simulated.",
+        rows: [
+            radyard.app.api.v1.ViewRow { label: "Model status", value: "Simulated".clone() },
+            radyard.app.api.v1.ViewRow { label: "Model persistence", value: "Volatile".clone() },
+            radyard.app.api.v1.ViewRow { label: "Library org/model/model.rad", value: "path=/fake/model.rad; bytes=10".clone() },
+        ],
+    }
+}
+
+priv fn fake_preset_view() -> radyard.app.api.v1.ViewModel {
+    radyard.app.api.v1.ViewModel {
+        status: .Simulated,
+        title: "Preset editor",
+        description: "Simulated presets; persistence=Volatile.",
+        rows: [
+            radyard.app.api.v1.ViewRow { label: "Preset status", value: "Simulated".clone() },
+            radyard.app.api.v1.ViewRow { label: "Preset persistence", value: "Volatile".clone() },
+        ],
+    }
+}
+
 /// Configurable app fake for route tests. `setup_required` selects the first-run
 /// flow; the viewer session is denied ManageUsers to exercise server authorization.
 pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn dashboard() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
-    fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn models() -> radyard.app.api.v1.OperationStatus { .Simulated }
+    fn presets() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn updates() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn restore() -> radyard.app.api.v1.OperationStatus { .Simulated }
     fn benchmark() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn harness() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn model_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn model_network_status() -> radyard.app.api.v1.OperationStatus { .Simulated }
+    fn search_models(query: radyard.app.api.v1.SearchQuery) -> Vec<radyard.app.api.v1.ModelSearchResult> fails { radyard.app.api.v1.ModelsError } {
+        if query.query.is_empty() { fail radyard.app.api.v1.ModelsError.InvalidInput }
+        [fake_model_result()]
+    }
+    fn resolve_model(repo_id: str, revision: str) -> radyard.app.api.v1.ModelSearchResult fails { radyard.app.api.v1.ModelsError } {
+        if repo_id.is_empty() || revision.is_empty() { fail radyard.app.api.v1.ModelsError.InvalidInput }
+        fake_model_result()
+    }
+    fn estimate_model(result: radyard.app.api.v1.ModelSearchResult, inventory: radyard.app.api.v1.EngineInventory) -> radyard.app.api.v1.FitEstimate {
+        radyard.app.api.v1.FitEstimate {
+            support: radyard.app.api.v1.SupportEstimate { status: .Supported, plugin_required: false, reasons: [] },
+            disk: radyard.app.api.v1.CapacityEstimate { status: .Fits, required_bytes: result.size_bytes, available_bytes: inventory.disk_free_bytes },
+            vram: radyard.app.api.v1.CapacityEstimate { status: .Fits, required_bytes: result.size_bytes, available_bytes: inventory.vram_free_bytes },
+            is_estimate: true,
+        }
+    }
+    fn queue_model_download(request: radyard.app.api.v1.DownloadRequest) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        if request.repo_id.is_empty() { fail radyard.app.api.v1.ModelsError.InvalidInput }
+        fake_download(.Queued)
+    }
+    fn get_model_download(download_id: u64) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        if download_id == 0u64 { fail radyard.app.api.v1.ModelsError.NotFound }
+        fake_download(.Queued)
+    }
+    fn list_model_downloads() -> Vec<radyard.app.api.v1.ModelDownload> { [fake_download(.Queued)] }
+    fn start_model_download(download_id: u64) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } { fake_download(.Downloading) }
+    fn pause_model_download(download_id: u64) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } { fake_download(.Paused) }
+    fn resume_model_download(download_id: u64) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } { fake_download(.Queued) }
+    fn advance_model_download(download_id: u64, max_bytes: u64) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } {
+        if max_bytes == 0u64 { fail radyard.app.api.v1.ModelsError.InvalidInput }
+        fake_download(.Completed)
+    }
+    fn cancel_model_download(download_id: u64) -> radyard.app.api.v1.ModelDownload fails { radyard.app.api.v1.ModelsError } { fake_download(.Cancelled) }
+    fn set_model_token(selector: radyard.app.api.v1.TokenSelector, token: str) -> radyard.app.api.v1.TokenStatus fails { radyard.app.api.v1.ModelsError } {
+        if token.is_empty() { fail radyard.app.api.v1.ModelsError.InvalidInput }
+        radyard.app.api.v1.TokenStatus { configured: true, scope: selector.scope, user_id: selector.user_id, encrypted: true, updated_at_ns: 1i64 }
+    }
+    fn model_token_status(selector: radyard.app.api.v1.TokenSelector) -> radyard.app.api.v1.TokenStatus {
+        radyard.app.api.v1.TokenStatus { configured: false, scope: selector.scope, user_id: selector.user_id, encrypted: false, updated_at_ns: 0i64 }
+    }
+    fn clear_model_token(selector: radyard.app.api.v1.TokenSelector) -> radyard.app.api.v1.TokenStatus fails { radyard.app.api.v1.ModelsError } {
+        radyard.app.api.v1.TokenStatus { configured: false, scope: selector.scope, user_id: selector.user_id, encrypted: false, updated_at_ns: 1i64 }
+    }
+    fn model_token_audit() -> Vec<radyard.app.api.v1.TokenAuditEntry> {
+        [radyard.app.api.v1.TokenAuditEntry { id: 1u64, at_ns: 1i64, action: "token.set".clone() }]
+    }
+    fn list_model_library() -> Vec<radyard.app.api.v1.LibraryModel> fails { radyard.app.api.v1.ModelsError } { [fake_library()] }
+    fn register_model_preset(repo_id: str, commit: str, file_path: str, preset_id: str) fails { radyard.app.api.v1.ModelsError } {}
+    fn unregister_model_preset(repo_id: str, commit: str, file_path: str, preset_id: str) fails { radyard.app.api.v1.ModelsError } {}
+    fn delete_model(request: radyard.app.api.v1.DeleteRequest) -> radyard.app.api.v1.DeleteResult fails { radyard.app.api.v1.ModelsError } {
+        radyard.app.api.v1.DeleteResult { deleted: true, blocked_reason: .None, preset_ids: request.expected_preset_ids.clone() }
+    }
+
+    fn preset_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
+    fn migrate_presets() fails { radyard.app.api.v1.PresetError } { fail radyard.app.api.v1.PresetError.PersistenceUnsupported }
+    fn create_preset(model: str, name: str, settings: radyard.app.api.v1.PresetSettings) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        if model.is_empty() || name.is_empty() { fail radyard.app.api.v1.PresetError.InvalidModel }
+        fake_preset(model, name)
+    }
+    fn get_preset(model: str, name: str) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } { fake_preset(model, name) }
+    fn list_presets(model: str) -> Vec<radyard.app.api.v1.Preset> { [fake_preset(model, "probe")] }
+    fn update_preset(model: str, name: str, expected_version: u64, expected_raw_yaml: str, settings: radyard.app.api.v1.PresetSettings) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        fake_preset(model, name)
+    }
+    fn hand_edit_preset(model: str, name: str, expected_version: u64, raw_yaml: str, settings: radyard.app.api.v1.PresetSettings) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        fake_preset(model, name)
+    }
+    fn clone_preset(source_model: str, source_name: str, target_model: str, target_name: str) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        fake_preset(target_model, target_name)
+    }
+    fn history_preset(model: str, name: str) -> Vec<radyard.app.api.v1.PresetVersion> fails { radyard.app.api.v1.PresetError } {
+        [radyard.app.api.v1.PresetVersion { version: 1u64, settings: radyard.app.api.v1.default_preset_settings(), raw_yaml: "models: {}\n".clone(), source: .Generated }]
+    }
+    fn compare_presets(source_model: str, source_name: str, target_model: str, target_name: str) -> radyard.app.api.v1.PresetDiff fails { radyard.app.api.v1.PresetError } {
+        radyard.app.api.v1.PresetDiff { changed: true, unified: "--- before\n+++ after\n".clone(), added: 1u64, deleted: 0u64 }
+    }
+    fn import_preset(import: radyard.app.api.v1.PresetImport) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        fake_preset(import.model, import.name)
+    }
+    fn export_preset(model: str, name: str) -> radyard.app.api.v1.PresetExport fails { radyard.app.api.v1.PresetError } {
+        radyard.app.api.v1.PresetExport { format_version: 1u64, model: model.clone(), name: name.clone(), version: 1u64, settings: radyard.app.api.v1.default_preset_settings(), raw_yaml: "models: {}\n".clone(), source: .Generated }
+    }
+    fn validate_preset_yaml(candidate_yaml: str) -> radyard.app.api.v1.ValidationReport fails { radyard.app.api.v1.PresetError } {
+        radyard.app.api.v1.ValidationReport { status: .Valid, command_status: .Valid, reload_status: .Valid, detail: "fake validation".clone(), hot_reload_possible: true, restart_required: false }
+    }
+    fn apply_preset(model: str, name: str, expected_version: u64, expected_raw_yaml: str, settings: radyard.app.api.v1.PresetSettings) -> radyard.app.api.v1.ApplyResult fails { radyard.app.api.v1.PresetError } {
+        radyard.app.api.v1.ApplyResult { mode: .HotReload, applied: true, detail: "fake apply".clone(), version: expected_version + 1u64 }
+    }
+    fn preset_schema() -> radyard.app.api.v1.PresetSchema {
+        radyard.app.api.v1.PresetSchema { api_version: 1u64, fields: [] }
+    }
     fn restore_persistence() -> radyard.app.api.v1.PersistenceStatus { .Volatile }
     fn restore_durable_status() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn create_snapshot(request: radyard.app.api.v1.SnapshotRequest) -> radyard.app.api.v1.RestorePoint fails { radyard.app.api.v1.RestoreError } {
@@ -131,13 +302,17 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else if session_token == "viewer-session" && permission is .ManageRestores {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManageModels {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+        } else if session_token == "viewer-session" && permission is .ManagePresets {
+            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else {
             radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
         }
     }
     fn dashboard_view() -> radyard.app.api.v1.ViewModel { fake_view("Overview") }
-    fn models_view() -> radyard.app.api.v1.ViewModel { fake_view("Models & presets") }
-    fn presets_view() -> radyard.app.api.v1.ViewModel { fake_view("Preset editor") }
+    fn models_view() -> radyard.app.api.v1.ViewModel { fake_model_view() }
+    fn presets_view() -> radyard.app.api.v1.ViewModel { fake_preset_view() }
     fn updates_view() -> radyard.app.api.v1.ViewModel { fake_view("Updates & restore") }
     fn restore_view() -> radyard.app.api.v1.ViewModel { fake_restore_view() }
     fn connect_view() -> radyard.app.api.v1.ViewModel {

@@ -1,0 +1,722 @@
+namespace radyard.server
+
+// DTO translation for the application façade. Domain types remain at this
+// composition-root boundary; the web package only sees radyard.app.api.v1.
+
+pub fn map_model_operation_status(
+    status: radyard.models.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready,
+        .Unimplemented => .Unimplemented,
+        .Simulated => .Simulated,
+    }
+}
+
+pub fn map_preset_operation_status(
+    status: radyard.presets.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready,
+        .Unimplemented => .Unimplemented,
+        .Simulated => .Simulated,
+        .Unsupported => .Unsupported,
+    }
+}
+
+pub fn map_model_persistence(
+    status: radyard.models.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported,
+        .Volatile => .Volatile,
+    }
+}
+
+pub fn map_preset_persistence(
+    status: radyard.presets.api.v1.PersistenceStatus,
+) -> radyard.app.api.v1.PersistenceStatus {
+    match status {
+        .Unsupported => .Unsupported,
+        .Volatile => .Volatile,
+        .Durable => .Durable,
+    }
+}
+
+pub fn map_models_error(error: radyard.models.api.v1.ModelsError) -> radyard.app.api.v1.ModelsError {
+    match error {
+        .InvalidInput => .InvalidInput,
+        .InvalidRevision => .InvalidRevision,
+        .InvalidPath => .InvalidPath,
+        .MissingChecksum => .MissingChecksum,
+        .ChecksumMismatch => .ChecksumMismatch,
+        .SizeMismatch => .SizeMismatch,
+        .NotFound => .NotFound,
+        .AlreadyQueued => .AlreadyQueued,
+        .InvalidTransition => .InvalidTransition,
+        .PresetInUse => .PresetInUse,
+        .DownloadActive => .DownloadActive,
+        .Unsupported => .Unsupported,
+        .HttpFailed => .HttpFailed,
+        .IoFailed => .IoFailed,
+        .TokenMissing => .TokenMissing,
+        .TokenRejected => .TokenRejected,
+        .CipherFailed => .CipherFailed,
+    }
+}
+
+pub fn map_preset_error(error: radyard.presets.api.v1.PresetError) -> radyard.app.api.v1.PresetError {
+    match error {
+        .InvalidName => .InvalidName,
+        .InvalidModel => .InvalidModel,
+        .InvalidSettings => .InvalidSettings,
+        .DuplicatePreset => .DuplicatePreset,
+        .NotFound => .NotFound,
+        .VersionConflict => .VersionConflict,
+        .HandEditConflict => .HandEditConflict,
+        .InvalidImport => .InvalidImport,
+        .InvalidYaml => .InvalidYaml,
+        .ValidationFailed => .ValidationFailed,
+        .Unsupported => .Unsupported,
+        .Engine => .Engine,
+        .PersistenceUnsupported => .PersistenceUnsupported,
+    }
+}
+
+pub fn app_model_format(format: radyard.models.api.v1.ModelFormat) -> radyard.app.api.v1.ModelFormat {
+    match format {
+        .Rad => .Rad,
+        .Gguf => .Gguf,
+        .CheckpointDirectory => .CheckpointDirectory,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn domain_model_format(format: radyard.app.api.v1.ModelFormat) -> radyard.models.api.v1.ModelFormat {
+    match format {
+        .Rad => .Rad,
+        .Gguf => .Gguf,
+        .CheckpointDirectory => .CheckpointDirectory,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn app_download_status(status: radyard.models.api.v1.DownloadStatus) -> radyard.app.api.v1.DownloadStatus {
+    match status {
+        .Queued => .Queued,
+        .Downloading => .Downloading,
+        .Paused => .Paused,
+        .Verifying => .Verifying,
+        .Completed => .Completed,
+        .Failed => .Failed,
+        .Cancelled => .Cancelled,
+    }
+}
+
+pub fn app_support_status(status: radyard.models.api.v1.SupportStatus) -> radyard.app.api.v1.SupportStatus {
+    match status {
+        .Supported => .Supported,
+        .Unsupported => .Unsupported,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn app_fit_status(status: radyard.models.api.v1.FitStatus) -> radyard.app.api.v1.FitStatus {
+    match status {
+        .Fits => .Fits,
+        .DoesNotFit => .DoesNotFit,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn app_token_scope(scope: radyard.models.api.v1.TokenScope) -> radyard.app.api.v1.TokenScope {
+    match scope {
+        .Server => .Server,
+        .User => .User,
+    }
+}
+
+pub fn domain_token_scope(scope: radyard.app.api.v1.TokenScope) -> radyard.models.api.v1.TokenScope {
+    match scope {
+        .Server => .Server,
+        .User => .User,
+    }
+}
+
+pub fn app_checksum_algorithm(
+    algorithm: radyard.models.api.v1.ChecksumAlgorithm,
+) -> radyard.app.api.v1.ChecksumAlgorithm {
+    match algorithm {
+        .Blake3 => .Blake3,
+        .Sha256 => .Sha256,
+    }
+}
+
+pub fn domain_checksum_algorithm(
+    algorithm: radyard.app.api.v1.ChecksumAlgorithm,
+) -> radyard.models.api.v1.ChecksumAlgorithm {
+    match algorithm {
+        .Blake3 => .Blake3,
+        .Sha256 => .Sha256,
+    }
+}
+
+pub fn app_delete_block_reason(
+    reason: radyard.models.api.v1.DeleteBlockReason,
+) -> radyard.app.api.v1.DeleteBlockReason {
+    match reason {
+        .PresetInUse => .PresetInUse,
+        .DownloadActive => .DownloadActive,
+    }
+}
+
+pub fn app_model_file(file: radyard.models.api.v1.ModelFile) -> radyard.app.api.v1.ModelFile {
+    radyard.app.api.v1.ModelFile {
+        path: file.path.clone(),
+        size_bytes: file.size_bytes,
+        format: app_model_format(file.format),
+        checksum: file.checksum.clone(),
+        checksum_algorithm: match file.checksum_algorithm {
+            .Some(algorithm) => .Some(app_checksum_algorithm(algorithm)),
+            .None => .None,
+        },
+    }
+}
+
+pub fn app_model_search_result(
+    result: radyard.models.api.v1.ModelSearchResult,
+) -> radyard.app.api.v1.ModelSearchResult {
+    let files: Vec<radyard.app.api.v1.ModelFile> = []
+    for file in result.files.clone() { files.push(app_model_file(file)) }
+    radyard.app.api.v1.ModelSearchResult {
+        repo_id: result.repo_id.clone(),
+        commit: result.commit.clone(),
+        licence: result.licence.clone(),
+        format: app_model_format(result.format),
+        architecture: result.architecture.clone(),
+        files,
+        size_bytes: result.size_bytes,
+        gated: result.gated,
+    }
+}
+
+pub fn domain_search_query(query: radyard.app.api.v1.SearchQuery) -> radyard.models.api.v1.SearchQuery {
+    radyard.models.api.v1.SearchQuery { query: query.query.clone(), limit: query.limit }
+}
+
+pub fn domain_engine_inventory(
+    inventory: radyard.app.api.v1.EngineInventory,
+) -> radyard.models.api.v1.EngineInventory {
+    radyard.models.api.v1.EngineInventory {
+        supported_architectures: inventory.supported_architectures.clone(),
+        installed_plugins: inventory.installed_plugins.clone(),
+        disk_free_bytes: inventory.disk_free_bytes,
+        vram_free_bytes: inventory.vram_free_bytes,
+    }
+}
+
+pub fn domain_model_search_result(
+    result: radyard.app.api.v1.ModelSearchResult,
+) -> radyard.models.api.v1.ModelSearchResult {
+    let files: Vec<radyard.models.api.v1.ModelFile> = []
+    for file in result.files.clone() {
+        files.push(radyard.models.api.v1.ModelFile {
+            path: file.path.clone(),
+            size_bytes: file.size_bytes,
+            format: domain_model_format(file.format),
+            checksum: file.checksum.clone(),
+            checksum_algorithm: match file.checksum_algorithm {
+                .Some(algorithm) => .Some(domain_checksum_algorithm(algorithm)),
+                .None => .None,
+            },
+        })
+    }
+    radyard.models.api.v1.ModelSearchResult {
+        repo_id: result.repo_id.clone(),
+        commit: result.commit.clone(),
+        licence: result.licence.clone(),
+        format: domain_model_format(result.format),
+        architecture: result.architecture.clone(),
+        files,
+        size_bytes: result.size_bytes,
+        gated: result.gated,
+    }
+}
+
+pub fn app_fit_estimate(estimate: radyard.models.api.v1.FitEstimate) -> radyard.app.api.v1.FitEstimate {
+    radyard.app.api.v1.FitEstimate {
+        support: radyard.app.api.v1.SupportEstimate {
+            status: app_support_status(estimate.support.status),
+            plugin_required: estimate.support.plugin_required,
+            reasons: estimate.support.reasons.clone(),
+        },
+        disk: radyard.app.api.v1.CapacityEstimate {
+            status: app_fit_status(estimate.disk.status),
+            required_bytes: estimate.disk.required_bytes,
+            available_bytes: estimate.disk.available_bytes,
+        },
+        vram: radyard.app.api.v1.CapacityEstimate {
+            status: app_fit_status(estimate.vram.status),
+            required_bytes: estimate.vram.required_bytes,
+            available_bytes: estimate.vram.available_bytes,
+        },
+        is_estimate: estimate.is_estimate,
+    }
+}
+
+pub fn app_token_selector(selector: radyard.models.api.v1.TokenSelector) -> radyard.app.api.v1.TokenSelector {
+    radyard.app.api.v1.TokenSelector {
+        scope: app_token_scope(selector.scope),
+        user_id: selector.user_id,
+    }
+}
+
+pub fn domain_token_selector(selector: radyard.app.api.v1.TokenSelector) -> radyard.models.api.v1.TokenSelector {
+    radyard.models.api.v1.TokenSelector {
+        scope: domain_token_scope(selector.scope),
+        user_id: selector.user_id,
+    }
+}
+
+pub fn app_token_status(status: radyard.models.api.v1.TokenStatus) -> radyard.app.api.v1.TokenStatus {
+    radyard.app.api.v1.TokenStatus {
+        configured: status.configured,
+        scope: app_token_scope(status.scope),
+        user_id: status.user_id,
+        encrypted: status.encrypted,
+        updated_at_ns: status.updated_at_ns,
+    }
+}
+
+pub fn app_token_audit(entry: radyard.models.api.v1.TokenAuditEntry) -> radyard.app.api.v1.TokenAuditEntry {
+    radyard.app.api.v1.TokenAuditEntry { id: entry.id, at_ns: entry.at_ns, action: entry.action.clone() }
+}
+
+pub fn domain_download_request(
+    request: radyard.app.api.v1.DownloadRequest,
+) -> radyard.models.api.v1.DownloadRequest {
+    radyard.models.api.v1.DownloadRequest {
+        repo_id: request.repo_id.clone(),
+        commit: request.commit.clone(),
+        file_path: request.file_path.clone(),
+        expected_size_bytes: request.expected_size_bytes,
+        expected_checksum: request.expected_checksum.clone(),
+        checksum_algorithm: domain_checksum_algorithm(request.checksum_algorithm),
+        gated: request.gated,
+        token: domain_token_selector(request.token),
+    }
+}
+
+pub fn app_model_download(
+    download: radyard.models.api.v1.ModelDownload,
+) -> radyard.app.api.v1.ModelDownload {
+    radyard.app.api.v1.ModelDownload {
+        id: download.id,
+        repo_id: download.repo_id.clone(),
+        commit: download.commit.clone(),
+        file_path: download.file_path.clone(),
+        token: app_token_selector(download.token),
+        status: app_download_status(download.status),
+        downloaded_bytes: download.downloaded_bytes,
+        total_bytes: download.total_bytes,
+        expected_checksum: download.expected_checksum.clone(),
+        checksum_algorithm: app_checksum_algorithm(download.checksum_algorithm),
+        checksum: download.checksum.clone(),
+        error: match download.error {
+            .Some(error) => .Some(map_models_error(error)),
+            .None => .None,
+        },
+        updated_at_ns: download.updated_at_ns,
+    }
+}
+
+pub fn app_library_model(model: radyard.models.api.v1.LibraryModel) -> radyard.app.api.v1.LibraryModel {
+    radyard.app.api.v1.LibraryModel {
+        repo_id: model.repo_id.clone(),
+        commit: model.commit.clone(),
+        file_path: model.file_path.clone(),
+        path: model.path.clone(),
+        size_on_disk_bytes: model.size_on_disk_bytes,
+        preset_ids: model.preset_ids.clone(),
+    }
+}
+
+pub fn domain_delete_request(request: radyard.app.api.v1.DeleteRequest) -> radyard.models.api.v1.DeleteRequest {
+    radyard.models.api.v1.DeleteRequest {
+        repo_id: request.repo_id.clone(),
+        commit: request.commit.clone(),
+        file_path: request.file_path.clone(),
+        force: request.force,
+        expected_preset_ids: request.expected_preset_ids.clone(),
+    }
+}
+
+pub fn app_delete_result(result: radyard.models.api.v1.DeleteResult) -> radyard.app.api.v1.DeleteResult {
+    radyard.app.api.v1.DeleteResult {
+        deleted: result.deleted,
+        blocked_reason: match result.blocked_reason {
+            .Some(reason) => .Some(app_delete_block_reason(reason)),
+            .None => .None,
+        },
+        preset_ids: result.preset_ids.clone(),
+    }
+}
+
+pub fn app_preset_source(source: radyard.presets.api.v1.PresetSource) -> radyard.app.api.v1.PresetSource {
+    match source {
+        .Generated => .Generated,
+        .Imported => .Imported,
+        .HandEdited => .HandEdited,
+    }
+}
+
+pub fn domain_preset_source(source: radyard.app.api.v1.PresetSource) -> radyard.presets.api.v1.PresetSource {
+    match source {
+        .Generated => .Generated,
+        .Imported => .Imported,
+        .HandEdited => .HandEdited,
+    }
+}
+
+pub fn app_validation_status(
+    status: radyard.presets.api.v1.ValidationStatus,
+) -> radyard.app.api.v1.ValidationStatus {
+    match status {
+        .Valid => .Valid,
+        .Invalid => .Invalid,
+        .Unsupported => .Unsupported,
+        .Unknown => .Unknown,
+    }
+}
+
+pub fn app_apply_mode(mode: radyard.presets.api.v1.ApplyMode) -> radyard.app.api.v1.ApplyMode {
+    match mode {
+        .HotReload => .HotReload,
+        .RestartRequired => .RestartRequired,
+        .Unsupported => .Unsupported,
+        .Blocked => .Blocked,
+    }
+}
+
+pub fn app_sampling(settings: radyard.presets.api.v1.SamplingDefaults) -> radyard.app.api.v1.SamplingDefaults {
+    radyard.app.api.v1.SamplingDefaults {
+        temperature: settings.temperature,
+        top_p: settings.top_p,
+        top_k: settings.top_k,
+        min_p: settings.min_p,
+        max_tokens: settings.max_tokens,
+    }
+}
+
+pub fn domain_sampling(settings: radyard.app.api.v1.SamplingDefaults) -> radyard.presets.api.v1.SamplingDefaults {
+    radyard.presets.api.v1.SamplingDefaults {
+        temperature: settings.temperature,
+        top_p: settings.top_p,
+        top_k: settings.top_k,
+        min_p: settings.min_p,
+        max_tokens: settings.max_tokens,
+    }
+}
+
+pub fn app_drafter(settings: radyard.presets.api.v1.DrafterSettings) -> radyard.app.api.v1.DrafterSettings {
+    radyard.app.api.v1.DrafterSettings {
+        enabled: settings.enabled,
+        model: settings.model.clone(),
+        speculative_tokens: settings.speculative_tokens,
+        window: settings.window.clone(),
+        coupling: settings.coupling,
+    }
+}
+
+pub fn domain_drafter(settings: radyard.app.api.v1.DrafterSettings) -> radyard.presets.api.v1.DrafterSettings {
+    radyard.presets.api.v1.DrafterSettings {
+        enabled: settings.enabled,
+        model: settings.model.clone(),
+        speculative_tokens: settings.speculative_tokens,
+        window: settings.window.clone(),
+        coupling: settings.coupling,
+    }
+}
+
+pub fn app_parking(settings: radyard.presets.api.v1.ParkingSettings) -> radyard.app.api.v1.ParkingSettings {
+    radyard.app.api.v1.ParkingSettings {
+        load_at_startup: settings.load_at_startup,
+        keep_pinned: settings.keep_pinned,
+        unload_after_idle_seconds: settings.unload_after_idle_seconds,
+        park_mode: settings.park_mode.clone(),
+    }
+}
+
+pub fn domain_parking(settings: radyard.app.api.v1.ParkingSettings) -> radyard.presets.api.v1.ParkingSettings {
+    radyard.presets.api.v1.ParkingSettings {
+        load_at_startup: settings.load_at_startup,
+        keep_pinned: settings.keep_pinned,
+        unload_after_idle_seconds: settings.unload_after_idle_seconds,
+        park_mode: settings.park_mode.clone(),
+    }
+}
+
+pub fn app_plugin_value(value: radyard.presets.api.v1.PluginValue) -> radyard.app.api.v1.PluginValue {
+    match value {
+        .Text(text) => .Text(text.clone()),
+        .Number(number) => .Number(number),
+        .Boolean(flag) => .Boolean(flag),
+    }
+}
+
+pub fn domain_plugin_value(value: radyard.app.api.v1.PluginValue) -> radyard.presets.api.v1.PluginValue {
+    match value {
+        .Text(text) => .Text(text.clone()),
+        .Number(number) => .Number(number),
+        .Boolean(flag) => .Boolean(flag),
+    }
+}
+
+pub fn app_preset_settings(
+    settings: radyard.presets.api.v1.PresetSettings,
+) -> radyard.app.api.v1.PresetSettings {
+    let options: Vec<radyard.app.api.v1.PluginOption> = []
+    for option in settings.plugin_options.clone() {
+        options.push(radyard.app.api.v1.PluginOption {
+            key: option.key.clone(),
+            value: app_plugin_value(option.value),
+        })
+    }
+    radyard.app.api.v1.PresetSettings {
+        context_length: settings.context_length,
+        tensor_parallel_width: settings.tensor_parallel_width,
+        cards: settings.cards.clone(),
+        sampling: app_sampling(settings.sampling),
+        drafter: app_drafter(settings.drafter),
+        parking: app_parking(settings.parking),
+        vram_headroom_bytes: settings.vram_headroom_bytes,
+        plugin_options: options,
+    }
+}
+
+pub fn domain_preset_settings(
+    settings: radyard.app.api.v1.PresetSettings,
+) -> radyard.presets.api.v1.PresetSettings {
+    let options: Vec<radyard.presets.api.v1.PluginOption> = []
+    for option in settings.plugin_options.clone() {
+        options.push(radyard.presets.api.v1.PluginOption {
+            key: option.key.clone(),
+            value: domain_plugin_value(option.value),
+        })
+    }
+    radyard.presets.api.v1.PresetSettings {
+        context_length: settings.context_length,
+        tensor_parallel_width: settings.tensor_parallel_width,
+        cards: settings.cards.clone(),
+        sampling: domain_sampling(settings.sampling),
+        drafter: domain_drafter(settings.drafter),
+        parking: domain_parking(settings.parking),
+        vram_headroom_bytes: settings.vram_headroom_bytes,
+        plugin_options: options,
+    }
+}
+
+pub fn app_preset(preset: radyard.presets.api.v1.Preset) -> radyard.app.api.v1.Preset {
+    radyard.app.api.v1.Preset {
+        model: preset.model.clone(),
+        name: preset.name.clone(),
+        version: preset.version,
+        settings: app_preset_settings(preset.settings),
+        raw_yaml: preset.raw_yaml.clone(),
+        source: app_preset_source(preset.source),
+    }
+}
+
+pub fn app_preset_version(version: radyard.presets.api.v1.PresetVersion) -> radyard.app.api.v1.PresetVersion {
+    radyard.app.api.v1.PresetVersion {
+        version: version.version,
+        settings: app_preset_settings(version.settings),
+        raw_yaml: version.raw_yaml.clone(),
+        source: app_preset_source(version.source),
+    }
+}
+
+pub fn domain_preset_import(import: radyard.app.api.v1.PresetImport) -> radyard.presets.api.v1.PresetImport {
+    radyard.presets.api.v1.PresetImport {
+        format_version: import.format_version,
+        model: import.model.clone(),
+        name: import.name.clone(),
+        settings: domain_preset_settings(import.settings),
+        raw_yaml: import.raw_yaml.clone(),
+    }
+}
+
+pub fn app_preset_export(export: radyard.presets.api.v1.PresetExport) -> radyard.app.api.v1.PresetExport {
+    radyard.app.api.v1.PresetExport {
+        format_version: export.format_version,
+        model: export.model.clone(),
+        name: export.name.clone(),
+        version: export.version,
+        settings: app_preset_settings(export.settings),
+        raw_yaml: export.raw_yaml.clone(),
+        source: app_preset_source(export.source),
+    }
+}
+
+pub fn app_preset_diff(diff: radyard.presets.api.v1.PresetDiff) -> radyard.app.api.v1.PresetDiff {
+    radyard.app.api.v1.PresetDiff {
+        changed: diff.changed,
+        unified: diff.unified.clone(),
+        added: diff.added,
+        deleted: diff.deleted,
+    }
+}
+
+pub fn app_validation_report(report: radyard.presets.api.v1.ValidationReport) -> radyard.app.api.v1.ValidationReport {
+    radyard.app.api.v1.ValidationReport {
+        status: app_validation_status(report.status),
+        command_status: app_validation_status(report.command_status),
+        reload_status: app_validation_status(report.reload_status),
+        detail: report.detail.clone(),
+        hot_reload_possible: report.hot_reload_possible,
+        restart_required: report.restart_required,
+    }
+}
+
+pub fn app_apply_result(result: radyard.presets.api.v1.ApplyResult) -> radyard.app.api.v1.ApplyResult {
+    radyard.app.api.v1.ApplyResult {
+        mode: app_apply_mode(result.mode),
+        applied: result.applied,
+        detail: result.detail.clone(),
+        version: result.version,
+    }
+}
+
+pub fn app_preset_field_kind(kind: radyard.presets.api.v1.PresetFieldKind) -> radyard.app.api.v1.PresetFieldKind {
+    match kind {
+        .Integer => .Integer,
+        .Float => .Float,
+        .String => .String,
+        .Boolean => .Boolean,
+        .StringList => .StringList,
+        .PluginOptions => .PluginOptions,
+    }
+}
+
+pub fn app_preset_schema(schema: radyard.presets.api.v1.PresetSchema) -> radyard.app.api.v1.PresetSchema {
+    let fields: Vec<radyard.app.api.v1.PresetFieldSchema> = []
+    for field in schema.fields.clone() {
+        fields.push(radyard.app.api.v1.PresetFieldSchema {
+            key: field.key.clone(),
+            label: field.label.clone(),
+            kind: app_preset_field_kind(field.kind),
+            required: field.required,
+        })
+    }
+    radyard.app.api.v1.PresetSchema { api_version: schema.api_version, fields }
+}
+
+pub fn server_view_row(label: str, value: str) -> radyard.app.api.v1.ViewRow {
+    radyard.app.api.v1.ViewRow { label: label.clone(), value: value.clone() }
+}
+
+/// The models runtime is volatile even when its durable adapter is absent. A
+/// simulated composition therefore says Volatile rather than claiming Durable.
+pub fn model_persistence_for_view() -> radyard.app.api.v1.PersistenceStatus
+    needs { radyard.models.api.v1.ModelService }
+{
+    let operation = radyard.models.api.v1.ModelService.status()
+    let persistence = radyard.models.api.v1.ModelService.persistence()
+    if operation is .Simulated && persistence is .Unsupported { .Volatile }
+    else { map_model_persistence(persistence) }
+}
+
+pub fn models_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.models.api.v1.ModelService }
+{
+    let operation = map_model_operation_status(radyard.models.api.v1.ModelService.status())
+    let network = map_model_operation_status(radyard.models.api.v1.ModelService.network())
+    if operation is .Simulated || network is .Simulated { .Simulated }
+    else if operation is .Unimplemented || network is .Unimplemented { .Unimplemented }
+    else if model_persistence_for_view() is .Unsupported { .Unsupported }
+    else { .Ready }
+}
+
+pub fn presets_view_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.presets.api.v1.PresetService }
+{
+    let operation = map_preset_operation_status(radyard.presets.api.v1.PresetService.status())
+    let persistence = map_preset_persistence(radyard.presets.api.v1.PresetService.persistence())
+    if operation is .Simulated { .Simulated }
+    else if operation is .Unimplemented { .Unimplemented }
+    else if operation is .Unsupported || persistence is .Unsupported { .Unsupported }
+    else { .Ready }
+}
+
+pub fn append_model_view_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs {
+        radyard.models.api.v1.ModelService,
+        radyard.models.api.v1.ModelDownloadService,
+        radyard.models.api.v1.ModelTokenService,
+        radyard.models.api.v1.ModelLibrary,
+    }
+{
+    rows.push(server_view_row("Model status", std.text.show(radyard.models.api.v1.ModelService.status())))
+    rows.push(server_view_row("Model network", std.text.show(radyard.models.api.v1.ModelService.network())))
+    rows.push(server_view_row("Model persistence", std.text.show(model_persistence_for_view())))
+    let library: Option<Vec<radyard.models.api.v1.LibraryModel>> = try {
+        .Some(radyard.models.api.v1.ModelLibrary.list_library()?)
+    } catch {
+        _ => .None,
+    }
+    if library is .None {
+        rows.push(server_view_row("Model library", "unavailable; no live library is claimed"))
+    } else {
+        let .Some(items) = library else { return }
+        if items.is_empty() {
+            rows.push(server_view_row("Model library", "empty; no downloaded models are recorded"))
+        }
+        for item in items {
+            let mapped = app_library_model(item)
+            rows.push(server_view_row(
+                "Library ${mapped.repo_id}/${mapped.file_path}",
+                "commit=${mapped.commit}; path=${mapped.path}; bytes=${mapped.size_on_disk_bytes}; presets=${std.text.join(mapped.preset_ids, ", ")}",
+            ))
+        }
+    }
+    let downloads = radyard.models.api.v1.ModelDownloadService.list_downloads()
+    if downloads.is_empty() {
+        rows.push(server_view_row("Model downloads", "none queued"))
+    }
+    for download in downloads {
+        let mapped = app_model_download(download)
+        rows.push(server_view_row(
+            "Download ${mapped.id}",
+            "repo=${mapped.repo_id}; file=${mapped.file_path}; status=${std.text.show(mapped.status)}; bytes=${mapped.downloaded_bytes}/${mapped.total_bytes}; error=${std.text.show(mapped.error)}",
+        ))
+    }
+    rows.push(server_view_row(
+        "Token audit",
+        "entries=${radyard.models.api.v1.ModelTokenService.token_audit().len()}; plaintext tokens are not exposed",
+    ))
+}
+
+pub fn append_preset_view_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.presets.api.v1.PresetService }
+{
+    rows.push(server_view_row("Preset status", std.text.show(radyard.presets.api.v1.PresetService.status())))
+    rows.push(server_view_row("Preset persistence", std.text.show(radyard.presets.api.v1.PresetService.persistence())))
+    let schema = radyard.presets.api.v1.PresetService.schema()
+    rows.push(server_view_row(
+        "Preset schema",
+        "api_version=${schema.api_version}; fields=${schema.fields.len()}; live Radiance validation is adapter-dependent",
+    ))
+    // PresetService is deliberately model-scoped. An empty filter is honest and
+    // does not invent a global inventory that the domain API cannot provide.
+    let presets = radyard.presets.api.v1.PresetService.list_presets("".clone())
+    if presets.is_empty() {
+        rows.push(server_view_row("Preset list", "model filter required; use the create/update forms"))
+    }
+    for preset in presets {
+        let mapped = app_preset(preset)
+        rows.push(server_view_row(
+            "Preset ${mapped.model}/${mapped.name}",
+            "version=${mapped.version}; source=${std.text.show(mapped.source)}; raw_yaml=${mapped.raw_yaml}",
+        ))
+    }
+}

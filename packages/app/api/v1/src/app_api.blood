@@ -7,6 +7,7 @@ pub enum OperationStatus {
     Ready
     Unimplemented
     Simulated
+    Unsupported
 }
 
 // Web-facing authentication DTOs. The server adapter translates these to the
@@ -255,4 +256,82 @@ pub service AppApi {
     fn updates_view() -> ViewModel
     fn restore_view() -> ViewModel
     fn connect_view() -> ViewModel
+
+    // Model and preset use cases cross the façade as web-facing DTOs. The server
+    // owns all domain imports and translations; web never imports a domain API.
+    fn model_persistence() -> PersistenceStatus
+    fn model_network_status() -> OperationStatus
+    fn search_models(query: SearchQuery) -> Vec<ModelSearchResult> fails { ModelsError }
+    fn resolve_model(repo_id: str, revision: str) -> ModelSearchResult fails { ModelsError }
+    fn estimate_model(result: ModelSearchResult, inventory: EngineInventory) -> FitEstimate
+    fn queue_model_download(request: DownloadRequest) -> ModelDownload fails { ModelsError }
+    fn get_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn list_model_downloads() -> Vec<ModelDownload>
+    fn start_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn pause_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn resume_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn advance_model_download(download_id: u64, max_bytes: u64) -> ModelDownload fails { ModelsError }
+    fn cancel_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn set_model_token(selector: TokenSelector, token: str) -> TokenStatus fails { ModelsError }
+    fn model_token_status(selector: TokenSelector) -> TokenStatus
+    fn clear_model_token(selector: TokenSelector) -> TokenStatus fails { ModelsError }
+    fn model_token_audit() -> Vec<TokenAuditEntry>
+    fn list_model_library() -> Vec<LibraryModel> fails { ModelsError }
+    fn register_model_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { ModelsError }
+    fn unregister_model_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { ModelsError }
+    fn delete_model(request: DeleteRequest) -> DeleteResult fails { ModelsError }
+
+    fn preset_persistence() -> PersistenceStatus
+    fn migrate_presets() fails { PresetError }
+    fn create_preset(model: str, name: str, settings: PresetSettings) -> Preset fails { PresetError }
+    fn get_preset(model: str, name: str) -> Preset fails { PresetError }
+    fn list_presets(model: str) -> Vec<Preset>
+    fn update_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: PresetSettings,
+    ) -> Preset fails { PresetError }
+    fn hand_edit_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        raw_yaml: str,
+        settings: PresetSettings,
+    ) -> Preset fails { PresetError }
+    fn clone_preset(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> Preset fails { PresetError }
+    fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError }
+    fn compare_presets(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> PresetDiff fails { PresetError }
+    fn import_preset(import: PresetImport) -> Preset fails { PresetError }
+    fn export_preset(model: str, name: str) -> PresetExport fails { PresetError }
+    fn validate_preset_yaml(candidate_yaml: str) -> ValidationReport fails { PresetError }
+    fn apply_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: PresetSettings,
+    ) -> ApplyResult fails { PresetError }
+    fn preset_schema() -> PresetSchema
 }

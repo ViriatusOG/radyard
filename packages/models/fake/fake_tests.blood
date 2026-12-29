@@ -1,0 +1,214 @@
+namespace radyard.models.fake
+
+priv const TEST_COMMIT: str = "0123456789abcdef0123456789abcdef01234567"
+
+priv fn server_token() -> radyard.models.api.v1.TokenSelector {
+    radyard.models.api.v1.TokenSelector { scope: .Server, user_id: Option.None }
+}
+
+priv fn download_request(checksum: str, path: str, gated: bool) -> radyard.models.api.v1.DownloadRequest {
+    radyard.models.api.v1.DownloadRequest {
+        repo_id: "org/model",
+        commit: TEST_COMMIT.clone(),
+        file_path: path.clone(),
+        expected_size_bytes: 10u64,
+        expected_checksum: checksum.clone(),
+        checksum_algorithm: .Blake3,
+        gated,
+        token: server_token(),
+    }
+}
+
+priv fn complete_download(request: radyard.models.api.v1.DownloadRequest) -> radyard.models.api.v1.ModelDownload
+    needs { radyard.models.api.v1.ModelDownloadService }
+    fails { radyard.models.api.v1.ModelsError }
+{
+    let queued = radyard.models.api.v1.ModelDownloadService.queue(request)?
+    let started = radyard.models.api.v1.ModelDownloadService.start_download(queued.id)?
+    radyard.models.api.v1.ModelDownloadService.advance_download(started.id, 10u64)?
+}
+
+priv fn test_inventory() -> radyard.models.api.v1.EngineInventory {
+    radyard.models.api.v1.EngineInventory {
+        supported_architectures: ["rad"],
+        installed_plugins: [],
+        disk_free_bytes: 1_000u64,
+        vram_free_bytes: 5u64,
+    }
+}
+
+test "fake search returns typed files and labeled estimates" {
+    provide { Fake } {
+        let results = radyard.models.api.v1.ModelService.search(
+            radyard.models.api.v1.SearchQuery { query: "model", limit: 1u64 },
+        )?
+        assert results.len() == 1u64
+        assert results[0].files.len() == 1u64
+        assert results[0].files[0].path == "model.rad"
+        assert results[0].files[0].size_bytes == 10u64
+        let estimate = radyard.models.api.v1.ModelService.estimate(results[0].clone(), test_inventory())
+        assert estimate.is_estimate
+        assert estimate.disk.status is .Fits
+        assert estimate.vram.status is .DoesNotFit
+    }
+}
+
+test "downloads resume at offsets and verify the complete checksum" {
+    provide { Fake } {
+        let expected = radyard.models.api.v1.ChecksumService.digest(
+            .Blake3,
+            std.bytes.of_str("model-data").view_of(),
+        )?
+        let queued = radyard.models.api.v1.ModelDownloadService.queue(
+            download_request(expected, "model.rad", false),
+        )?
+        assert queued.status is .Queued
+        let started = radyard.models.api.v1.ModelDownloadService.start_download(queued.id)?
+        let partial = radyard.models.api.v1.ModelDownloadService.advance_download(started.id, 4u64)?
+        assert partial.status is .Downloading
+        assert partial.downloaded_bytes == 4u64
+        let paused = radyard.models.api.v1.ModelDownloadService.pause_download(started.id)?
+        assert paused.status is .Paused
+        let resumed = radyard.models.api.v1.ModelDownloadService.resume_download(started.id)?
+        assert resumed.status is .Queued
+        let _restarted = radyard.models.api.v1.ModelDownloadService.start_download(started.id)?
+        let finished = radyard.models.api.v1.ModelDownloadService.advance_download(started.id, 6u64)?
+        assert finished.status is .Completed
+        assert finished.downloaded_bytes == 10u64
+        assert finished.checksum is .Some(_)
+        let library = radyard.models.api.v1.ModelLibrary.list_library()?
+        assert library.len() == 1u64
+        assert library[0].size_on_disk_bytes == 10u64
+    }
+}
+
+test "checksum mismatch fails the download explicitly" {
+    provide { Fake } {
+        let queued = radyard.models.api.v1.ModelDownloadService.queue(
+            download_request("wrong", "bad.rad", false),
+        )?
+        let started = radyard.models.api.v1.ModelDownloadService.start_download(queued.id)?
+        let mismatch = try {
+            let _ = radyard.models.api.v1.ModelDownloadService.advance_download(started.id, 10u64)?
+            false
+        } catch {
+            radyard.models.api.v1.ModelsError.ChecksumMismatch => true,
+            err => fail err,
+        }
+        assert mismatch
+        let failed = radyard.models.api.v1.ModelDownloadService.get_download(started.id)?
+        assert failed.status is .Failed
+        assert failed.error is .Some(.ChecksumMismatch)
+    }
+}
+
+test "path traversal and gated tokens are enforced without secret audit logging" {
+    provide { Fake } {
+        let traversal = try {
+            let _ = radyard.models.api.v1.ModelDownloadService.queue(
+                download_request("checksum", "../model.rad", false),
+            )?
+            false
+        } catch {
+            radyard.models.api.v1.ModelsError.InvalidPath => true,
+            err => fail err,
+        }
+        assert traversal
+        let gated_request = download_request("checksum", "gated.rad", true)
+        let missing = try {
+            let _ = radyard.models.api.v1.ModelDownloadService.queue(gated_request)?
+            false
+        } catch {
+            radyard.models.api.v1.ModelsError.TokenMissing => true,
+            err => fail err,
+        }
+        assert missing
+        let status = radyard.models.api.v1.ModelTokenService.set_token(server_token(), "secret")?
+        assert status.configured && status.encrypted
+        let queued = radyard.models.api.v1.ModelDownloadService.queue(gated_request)?
+        assert queued.status is .Queued
+        let audit = radyard.models.api.v1.ModelTokenService.token_audit()
+        assert audit.len() == 1u64
+        assert !std.text.show(audit).contains("secret")
+    }
+}
+
+test "safe delete requires current preset confirmation" {
+    provide { Fake } {
+        let expected = radyard.models.api.v1.ChecksumService.digest(
+            .Blake3,
+            std.bytes.of_str("model-data").view_of(),
+        )?
+        let request = download_request(expected, "model.rad", false)
+        let _completed = complete_download(request)?
+        radyard.models.api.v1.ModelLibrary.register_preset(
+            request.repo_id,
+            request.commit,
+            request.file_path,
+            "preset-a",
+        )?
+        let blocked = radyard.models.api.v1.ModelLibrary.delete(
+            radyard.models.api.v1.DeleteRequest {
+                repo_id: request.repo_id.clone(),
+                commit: request.commit.clone(),
+                file_path: request.file_path.clone(),
+                force: false,
+                expected_preset_ids: [],
+            },
+        )?
+        assert !blocked.deleted
+        assert blocked.blocked_reason is .Some(.PresetInUse)
+        let stale_force = radyard.models.api.v1.ModelLibrary.delete(
+            radyard.models.api.v1.DeleteRequest {
+                repo_id: request.repo_id.clone(),
+                commit: request.commit.clone(),
+                file_path: request.file_path.clone(),
+                force: true,
+                expected_preset_ids: [],
+            },
+        )?
+        assert !stale_force.deleted
+        radyard.models.api.v1.ModelLibrary.unregister_preset(
+            request.repo_id,
+            request.commit,
+            request.file_path,
+            "preset-a",
+        )?
+        let deleted = radyard.models.api.v1.ModelLibrary.delete(
+            radyard.models.api.v1.DeleteRequest {
+                repo_id: request.repo_id.clone(),
+                commit: request.commit.clone(),
+                file_path: request.file_path.clone(),
+                force: false,
+                expected_preset_ids: [],
+            },
+        )?
+        assert deleted.deleted
+        assert radyard.models.api.v1.ModelLibrary.list_library()?.len() == 0u64
+    }
+}
+
+test "active downloads block library deletion" {
+    provide { Fake } {
+        let expected = radyard.models.api.v1.ChecksumService.digest(
+            .Blake3,
+            std.bytes.of_str("model-data").view_of(),
+        )?
+        let request = download_request(expected, "active.rad", false)
+        let _completed = complete_download(request)?
+        let queued = radyard.models.api.v1.ModelDownloadService.queue(request)?
+        let _started = radyard.models.api.v1.ModelDownloadService.start_download(queued.id)?
+        let blocked = radyard.models.api.v1.ModelLibrary.delete(
+            radyard.models.api.v1.DeleteRequest {
+                repo_id: request.repo_id.clone(),
+                commit: request.commit.clone(),
+                file_path: request.file_path.clone(),
+                force: true,
+                expected_preset_ids: [],
+            },
+        )?
+        assert !blocked.deleted
+        assert blocked.blocked_reason is .Some(.DownloadActive)
+        assert radyard.models.api.v1.ModelLibrary.list_library()?.len() == 1u64
+    }
+}

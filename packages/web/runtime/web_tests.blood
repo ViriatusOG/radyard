@@ -17,10 +17,14 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 25u64
+        assert routes.len() == 29u64
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
         assert routes[24].path == "/restore/rollback" && routes[24].permission == .Some(.ManageRestores)
+        assert routes[25].path == "/models/download" && routes[25].permission == .Some(.ManageModels)
+        assert routes[26].path == "/presets/create" && routes[26].permission == .Some(.ManagePresets)
+        assert routes[27].path == "/presets/update" && routes[27].permission == .Some(.ManagePresets)
+        assert routes[28].path == "/presets/validate" && routes[28].permission == .Some(.ManagePresets)
     }
 }
 
@@ -111,5 +115,36 @@ test "restore routes preserve CSRF permissions and simulated persistence" {
         assert rolled_back.status == 200u16 && body_text(rolled_back).contains("Rollback finished")
         let denied = http.call(.Post, "/restore/rollback", viewer_headers(), "csrf_token=viewer-csrf")
         assert denied.status == 403u16
+    }
+}
+
+test "model and preset mutations preserve CSRF permissions and honest labels" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let models_page = http.call(.Get, "/models", admin_headers())
+        assert models_page.status == 200u16
+        assert body_text(models_page).contains("Simulated") && body_text(models_page).contains("Volatile")
+        let search = http.call(.Post, "/models/search", admin_headers(), "csrf_token=csrf-probe&query=model&limit=1")
+        assert search.status == 200u16
+        assert body_text(search).contains("results=1") && body_text(search).contains("Simulated") && body_text(search).contains("Volatile")
+        let rejected = http.call(.Post, "/models/search", admin_headers(), "csrf_token=wrong&query=model")
+        assert rejected.status == 403u16
+        let download_body = "csrf_token=csrf-probe&repo_id=org/model&commit=0123456789abcdef0123456789abcdef01234567&file_path=model.rad&expected_size_bytes=10&expected_checksum=fake&checksum_algorithm=blake3&token_scope=server"
+        let download = http.call(.Post, "/models/download", admin_headers(), download_body)
+        assert download.status == 200u16
+        assert body_text(download).contains("Model download queued") && body_text(download).contains("Queued") && body_text(download).contains("Volatile")
+        let create_body = "csrf_token=csrf-probe&model=/models/fake.rad&name=main&context_length=4096&tensor_parallel_width=1&cards=0000:01:00.0"
+        let created = http.call(.Post, "/presets/create", admin_headers(), create_body)
+        assert created.status == 200u16 && body_text(created).contains("Preset created") && body_text(created).contains("Volatile")
+        let update_body = "csrf_token=csrf-probe&model=/models/fake.rad&name=main&expected_version=1&expected_raw_yaml=models:%20%7B%7D&context_length=4096&tensor_parallel_width=1&cards=0000:01:00.0"
+        let updated = http.call(.Post, "/presets/update", admin_headers(), update_body)
+        assert updated.status == 200u16 && body_text(updated).contains("Preset updated")
+        let applied = http.call(.Post, "/presets/apply", admin_headers(), update_body)
+        assert applied.status == 200u16 && body_text(applied).contains("Preset apply") && body_text(applied).contains("HotReload")
+        let validated = http.call(.Post, "/presets/validate", admin_headers(), "csrf_token=csrf-probe&yaml=models:%20%7B%7D")
+        assert validated.status == 200u16 && body_text(validated).contains("Preset validation") && body_text(validated).contains("Valid")
+        let denied_download = http.call(.Post, "/models/download", viewer_headers(), "csrf_token=viewer-csrf")
+        assert denied_download.status == 403u16
+        let denied_preset = http.call(.Post, "/presets/create", viewer_headers(), "csrf_token=viewer-csrf")
+        assert denied_preset.status == 403u16
     }
 }

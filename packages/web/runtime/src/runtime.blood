@@ -327,6 +327,250 @@ priv fn handle_restore_rollback(req: http.Request) -> http.Response
     }
 }
 
+priv fn form_u64(pairs: [(str, str)], key: str, default: u64) -> u64 {
+    let text = form_value(pairs, key)
+    if text.is_empty() { return default }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        _ => .None,
+    }
+    parsed ?? default
+}
+
+priv fn form_optional_u64(pairs: [(str, str)], key: str) -> Option<u64> {
+    let text = form_value(pairs, key)
+    if text.is_empty() { return .None }
+    let parsed: Option<u64> = try {
+        .Some(std.num.parse_u64(text)?)
+    } catch {
+        _ => .None,
+    }
+    parsed
+}
+
+priv fn form_bool(pairs: [(str, str)], key: str) -> bool {
+    let value = form_value(pairs, key)
+    value == "true" || value == "on" || value == "1"
+}
+
+priv fn model_download_from_pairs(
+    pairs: [(str, str)],
+) -> radyard.app.api.v1.DownloadRequest {
+    let algorithm: radyard.app.api.v1.ChecksumAlgorithm =
+        if form_value(pairs, "checksum_algorithm") == "sha256" { .Sha256 } else { .Blake3 }
+    let scope: radyard.app.api.v1.TokenScope =
+        if form_value(pairs, "token_scope") == "user" { .User } else { .Server }
+    radyard.app.api.v1.DownloadRequest {
+        repo_id: form_value(pairs, "repo_id"),
+        commit: form_value(pairs, "commit"),
+        file_path: form_value(pairs, "file_path"),
+        expected_size_bytes: form_u64(pairs, "expected_size_bytes", 0u64),
+        expected_checksum: form_value(pairs, "expected_checksum"),
+        checksum_algorithm: algorithm,
+        gated: form_bool(pairs, "gated"),
+        token: radyard.app.api.v1.TokenSelector {
+            scope,
+            user_id: form_optional_u64(pairs, "user_id"),
+        },
+    }
+}
+
+priv fn preset_settings_from_pairs(
+    pairs: [(str, str)],
+) -> radyard.app.api.v1.PresetSettings {
+    let settings = radyard.app.api.v1.default_preset_settings()
+    settings.context_length = form_u64(pairs, "context_length", settings.context_length)
+    settings.tensor_parallel_width = form_u64(
+        pairs,
+        "tensor_parallel_width",
+        settings.tensor_parallel_width,
+    )
+    settings.vram_headroom_bytes = form_u64(
+        pairs,
+        "vram_headroom_bytes",
+        settings.vram_headroom_bytes,
+    )
+    let cards = form_value(pairs, "cards")
+    if !cards.is_empty() {
+        settings.cards = []
+        for card in cards.split(",") { settings.cards.push(card.trim()) }
+    }
+    settings
+}
+
+priv fn models_error_status(error: radyard.app.api.v1.ModelsError) -> u16 {
+    match error {
+        .InvalidInput | .InvalidRevision | .InvalidPath | .MissingChecksum => 400u16,
+        .NotFound => 404u16,
+        .AlreadyQueued | .InvalidTransition | .ChecksumMismatch | .SizeMismatch |
+        .PresetInUse | .DownloadActive => 409u16,
+        .Unsupported | .HttpFailed | .IoFailed | .CipherFailed => 503u16,
+        .TokenMissing | .TokenRejected => 403u16,
+    }
+}
+
+priv fn presets_error_status(error: radyard.app.api.v1.PresetError) -> u16 {
+    match error {
+        .InvalidName | .InvalidModel | .InvalidSettings | .InvalidImport | .InvalidYaml |
+        .ValidationFailed => 400u16,
+        .NotFound => 404u16,
+        .DuplicatePreset | .VersionConflict | .HandEditConflict => 409u16,
+        .Unsupported | .PersistenceUnsupported => 503u16,
+        _ => 500u16,
+    }
+}
+
+priv fn handle_model_search(req: http.Request) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageModels) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The model search did not pass its CSRF check.")
+    }
+    let query = radyard.app.api.v1.SearchQuery {
+        query: form_value(pairs, "query"),
+        limit: form_u64(pairs, "limit", 10u64),
+    }
+    let outcome: Result<Vec<radyard.app.api.v1.ModelSearchResult>, radyard.app.api.v1.ModelsError> =
+        try radyard.app.api.v1.AppApi.search_models(query)
+    match outcome {
+        .Ok(results) => {
+            let message: str = "results=${results.len()}; status=${std.text.show(radyard.app.api.v1.AppApi.models())}; persistence=${std.text.show(radyard.app.api.v1.AppApi.model_persistence())}"
+            for result in results.clone() {
+                message.push("; ${result.repo_id}@${result.commit} (${result.size_bytes} bytes)")
+            }
+            render_message(200, context, "Model search", message)
+        },
+        .Err(error) => render_message(
+            models_error_status(error),
+            context,
+            "Model search failed",
+            std.text.show(error),
+        ),
+    }
+}
+
+priv fn handle_model_download(req: http.Request) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManageModels) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The download request did not pass its CSRF check.")
+    }
+    let outcome: Result<radyard.app.api.v1.ModelDownload, radyard.app.api.v1.ModelsError> =
+        try radyard.app.api.v1.AppApi.queue_model_download(model_download_from_pairs(pairs))
+    match outcome {
+        .Ok(download) => {
+            let persistence = radyard.app.api.v1.AppApi.model_persistence()
+            render_message(
+                200,
+                context,
+                "Model download queued",
+                "download_id=${download.id}; status=${std.text.show(download.status)}; downloaded_bytes=${download.downloaded_bytes}; total_bytes=${download.total_bytes}; persistence=${std.text.show(persistence)}",
+            )
+        },
+        .Err(error) => render_message(
+            models_error_status(error),
+            context,
+            "Model download failed",
+            std.text.show(error),
+        ),
+    }
+}
+
+priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let context = match authorize_request(req, .ManagePresets) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) {
+        return render_message(403, context, "CSRF check failed", "The preset request did not pass its CSRF check.")
+    }
+    if operation == "validate" {
+        let outcome: Result<radyard.app.api.v1.ValidationReport, radyard.app.api.v1.PresetError> =
+            try radyard.app.api.v1.AppApi.validate_preset_yaml(form_value(pairs, "yaml"))
+        return match outcome {
+            .Ok(report) => render_message(
+                200,
+                context,
+                "Preset validation",
+                "status=${std.text.show(report.status)}; command=${std.text.show(report.command_status)}; reload=${std.text.show(report.reload_status)}; detail=${report.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}",
+            ),
+            .Err(error) => render_message(
+                presets_error_status(error),
+                context,
+                "Preset validation failed",
+                std.text.show(error),
+            ),
+        }
+    }
+    let model = form_value(pairs, "model")
+    let name = form_value(pairs, "name")
+    let settings = preset_settings_from_pairs(pairs)
+    if operation == "create" {
+        let outcome: Result<radyard.app.api.v1.Preset, radyard.app.api.v1.PresetError> =
+            try radyard.app.api.v1.AppApi.create_preset(model.clone(), name.clone(), settings.clone())
+        return match outcome {
+            .Ok(preset) => render_message(
+                200,
+                context,
+                "Preset created",
+                "model=${preset.model}; name=${preset.name}; version=${preset.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}; raw_yaml=${preset.raw_yaml}",
+            ),
+            .Err(error) => render_message(presets_error_status(error), context, "Preset creation failed", std.text.show(error)),
+        }
+    } else if operation == "update" {
+        let outcome: Result<radyard.app.api.v1.Preset, radyard.app.api.v1.PresetError> =
+            try radyard.app.api.v1.AppApi.update_preset(
+                model.clone(),
+                name.clone(),
+                form_u64(pairs, "expected_version", 1u64),
+                form_value(pairs, "expected_raw_yaml"),
+                settings.clone(),
+            )
+        return match outcome {
+            .Ok(preset) => render_message(
+                200,
+                context,
+                "Preset updated",
+                "model=${preset.model}; name=${preset.name}; version=${preset.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}; raw_yaml=${preset.raw_yaml}",
+            ),
+            .Err(error) => render_message(presets_error_status(error), context, "Preset update failed", std.text.show(error)),
+        }
+    } else if operation == "apply" {
+        let outcome: Result<radyard.app.api.v1.ApplyResult, radyard.app.api.v1.PresetError> =
+            try radyard.app.api.v1.AppApi.apply_preset(
+                model.clone(),
+                name.clone(),
+                form_u64(pairs, "expected_version", 1u64),
+                form_value(pairs, "expected_raw_yaml"),
+                settings.clone(),
+            )
+        return match outcome {
+            .Ok(result) => render_message(
+                200,
+                context,
+                "Preset apply",
+                "applied=${result.applied}; mode=${std.text.show(result.mode)}; version=${result.version}; detail=${result.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}",
+            ),
+            .Err(error) => render_message(presets_error_status(error), context, "Preset apply failed", std.text.show(error)),
+        }
+    }
+    render_message(404, context, "Not found", "The requested preset operation does not exist.")
+}
+
 priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
     let response = redirect("/")
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
@@ -354,10 +598,10 @@ priv fn dispatch(req: http.Request) -> http.Response
         8u32 => handle_workspace(req, .Updates, .ReadDashboard),
         9u32 => handle_workspace(req, .Restore, .ReadDashboard),
         10u32 | 23u32 => handle_workspace(req, .Connect, .ManageUsers),
-        11u32 => handle_mutation(req, .ManageModels, "Hugging Face search"),
+        11u32 => handle_model_search(req),
         12u32 => handle_mutation(req, .LoadModels, "Model load"),
         13u32 => handle_mutation(req, .ManageModels, "Model unload"),
-        14u32 => handle_mutation(req, .ManagePresets, "Preset apply"),
+        14u32 => handle_preset_mutation(req, "apply"),
         15u32 | 16u32 => handle_mutation(req, .ManageUpdates, "Update operation"),
         17u32 => handle_restore_create(req),
         18u32 => handle_restore_restore(req),
@@ -366,6 +610,10 @@ priv fn dispatch(req: http.Request) -> http.Response
         21u32 => handle_theme(req, true),
         22u32 => secure_response(http.Response.text(200, "ok\n")),
         24u32 => handle_restore_rollback(req),
+        25u32 => handle_model_download(req),
+        26u32 => handle_preset_mutation(req, "create"),
+        27u32 => handle_preset_mutation(req, "update"),
+        28u32 => handle_preset_mutation(req, "validate"),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -406,6 +654,10 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("GET", "/api", .ManageUsers),
         // Appended to keep the existing route IDs stable.
         protected_route("POST", "/restore/rollback", .ManageRestores),
+        protected_route("POST", "/models/download", .ManageModels),
+        protected_route("POST", "/presets/create", .ManagePresets),
+        protected_route("POST", "/presets/update", .ManagePresets),
+        protected_route("POST", "/presets/validate", .ManagePresets),
     ]
 }
 

@@ -1,7 +1,27 @@
 namespace radyard.presets.api.v1
 
-test "presets api v1 simulated contract" {
+test "presets api v1 simulated contract and explicit persistence" {
     provide { radyard.presets.fake.Fake } {
         assert PresetService.status() is .Simulated
+        assert PresetService.persistence() is .Volatile
+        let schema = PresetService.schema()
+        assert schema.api_version == 1u64
+        assert schema.fields.len() == 19u64
     }
+}
+
+test "presets api v1 injected validation contract" {
+    provide { radyard.presets.fake.Fake } {
+        let report = PresetService.validate_yaml("models: {}\n")?
+        assert report.status is .Valid
+        assert report.command_status is .Valid
+        assert report.reload_status is .Valid
+    }
+}
+
+test "presets api v1 default requires explicit card selection" {
+    let settings = PresetSettings.default()
+    assert validate_settings(settings).is_err()
+    let yaml = generate_preset_yaml("/models/fake.rad", "fake", settings)
+    assert yaml.contains("cards: []")
 }

@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Phase 4 — restore/radctl checkpoint committed; awaiting user approval. Phase 3 checkpoint `6b2cadfe10b42c2df5e9fa816595856465d5e59b` and Option B design are approved by the user.
+Phase 5 — models/presets checkpoint committed; awaiting user approval. Phase 4 checkpoint `ae32b1457e592ed947a0fa7153442f57091408c8` and Option B design are approved by the user.
 
 ## Repository rules
 
@@ -52,11 +52,16 @@ Phase 4 — restore/radctl checkpoint committed; awaiting user approval. Phase 3
 - Integrated restore DTOs, app façade methods, server composition, CSRF-protected web mutations, and restore-point views.
 - Passed full Phase 4 verification: architecture check, `blood check`, and 78/78 tests; server and radctl builds and live server smoke passed.
 - Attempted a durable journal follow-up, reverted its unfinished files, and retained the explicit volatile/unsupported persistence boundaries.
+- Approved the Phase 4 checkpoint and started Phase 5 on 2026-12-29.
+- Implemented typed model search/resolution, queued/resumable downloads, revision/checksum/path validation, encrypted-token metadata, fit estimates, and library safe-delete behavior.
+- Implemented typed presets with deterministic YAML, diff/history/clone/import/export, hand-edit protection, and injected Radiance validation/apply boundaries.
+- Integrated models and presets into the app façade, server, and CSRF-protected web mutations while preserving existing route IDs.
+- Passed full Phase 5 verification: architecture check, `blood check`, and 100/100 tests; server build and live smoke passed.
 
 ## Next
 
-- Await user approval of the Phase 4 checkpoint.
-- Implement a durable restore journal and native active-database restore before claiming power-loss-safe recovery; do not promote to `main` without `make verify` and approval.
+- Await user approval of the Phase 5 checkpoint.
+- Compose live Hugging Face, filesystem, cipher, and Radiance adapters and durable model/preset persistence before claiming production integration; do not promote to `main` without `make verify` and approval.
 
 ## User confirmation
 
@@ -80,4 +85,4 @@ Phase 4 — restore/radctl checkpoint committed; awaiting user approval. Phase 3
 - AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
 - Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
 - GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
-- Core, auth, engine, monitor, and restore runtimes are volatile/in-memory; auth persistence and the durable restore journal are explicitly unsupported, and migrations are placeholders not applied by an adapter. Native SQLite `restore_image` remains explicitly unsupported. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Models, presets, gateway, updates, benchmark, and harness domains remain unimplemented. Real Hugging Face integration, GPU, browser E2E, portable packaging, full concurrent-writer/power-loss restore testing, and production feature tests remain future work.
+- Core, auth, engine, monitor, restore, models, and presets runtimes are volatile/in-memory; auth persistence and the durable restore journal are explicitly unsupported, and migrations are placeholders not applied by an adapter. Native SQLite `restore_image` remains explicitly unsupported. Models and presets have no live Hugging Face, filesystem, cipher, or Radiance adapters composed. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Gateway, updates, benchmark, and harness domains remain unimplemented. Real Hugging Face integration, GPU, browser E2E, portable packaging, full concurrent-writer/power-loss restore testing, and production feature tests remain future work.

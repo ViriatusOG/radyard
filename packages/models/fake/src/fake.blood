@@ -1,12 +1,186 @@
 namespace radyard.models.fake
 
-// Minimal fake Hugging Face server skeleton: simulated state only, with no network or downloads.
-@derive(Copy, Eq, Show)
-pub enum FakeHuggingFaceStatus { Offline, Ready }
+priv const COMMIT: str = "0123456789abcdef0123456789abcdef01234567"
+priv const MODEL_BYTES: str = "model-data"
 
-pub fn fake_hugging_face_status() -> FakeHuggingFaceStatus { .Ready }
+priv fn fake_result(repo_id: str) -> radyard.models.api.v1.ModelSearchResult {
+    radyard.models.api.v1.ModelSearchResult {
+        repo_id: repo_id.clone(),
+        commit: COMMIT.clone(),
+        licence: "apache-2.0",
+        format: .Rad,
+        architecture: .Some("rad"),
+        files: [
+            radyard.models.api.v1.ModelFile {
+                path: "model.rad",
+                size_bytes: 10u64,
+                format: .Rad,
+                checksum: Option.None,
+                checksum_algorithm: Option.None,
+            },
+        ],
+        size_bytes: 10u64,
+        gated: repo_id == "org/gated",
+    }
+}
 
-/// Deterministic in-memory contract layer; simulated Hugging Face responses are not live integration.
-pub layer Fake: radyard.models.api.v1.ModelService {
-    fn status() -> radyard.models.api.v1.OperationStatus { .Simulated }
+/// Deterministic offline Hugging Face seam; no network request is made.
+pub layer FakeTransport: radyard.models.api.v1.ModelTransport {
+    fn search(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.models.api.v1.ModelSearchResult>
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        if query.query.len() == 0u64 { fail .InvalidInput }
+        if query.limit == 0u64 { return [] }
+        [fake_result("org/model")]
+    }
+
+    fn resolve(repo_id: str, revision: str) -> radyard.models.api.v1.ModelSearchResult
+        fails { radyard.models.api.v1.ModelsError }
+    {
+        if repo_id.len() == 0u64 || revision.len() == 0u64 { fail .InvalidInput }
+        fake_result(repo_id)
+    }
+
+    fn download(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        token: Option<str>,
+        offset: u64,
+        max_bytes: u64,
+    ) -> radyard.models.api.v1.DownloadChunk fails { radyard.models.api.v1.ModelsError } {
+        if repo_id == "org/gated" && token is .None { fail .TokenMissing }
+        if token is .Some("bad") { fail .TokenRejected }
+        if commit.len() == 0u64 || file_path.len() == 0u64 { fail .InvalidInput }
+        let all = std.bytes.of_str(MODEL_BYTES)
+        if offset > all.len() { fail .InvalidInput }
+        let remaining = all.len() - offset
+        let count = if max_bytes < remaining { max_bytes } else { remaining }
+        let data = all[offset..offset + count].to_vec()
+        radyard.models.api.v1.DownloadChunk {
+            data,
+            done: offset + count == all.len(),
+            total_bytes: all.len(),
+        }
+    }
+}
+
+priv struct StoredFile {
+    path: str
+    data: Vec<u8>
+}
+
+priv fn find_file(files: Vec<StoredFile>, path: str) -> Option<u64> {
+    for i in 0u64..files.len() {
+        if files[i].path == path { return .Some(i) }
+    }
+    .None
+}
+
+/// In-memory filesystem with deterministic bytes and no host persistence claim.
+pub layer FakeFileSystem: radyard.models.api.v1.ModelFileSystem {
+    let files: std.sync.Mutex<Vec<StoredFile>> =
+        std.sync.Mutex.new(Vec.new<StoredFile>())
+
+    fn read(path: str) -> Vec<u8> fails { radyard.models.api.v1.ModelsError } {
+        let result: Result<Vec<u8>, radyard.models.api.v1.ModelsError> =
+            files.with(
+                |mut items: Vec<StoredFile>| -> Result<Vec<u8>, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_file(items, path) else { return .Err(.NotFound) }
+                    .Ok(items[index].data.clone())
+                },
+            )
+        result?
+    }
+
+    fn write(path: str, data: [u8]) fails { radyard.models.api.v1.ModelsError } {
+        let result: Result<(), radyard.models.api.v1.ModelsError> =
+            files.with(
+                |mut items: Vec<StoredFile>| -> Result<(), radyard.models.api.v1.ModelsError> {
+                    let existing = find_file(items, path)
+                    if existing is .Some(index) {
+                        items[index].data = data.to_vec()
+                    } else {
+                        items.push(StoredFile { path: path.clone(), data: data.to_vec() })
+                    }
+                    .Ok(())
+                },
+            )
+        result?
+    }
+
+    fn append(path: str, data: [u8]) fails { radyard.models.api.v1.ModelsError } {
+        let result: Result<(), radyard.models.api.v1.ModelsError> =
+            files.with(
+                |mut items: Vec<StoredFile>| -> Result<(), radyard.models.api.v1.ModelsError> {
+                    let existing = find_file(items, path)
+                    if existing is .Some(index) {
+                        for b in data { items[index].data.push(b) }
+                    } else {
+                        items.push(StoredFile { path: path.clone(), data: data.to_vec() })
+                    }
+                    .Ok(())
+                },
+            )
+        result?
+    }
+
+    fn remove(path: str) -> bool fails { radyard.models.api.v1.ModelsError } {
+        let result: Result<bool, radyard.models.api.v1.ModelsError> =
+            files.with(
+                |mut items: Vec<StoredFile>| -> Result<bool, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_file(items, path) else { return .Ok(false) }
+                    let _removed = items.remove(index) ?? fail .NotFound
+                    .Ok(true)
+                },
+            )
+        result?
+    }
+
+    fn size(path: str) -> u64 fails { radyard.models.api.v1.ModelsError } {
+        let result: Result<u64, radyard.models.api.v1.ModelsError> =
+            files.with(
+                |mut items: Vec<StoredFile>| -> Result<u64, radyard.models.api.v1.ModelsError> {
+                    let .Some(index) = find_file(items, path) else { return .Err(.NotFound) }
+                    .Ok(items[index].data.len())
+                },
+            )
+        result?
+    }
+}
+
+/// BLAKE3 is deterministic here; SHA-256 is explicitly a fake digest, not a live crypto claim.
+pub layer FakeChecksum: radyard.models.api.v1.ChecksumService {
+    fn digest(
+        algorithm: radyard.models.api.v1.ChecksumAlgorithm,
+        data: [u8],
+    ) -> str fails { radyard.models.api.v1.ModelsError } {
+        match algorithm {
+            radyard.models.api.v1.ChecksumAlgorithm.Blake3 => std.enc.hex_str(std.hash.blake3(data)),
+            radyard.models.api.v1.ChecksumAlgorithm.Sha256 => "fake-sha256",
+        }
+    }
+}
+
+/// Reversible fake cipher for contract tests; production must inject an audited cipher.
+pub layer FakeTokenCipher: radyard.models.api.v1.TokenCipher {
+    fn encrypt(token: str) -> str fails { radyard.models.api.v1.ModelsError } {
+        if token.len() == 0u64 { fail .InvalidInput }
+        "encrypted:${token}"
+    }
+
+    fn decrypt(ciphertext: str) -> str fails { radyard.models.api.v1.ModelsError } {
+        if !ciphertext.starts_with("encrypted:") { fail .CipherFailed }
+        ciphertext[10..ciphertext.len()].clone()
+    }
+}
+
+/// Complete deterministic composition. Runtime status remains explicitly simulated/volatile.
+pub layer Fake = {
+    radyard.models.runtime.Runtime,
+    FakeTransport,
+    FakeFileSystem,
+    FakeChecksum,
+    FakeTokenCipher,
+    std.sys.Clock.Fixed,
 }

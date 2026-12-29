@@ -1,0 +1,172 @@
+namespace radyard.presets.fake
+
+priv fn behavior_settings() -> radyard.presets.api.v1.PresetSettings {
+    let settings = radyard.presets.api.v1.PresetSettings.default()
+    settings.context_length = 8192u64
+    settings.tensor_parallel_width = 2u64
+    settings.cards = ["0000:01:00.0".clone(), "0000:02:00.0".clone()]
+    settings.drafter.enabled = true
+    settings.drafter.speculative_tokens = 4u64
+    settings.parking.unload_after_idle_seconds = .Some(60u64)
+    settings.plugin_options.push(radyard.presets.api.v1.PluginOption {
+        key: "example-plugin".clone(),
+        value: .Boolean(true),
+    })
+    settings
+}
+
+test "presets fake supports typed CRUD clone history and export import" {
+    provide { Fake } {
+        let created = radyard.presets.api.v1.PresetService.create_preset(
+            "/models/fake.rad", "main", behavior_settings(),
+        )?
+        assert created.version == 1u64
+        assert created.raw_yaml.contains("max-model-len: 8192")
+        assert created.raw_yaml.contains("num-speculative-tokens: 4")
+        assert created.raw_yaml.contains("plugin-options:")
+        let fetched = radyard.presets.api.v1.PresetService.get_preset("/models/fake.rad", "main")?
+        assert fetched == created
+        assert radyard.presets.api.v1.PresetService.list_presets("/models/fake.rad").len() == 1u64
+
+        let cloned = radyard.presets.api.v1.PresetService.clone_preset(
+            "/models/fake.rad", "main", "/models/other.rad", "copy",
+        )?
+        assert cloned.version == 1u64
+        assert cloned.raw_yaml.contains("other.rad")
+        let exported = radyard.presets.api.v1.PresetService.export_preset("/models/fake.rad", "main")?
+        let imported = radyard.presets.api.v1.PresetService.import_preset(
+            radyard.presets.api.v1.PresetImport {
+                format_version: 1u64,
+                model: "/models/imported.rad",
+                name: "imported",
+                settings: exported.settings.clone(),
+                raw_yaml: exported.raw_yaml.clone(),
+            },
+        )?
+        assert imported.source is .Imported
+        assert imported.raw_yaml == exported.raw_yaml
+
+        let changed_settings = behavior_settings()
+        changed_settings.context_length = 16384u64
+        let updated = radyard.presets.api.v1.PresetService.update_preset(
+            "/models/fake.rad", "main", created.version, created.raw_yaml, changed_settings,
+        )?
+        assert updated.version == 2u64
+        let history = radyard.presets.api.v1.PresetService.history_preset("/models/fake.rad", "main")?
+        assert history.len() == 2u64
+        let diff = radyard.presets.api.v1.PresetService.compare_presets(
+            "/models/fake.rad", "main", "/models/other.rad", "copy",
+        )?
+        assert diff.changed
+        assert diff.unified.contains("--- before")
+    }
+}
+
+test "presets hand edits require explicit current raw YAML" {
+    provide { Fake } {
+        let created = radyard.presets.api.v1.PresetService.create_preset(
+            "/models/fake.rad", "main", behavior_settings(),
+        )?
+        let hand_raw: str = created.raw_yaml.clone()
+        hand_raw.push("# local hand edit\n")
+        let hand = radyard.presets.api.v1.PresetService.hand_edit_preset(
+            "/models/fake.rad", "main", created.version, hand_raw, created.settings,
+        )?
+        assert hand.source is .HandEdited
+        let stale_rejected: bool = try {
+            radyard.presets.api.v1.PresetService.update_preset(
+                "/models/fake.rad", "main", created.version, created.raw_yaml, created.settings,
+            )?
+            false
+        } catch {
+            radyard.presets.api.v1.PresetError.HandEditConflict => true,
+            _ => ?,
+        }
+        assert stale_rejected
+        let unchanged = radyard.presets.api.v1.PresetService.get_preset("/models/fake.rad", "main")?
+        assert unchanged.raw_yaml == hand.raw_yaml
+        let acknowledged = radyard.presets.api.v1.PresetService.update_preset(
+            "/models/fake.rad", "main", hand.version, hand.raw_yaml, hand.settings,
+        )?
+        assert acknowledged.version == 3u64
+    }
+}
+
+test "presets fake validation records injected boundaries" {
+    provide { Fake } {
+        let report = radyard.presets.api.v1.PresetService.validate_yaml("models: {}\n")?
+        assert report.status is .Valid
+        assert report.command_status is .Valid
+        assert report.reload_status is .Valid
+        assert report.hot_reload_possible
+        let calls = FakeRadianceControl.calls()
+        assert calls.len() == 2u64
+        assert calls[0] == "check_command"
+        assert calls[1] == "check_reload"
+        assert radyard.presets.api.v1.PresetService.schema().fields.len() == 19u64
+    }
+}
+
+test "presets apply chooses hot reload and restart without hiding failures" {
+    provide { Fake } {
+        let created = radyard.presets.api.v1.PresetService.create_preset(
+            "/models/fake.rad", "main", behavior_settings(),
+        )?
+        let hot = radyard.presets.api.v1.PresetService.apply_preset(
+            "/models/fake.rad", "main", created.version, created.raw_yaml, created.settings,
+        )?
+        assert hot.applied
+        assert hot.mode is .HotReload
+        assert hot.version == 2u64
+        let calls = FakeRadianceControl.calls()
+        assert calls.contains("reload")
+
+        FakeRadianceControl.set_command(radyard.presets.api.v1.RadianceCheckResult {
+            status: .Valid,
+            detail: "restart required by fake".clone(),
+            hot_reload_possible: false,
+            restart_required: true,
+        })
+        let current = radyard.presets.api.v1.PresetService.get_preset("/models/fake.rad", "main")?
+        let restarted = radyard.presets.api.v1.PresetService.apply_preset(
+            "/models/fake.rad", "main", current.version, current.raw_yaml, current.settings,
+        )?
+        assert restarted.applied
+        assert restarted.mode is .RestartRequired
+        assert FakeRadianceControl.calls().contains("restart")
+    }
+}
+
+test "presets apply blocks invalid and unsupported candidates" {
+    provide { Fake } {
+        let created = radyard.presets.api.v1.PresetService.create_preset(
+            "/models/fake.rad", "main", behavior_settings(),
+        )?
+        FakeRadianceControl.set_command(radyard.presets.api.v1.RadianceCheckResult {
+            status: .Invalid,
+            detail: "fake rejection".clone(),
+            hot_reload_possible: false,
+            restart_required: true,
+        })
+        let invalid = radyard.presets.api.v1.PresetService.apply_preset(
+            "/models/fake.rad", "main", created.version, created.raw_yaml, created.settings,
+        )?
+        assert !invalid.applied
+        assert invalid.mode is .Blocked
+        assert invalid.version == created.version
+
+        FakeRadianceControl.set_command(radyard.presets.api.v1.RadianceCheckResult {
+            status: .Unsupported,
+            detail: "fake unavailable".clone(),
+            hot_reload_possible: false,
+            restart_required: true,
+        })
+        let unsupported = radyard.presets.api.v1.PresetService.apply_preset(
+            "/models/fake.rad", "main", created.version, created.raw_yaml, created.settings,
+        )?
+        assert !unsupported.applied
+        assert unsupported.mode is .Unsupported
+        let current = radyard.presets.api.v1.PresetService.get_preset("/models/fake.rad", "main")?
+        assert current.version == created.version
+    }
+}

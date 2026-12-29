@@ -1,7 +1,40 @@
 namespace radyard.presets.runtime
 
-test "presets runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.presets.api.v1.PresetService.status() is .Unimplemented
+test "presets runtime reports volatile simulated state" {
+    provide { RuntimeWithoutEngine } {
+        assert radyard.presets.api.v1.PresetService.status() is .Simulated
+        assert radyard.presets.api.v1.PresetService.persistence() is .Volatile
+        let migration_rejected: bool = try {
+            radyard.presets.api.v1.PresetService.migrate()?
+            false
+        } catch {
+            radyard.presets.api.v1.PresetError.PersistenceUnsupported => true,
+            _ => ?,
+        }
+        assert migration_rejected
     }
+}
+
+test "presets runtime reports unsupported live engine checks" {
+    provide { RuntimeWithoutEngine } {
+        let report = radyard.presets.api.v1.PresetService.validate_yaml("models: {}\n")?
+        assert report.status is .Unsupported
+        assert report.command_status is .Unsupported
+        assert report.reload_status is .Unsupported
+        assert report.restart_required
+    }
+}
+
+test "presets pure YAML and diff helpers are deterministic" {
+    let settings = radyard.presets.api.v1.PresetSettings.default()
+    let yaml = radyard.presets.api.v1.generate_preset_yaml("/models/fake.rad", "fake", settings)
+    assert yaml.contains("max-model-len: 4096")
+    assert yaml.contains("gpu-headroom-mib: 96")
+    let same = radyard.presets.api.v1.diff_preset_yaml(yaml, yaml.clone())
+    assert !same.changed
+    let edited: str = yaml.clone()
+    edited.push("# hand edit\n")
+    let changed = radyard.presets.api.v1.diff_preset_yaml(yaml, edited)
+    assert changed.changed
+    assert changed.added > 0u64
 }

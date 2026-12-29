@@ -38,6 +38,12 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         radyard.engine.fake.Fake,
         radyard.monitor.fake.Fake,
         radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
         CompositionRoot,
     } {
         radyard.engine.fake.FakeInventoryControl.set_count(2u64)
@@ -52,8 +58,10 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         assert row_present(view.rows.clone(), "GPU fake-pci-0")
         assert row_present(view.rows.clone(), "Engine card 0000:06:00.0")
 
-        assert radyard.app.api.v1.AppApi.models_view().status is .Unimplemented
-        assert radyard.app.api.v1.AppApi.presets_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.models_view().status is .Simulated
+        assert radyard.app.api.v1.AppApi.presets_view().status is .Simulated
+        assert radyard.app.api.v1.AppApi.model_persistence() is .Volatile
+        assert radyard.app.api.v1.AppApi.preset_persistence() is .Volatile
         assert radyard.app.api.v1.AppApi.updates_view().status is .Unimplemented
         assert radyard.app.api.v1.AppApi.restore() is .Simulated
         assert radyard.app.api.v1.AppApi.restore_persistence() is .Volatile
@@ -69,6 +77,12 @@ test "fake restore composition exposes honest points and mutations" {
         radyard.engine.fake.Fake,
         radyard.monitor.fake.Fake,
         radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
         CompositionRoot,
     } {
         let first = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("one"))?
@@ -88,5 +102,71 @@ test "fake restore composition exposes honest points and mutations" {
         let rolled_back = radyard.app.api.v1.AppApi.rollback()?
         assert rolled_back.status is .Completed && rolled_back.snapshot_id == first.id
         assert radyard.app.api.v1.AppApi.list_restore_points().len() == 2u64
+    }
+}
+
+test "fake model and preset composition crosses the app facade deterministically" {
+    provide {
+        radyard.auth.fake.Fake,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
+        CompositionRoot,
+    } {
+        let results = radyard.app.api.v1.AppApi.search_models(
+            radyard.app.api.v1.SearchQuery { query: "model".clone(), limit: 1u64 },
+        )?
+        assert results.len() == 1u64 && results[0].repo_id == "org/model"
+        let checksum = radyard.models.api.v1.ChecksumService.digest(
+            .Blake3,
+            std.bytes.of_str("model-data").view_of(),
+        )?
+        let queued = radyard.app.api.v1.AppApi.queue_model_download(
+            radyard.app.api.v1.DownloadRequest {
+                repo_id: "org/model".clone(),
+                commit: "0123456789abcdef0123456789abcdef01234567".clone(),
+                file_path: "model.rad".clone(),
+                expected_size_bytes: 10u64,
+                expected_checksum: checksum,
+                checksum_algorithm: .Blake3,
+                gated: false,
+                token: radyard.app.api.v1.TokenSelector { scope: .Server, user_id: .None },
+            },
+        )?
+        let started = radyard.app.api.v1.AppApi.start_model_download(queued.id)?
+        let finished = radyard.app.api.v1.AppApi.advance_model_download(started.id, 10u64)?
+        assert finished.status is .Completed
+        assert radyard.app.api.v1.AppApi.list_model_library()?.len() == 1u64
+
+        let settings = radyard.app.api.v1.default_preset_settings()
+        settings.cards = ["0000:01:00.0".clone()]
+        let created = radyard.app.api.v1.AppApi.create_preset("/models/fake.rad", "main", settings)?
+        assert created.version == 1u64
+        let report = radyard.app.api.v1.AppApi.validate_preset_yaml("models: {}\n".clone())?
+        assert report.status is .Valid
+        let applied = radyard.app.api.v1.AppApi.apply_preset(
+            created.model,
+            created.name,
+            created.version,
+            created.raw_yaml,
+            created.settings,
+        )?
+        assert applied.applied && applied.mode is .HotReload
+
+        let models = radyard.app.api.v1.AppApi.models_view()
+        assert models.status is .Simulated
+        assert models.description.contains("Simulated") && models.description.contains("Volatile")
+        assert row_present(models.rows.clone(), "Model persistence")
+        assert row_present(models.rows.clone(), "Library org/model/model.rad")
+        let presets = radyard.app.api.v1.AppApi.presets_view()
+        assert presets.status is .Simulated
+        assert presets.description.contains("Simulated") && presets.description.contains("Volatile")
+        assert row_present(presets.rows.clone(), "Preset persistence")
     }
 }
