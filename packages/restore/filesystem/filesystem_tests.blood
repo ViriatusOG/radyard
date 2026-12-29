@@ -20,7 +20,8 @@ priv fn request() -> radyard.restore.api.v1.SnapshotRequest {
 
 test "filesystem journal round trips state and rejects tampering" {
     provide { std.sys.MemFs, FilesystemJournal("/journal/state.json") } {
-        radyard.restore.internal.RestoreJournal.migrate()?
+        let initial = radyard.restore.api.v1.RestoreInitializer.initialize()?
+        assert initial.len() == 0u64
         let state = radyard.restore.internal.restore_state_new();
         let snapshot = radyard.restore.internal.snapshot_begin(mut state, request(), 42i64)?
         let image: Vec<u8> = []
@@ -35,8 +36,26 @@ test "filesystem journal round trips state and rejects tampering" {
         bytes[0] = 0u8
         std.sys.Fs.write("/journal/state.json", bytes)?
         let error: Option<radyard.restore.api.v1.RestoreError> =
-            (try radyard.restore.internal.RestoreJournal.load()).err()
+            (try radyard.restore.api.v1.RestoreInitializer.initialize()).err()
         assert error == .Some(.ArtifactFailed)
+    }
+}
+
+test "public initializer recovers interrupted operations before reopen" {
+    provide { std.sys.MemFs, FilesystemJournal("/journal/public-recovery.json") } {
+        let state = radyard.restore.internal.restore_state_new();
+        let snapshot = radyard.restore.internal.snapshot_begin(mut state, request(), 1i64)?
+        let image: Vec<u8> = []
+        image.push_bytes(b"image")
+        let fragments: Vec<radyard.restore.api.v1.SnapshotFragment> = []
+        let _completed = radyard.restore.internal.snapshot_complete_with_image(mut state, snapshot.id, image, fragments)?
+        let _operation = radyard.restore.internal.restore_begin(mut state, snapshot.id, .Restore, 2i64)?
+        radyard.restore.internal.RestoreJournal.save(state)?
+        let recovered = radyard.restore.api.v1.RestoreInitializer.initialize()?;
+        assert recovered.len() == 1u64
+        assert recovered[0].status is .Interrupted
+        let reopened = radyard.restore.api.v1.RestoreInitializer.initialize()?;
+        assert reopened.len() == 0u64
     }
 }
 
@@ -67,7 +86,11 @@ test "filesystem adapters operate on a real temporary directory" {
         let root = std.r#test.TempDir.path(dir)
         let journal_path = std.path.join(root, "journal/state.json")
         provide { FilesystemJournal(journal_path), FilesystemArtifacts(root) } {
-            radyard.restore.internal.RestoreJournal.migrate()?
+            let initial = radyard.restore.api.v1.RestoreInitializer.initialize()?
+            assert initial.len() == 0u64
+            assert std.sys.Fs.exists(journal_path)?
+            let reopened = radyard.restore.api.v1.RestoreInitializer.initialize()?
+            assert reopened.len() == 0u64
             let state = radyard.restore.internal.restore_state_new();
             radyard.restore.internal.RestoreJournal.save(state)?
             let loaded = radyard.restore.internal.RestoreJournal.load()?

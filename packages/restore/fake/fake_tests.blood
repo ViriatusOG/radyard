@@ -229,3 +229,11 @@ test "unsupported import adapter fails without publishing a ready snapshot" {
         assert snapshots[0].status is .Failed
     }
 }
+
+test "unsupported public initializer reports a typed error" {
+    provide { UnsupportedRestoreInitializer } {
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.RestoreInitializer.initialize()).err()
+        assert error == .Some(.PersistenceUnsupported)
+    }
+}

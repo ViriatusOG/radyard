@@ -655,12 +655,11 @@ pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.
     }
 }
 
-/// The live server has no durable restore adapter yet. These adapters make
-/// that limitation explicit instead of allowing the runtime to report success.
-pub layer UnsupportedRestoreAdapters: radyard.restore.api.v1.SnapshotParticipantRegistry,
+/// The default server has no live restore host adapters. The durable opt-in
+/// replaces only the artifact store with FilesystemArtifacts.
+pub layer UnsupportedRestoreHostAdapters: radyard.restore.api.v1.SnapshotParticipantRegistry,
     radyard.restore.api.v1.HealthGateRegistry,
-    radyard.restore.api.v1.DatabaseBackup,
-    radyard.restore.api.v1.ArtifactStore {
+    radyard.restore.api.v1.DatabaseBackup {
     fn capture(_snapshot_id: u64) -> Vec<radyard.restore.api.v1.SnapshotFragment> fails { radyard.restore.api.v1.RestoreError } {
         fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
     }
@@ -685,6 +684,9 @@ pub layer UnsupportedRestoreAdapters: radyard.restore.api.v1.SnapshotParticipant
     fn restore_image(_path: str) fails { radyard.restore.api.v1.BackupError } {
         fail radyard.restore.api.v1.BackupError.Unsupported
     }
+}
+
+pub layer UnsupportedRestoreArtifactStore: radyard.restore.api.v1.ArtifactStore {
     fn delete_snapshot(_snapshot_id: u64) fails { radyard.restore.api.v1.RestoreError } {
         fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
     }
@@ -694,6 +696,11 @@ pub layer UnsupportedRestoreAdapters: radyard.restore.api.v1.SnapshotParticipant
     fn delete_plugin_file(_path: str) fails { radyard.restore.api.v1.RestoreError } {
         fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
     }
+}
+
+pub layer UnsupportedRestoreAdapters = {
+    UnsupportedRestoreHostAdapters,
+    UnsupportedRestoreArtifactStore,
 }
 
 /// The live server has no Hugging Face, durable model filesystem, checksum, or
@@ -2421,44 +2428,100 @@ priv fn run_preflight_root() -> bool needs { std.sys.Env, std.sys.Process, std.s
 }
 
 pub fn main() -> u8 {
-    provide {
-        std.sys.Host,
-        std.mem.Arena,
-        http.DnsLookup,
-        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
-        radyard.auth.argon2.Argon2C,
-        radyard.auth.argon2.Live,
-        radyard.auth.runtime.Runtime,
-        radyard.engine.runtime.Runtime,
-        radyard.monitor.runtime.Runtime,
-        radyard.restore.runtime.Runtime,
-        radyard.models.runtime.Runtime,
-        UnsupportedModelAdapters,
-        radyard.presets.runtime.RuntimeWithoutEngine,
-        UnsupportedRestoreAdapters,
-        radyard.gateway.runtime.Runtime,
-        radyard.gateway.runtime.UnsupportedAdapters,
-        radyard.plugins.runtime.UnsupportedLive,
-        radyard.updates.runtime.Runtime,
-        UnsupportedUpdateAdapters,
-        radyard.benchmark.runtime.Runtime,
-        radyard.benchmark.runtime.UnsupportedAdapters,
-        radyard.harness.runtime.Runtime,
-        radyard.harness.runtime.UnsupportedHarnessCli,
-        radyard.harness.runtime.UnsupportedHarnessNetwork,
-        radyard.harness.runtime.UnsupportedHarnessConfigStore,
-        radyard.harness.runtime.UnsupportedHarnessFileSystem,
-        HttpRadianceTransport,
-        SysfsPciInventory,
-        CompositionRoot,
-    } {
-        if run_preflight_root() {
-            std.sys.Stdio.eprintln("web startup: allowed by preflight")
-            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-            radyard.web.runtime.serve(8080)
+    provide { std.sys.Host } {
+        if durable_requested() {
+            try {
+                provide {
+                    std.mem.Arena,
+                    http.DnsLookup,
+                    http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+                    radyard.auth.argon2.Argon2C,
+                    radyard.auth.argon2.Live,
+                    radyard.auth.runtime.Runtime,
+                    radyard.engine.runtime.Runtime,
+                    radyard.monitor.runtime.Runtime,
+                    radyard.models.runtime.Runtime,
+                    UnsupportedModelAdapters,
+                    radyard.presets.runtime.RuntimeWithoutEngine,
+                    UnsupportedRestoreHostAdapters,
+                    radyard.gateway.runtime.Runtime,
+                    radyard.gateway.runtime.UnsupportedAdapters,
+                    radyard.plugins.runtime.UnsupportedLive,
+                    radyard.updates.runtime.Runtime,
+                    UnsupportedUpdateAdapters,
+                    radyard.benchmark.runtime.Runtime,
+                    radyard.benchmark.runtime.UnsupportedAdapters,
+                    radyard.harness.runtime.Runtime,
+                    radyard.harness.runtime.UnsupportedHarnessCli,
+                    radyard.harness.runtime.UnsupportedHarnessNetwork,
+                    radyard.harness.runtime.UnsupportedHarnessConfigStore,
+                    radyard.harness.runtime.UnsupportedHarnessFileSystem,
+                    HttpRadianceTransport,
+                    SysfsPciInventory,
+                    radyard.restore.filesystem.FilesystemJournal(durable_journal_path()),
+                } {
+                    initialize_durable_restore()?
+                    provide {
+                        radyard.restore.runtime.DurableRuntime,
+                        radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
+                        CompositionRoot,
+                    } {
+                        if run_preflight_root() {
+                            std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
+                            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                            radyard.web.runtime.serve(8080)
+                        } else {
+                            std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                            2
+                        }
+                    }
+                }
+            } catch {
+                _ => {
+                    std.sys.Stdio.eprintln("web startup: durable restore composition failed")
+                    1
+                }
+            }
         } else {
-            std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
-            2
+            provide {
+                std.mem.Arena,
+                http.DnsLookup,
+                http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
+                radyard.auth.argon2.Argon2C,
+                radyard.auth.argon2.Live,
+                radyard.auth.runtime.Runtime,
+                radyard.engine.runtime.Runtime,
+                radyard.monitor.runtime.Runtime,
+                radyard.restore.runtime.Runtime,
+                radyard.models.runtime.Runtime,
+                UnsupportedModelAdapters,
+                radyard.presets.runtime.RuntimeWithoutEngine,
+                UnsupportedRestoreAdapters,
+                radyard.gateway.runtime.Runtime,
+                radyard.gateway.runtime.UnsupportedAdapters,
+                radyard.plugins.runtime.UnsupportedLive,
+                radyard.updates.runtime.Runtime,
+                UnsupportedUpdateAdapters,
+                radyard.benchmark.runtime.Runtime,
+                radyard.benchmark.runtime.UnsupportedAdapters,
+                radyard.harness.runtime.Runtime,
+                radyard.harness.runtime.UnsupportedHarnessCli,
+                radyard.harness.runtime.UnsupportedHarnessNetwork,
+                radyard.harness.runtime.UnsupportedHarnessConfigStore,
+                radyard.harness.runtime.UnsupportedHarnessFileSystem,
+                HttpRadianceTransport,
+                SysfsPciInventory,
+                CompositionRoot,
+            } {
+                if run_preflight_root() {
+                    std.sys.Stdio.eprintln("web startup: allowed by preflight")
+                    std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                    radyard.web.runtime.serve(8080)
+                } else {
+                    std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                    2
+                }
+            }
         }
     }
 }

@@ -16,35 +16,64 @@ priv fn safe_absolute_path(path: str) -> bool {
     true
 }
 
+priv fn migrate_journal(path: str) needs { std.sys.Fs } fails { radyard.restore.api.v1.RestoreError } {
+    let exists = std.sys.Fs.exists(path) catch { _ => fail .ArtifactFailed };
+    if exists {
+        let bytes = std.sys.Fs.read(path) catch { _ => fail .ArtifactFailed };
+        let _verified = radyard.restore.internal.decode_journal(bytes.view_of())?;
+        return
+    }
+    ensure_parent(path, .ArtifactFailed)?
+    let initial = radyard.restore.internal.restore_state_new();
+    let encoded = radyard.restore.internal.encode_journal(initial)?;
+    std.sys.Fs.write(path, encoded) catch { _ => fail .ArtifactFailed }
+}
+
+priv fn load_journal(path: str) -> radyard.restore.internal.RestoreState
+    needs { std.sys.Fs } fails { radyard.restore.api.v1.RestoreError } {
+    let exists = std.sys.Fs.exists(path) catch { _ => fail .ArtifactFailed };
+    if !exists { return radyard.restore.internal.restore_state_new() }
+    let bytes = std.sys.Fs.read(path) catch { _ => fail .ArtifactFailed };
+    radyard.restore.internal.decode_journal(bytes.view_of())?
+}
+
+priv fn save_journal(path: str, state: radyard.restore.internal.RestoreState)
+    needs { std.sys.Fs } fails { radyard.restore.api.v1.RestoreError } {
+    ensure_parent(path, .ArtifactFailed)?
+    let encoded = radyard.restore.internal.encode_journal(state)?;
+    std.sys.Fs.write(path, encoded) catch { _ => fail .ArtifactFailed }
+}
+
+priv fn initialize_journal(path: str) -> Vec<radyard.restore.api.v1.RestoreOperation>
+    needs { std.sys.Fs } fails { radyard.restore.api.v1.RestoreError } {
+    migrate_journal(path)?
+    let state = load_journal(path)?
+    let interrupted = radyard.restore.internal.restore_recover(mut state)
+    save_journal(path, state)?
+    interrupted
+}
+
 /// Atomic, versioned journal storage. `migrate` initializes a missing journal and verifies an
 /// existing one; `load` returns fresh state only for a missing file and never replaces corrupt or
 /// unreadable durable state.
-pub layer FilesystemJournal(path: str): radyard.restore.internal.RestoreJournal
+pub layer FilesystemJournal(path: str): radyard.restore.internal.RestoreJournal,
+    radyard.restore.api.v1.RestoreInitializer
     needs { std.sys.Fs } {
     fn migrate() fails { radyard.restore.api.v1.RestoreError } {
-        let exists = std.sys.Fs.exists(path) catch { _ => fail .ArtifactFailed };
-        if exists {
-            let bytes = std.sys.Fs.read(path) catch { _ => fail .ArtifactFailed };
-            let _verified = radyard.restore.internal.decode_journal(bytes.view_of())?;
-            return
-        }
-        ensure_parent(path, .ArtifactFailed)?
-        let initial = radyard.restore.internal.restore_state_new();
-        let encoded = radyard.restore.internal.encode_journal(initial)?;
-        std.sys.Fs.write(path, encoded) catch { _ => fail .ArtifactFailed }
+        migrate_journal(path)?
     }
 
     fn load() -> radyard.restore.internal.RestoreState fails { radyard.restore.api.v1.RestoreError } {
-        let exists = std.sys.Fs.exists(path) catch { _ => fail .ArtifactFailed };
-        if !exists { return radyard.restore.internal.restore_state_new() }
-        let bytes = std.sys.Fs.read(path) catch { _ => fail .ArtifactFailed };
-        radyard.restore.internal.decode_journal(bytes.view_of())?
+        load_journal(path)?
     }
 
     fn save(state: radyard.restore.internal.RestoreState) fails { radyard.restore.api.v1.RestoreError } {
-        ensure_parent(path, .ArtifactFailed)?
-        let encoded = radyard.restore.internal.encode_journal(state)?;
-        std.sys.Fs.write(path, encoded) catch { _ => fail .ArtifactFailed }
+        save_journal(path, state)?
+    }
+
+    /// Initialize a missing journal and recover interrupted operations before DurableRuntime loads.
+    fn initialize() -> Vec<radyard.restore.api.v1.RestoreOperation> fails { radyard.restore.api.v1.RestoreError } {
+        initialize_journal(path)?
     }
 }
 

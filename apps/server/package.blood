@@ -10,6 +10,7 @@ Package {
         Dep { name: "radyard.monitor.api.v1", caps: [] }
         Dep { name: "radyard.restore", caps: [.Clock] }
         Dep { name: "radyard.restore.api.v1", caps: [] }
+        Dep { name: "radyard.restore.filesystem", caps: [.Fs] }
         Dep { name: "radyard.models", caps: [.Clock] }
         Dep { name: "radyard.models.api.v1", caps: [] }
         Dep { name: "radyard.presets", caps: [] }

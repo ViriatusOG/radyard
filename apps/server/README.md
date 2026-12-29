@@ -21,18 +21,20 @@ and import DTOs cross the façade with typed errors. The backup view distinguish
 unimplemented, and unsupported states; the live composition still uses `UnsupportedRestoreAdapters`, so a
 missing host adapter produces an explicit failure rather than a fabricated archive or restore.
 
-The restore package also contains opt-in `DurableRuntime` and filesystem journal/artifact adapters. The server
-deliberately keeps its volatile root because Blood 0.0.26 does not permit this app to name the internal
-`RestoreJournal` package needed for a pre-initialization migration layer. Native `SqliteOnlineBackup.restore_image`
-remains unsupported. A future durable composition must migrate before providing `DurableRuntime`, invoke
-`recover()` at startup, and propagate startup failures; no durable server claim is made here.
+Durable restore is explicitly opt-in with `RADYARD_RESTORE_DURABLE=1`. Set `RADYARD_RESTORE_JOURNAL` and
+`RADYARD_RESTORE_ARTIFACT_ROOT` to absolute paths, or leave them unset to use defaults below `RADYARD_DATA_DIR`.
+Startup calls the public `RestoreInitializer.initialize()` in an outer scope before providing `DurableRuntime`
+in an inner scope, so migration and interrupted-operation recovery happen before the runtime loads its state.
+Initialization failures propagate as a nonzero startup result. The durable root composes `FilesystemJournal` and
+`FilesystemArtifacts`, while participant, health-gate, and database-backup boundaries remain explicitly
+unsupported. The default root remains volatile, and native `SqliteOnlineBackup.restore_image` remains unsupported.
 
 Build with the pinned Blood 0.0.26 compiler and Clang/LLD. On a host without system argon2, supply the
 existing library through `LIBRARY_PATH` and `LD_LIBRARY_PATH` (the research-local probe uses
 `.research/toolchain-local/argon2/usr/lib/x86_64-linux-gnu`). No install script, sudo, Docker, Node, or npm
 is required.
 
-Auth and restore state are volatile; their persistence and durable migration status are explicit.
+By default, auth and restore state are volatile; their persistence and durable migration status are explicit.
 `UnsupportedRestoreAdapters` makes the absence of a live durable restore adapter fail mutations instead
 of silently succeeding. The gateway composition uses its explicit unsupported transport/hash adapters,
 the plugin composition uses `UnsupportedLive`, and `UnsupportedUpdateAdapters` makes every missing

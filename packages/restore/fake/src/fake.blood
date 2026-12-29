@@ -178,6 +178,13 @@ pub layer FakeService: radyard.restore.api.v1.RestoreService, radyard.restore.ap
     }
 }
 
+/// Explicit unsupported public initialization boundary for volatile compositions.
+pub layer UnsupportedRestoreInitializer: radyard.restore.api.v1.RestoreInitializer {
+    fn initialize() -> Vec<radyard.restore.api.v1.RestoreOperation> fails { radyard.restore.api.v1.RestoreError } {
+        fail radyard.restore.api.v1.RestoreError.PersistenceUnsupported
+    }
+}
+
 pub layer FakeParticipantRegistry: radyard.restore.api.v1.SnapshotParticipantRegistry {
     fn capture(_snapshot_id: u64) -> Vec<radyard.restore.api.v1.SnapshotFragment> fails { radyard.restore.api.v1.RestoreError } {
         [radyard.restore.api.v1.SnapshotFragment { participant: "fake", payload: "captured" }]
@@ -321,6 +328,7 @@ pub layer FakeArtifacts: radyard.restore.api.v1.ArtifactStore, ArtifactControl {
 /// A complete fake host; provide this for contract tests or mix FakeService with fault layers.
 pub layer Fake = {
     FakeService,
+    UnsupportedRestoreInitializer,
     FakeParticipantRegistry,
     FakeHealthGateRegistry,
     FakeBackup,

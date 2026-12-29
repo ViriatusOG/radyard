@@ -23,6 +23,14 @@ RestoreService.apply_retention(RetentionPolicy) -> RetentionResult fails { Resto
 RestoreService.health_gate(u64) -> HealthReport fails { RestoreError }
 ```
 
+## Durable initialization service
+
+```text
+RestoreInitializer.initialize() -> Vec<RestoreOperation> fails { RestoreError }
+```
+
+Applications call `RestoreInitializer.initialize()` before providing `DurableRuntime`. The filesystem implementation migrates, loads, recovers, and saves the journal in that order. The complete fake host provides an explicit unsupported implementation that returns `PersistenceUnsupported`; existing `RestoreService` and `BackupService` signatures are unchanged.
+
 ## Portable backup service
 
 ```text
@@ -39,7 +47,7 @@ path before publishing a snapshot. The resulting snapshot uses the existing
 
 `BACKUP_ARCHIVE_CAP_BYTES` is 134,217,728 bytes. The original `Runtime` and fake remain volatile;
 no live filesystem or durable archive adapter is implied by those implementations. An opt-in
-`DurableRuntime` can report durable persistence only when composed with an internal journal adapter.
+`DurableRuntime` can report durable persistence only when composed with an internal journal adapter and initialized through the public boundary.
 
 `SnapshotParticipant` and `HealthGateParticipant` are individual provider contracts. The
 composition root aggregates them through `SnapshotParticipantRegistry` and `HealthGateRegistry`.

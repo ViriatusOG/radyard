@@ -1,0 +1,28 @@
+namespace radyard.server
+
+/// Durable composition is opt-in; the existing volatile server root remains the default.
+pub fn durable_requested() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("RADYARD_RESTORE_DURABLE") ?? "0".clone()) == "1"
+}
+
+priv fn data_dir() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_DATA_DIR") ?? "/var/lib/radyard".clone()
+}
+
+pub fn durable_journal_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_RESTORE_JOURNAL")
+        ?? std.path.join(data_dir(), "restore-journal.json")
+}
+
+pub fn durable_artifact_root() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_RESTORE_ARTIFACT_ROOT")
+        ?? std.path.join(data_dir(), "restore-artifacts")
+}
+
+/// Initialize and recover the journal before the inner DurableRuntime scope loads it.
+pub fn initialize_durable_restore()
+    needs { radyard.restore.api.v1.RestoreInitializer }
+    fails { radyard.restore.api.v1.RestoreError } {
+    let _recovered: Vec<radyard.restore.api.v1.RestoreOperation> = radyard.restore.api.v1.RestoreInitializer.initialize()?
+    ()
+}

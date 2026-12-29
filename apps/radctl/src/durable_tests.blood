@@ -1,0 +1,58 @@
+namespace radyard.radctl
+
+priv fn durable_request() -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: "1",
+        engine_commit: "app-durable-commit",
+        engine_build_dir: "/build/app-durable",
+        rocm_version: "rocm",
+        compiler_version: "compiler",
+        kernel_version: "kernel",
+        generated_config: "",
+        handwritten_config: "",
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/tmp/app-durable.db",
+    }
+}
+
+test "app durable initialization precedes runtime and persists across reopen" {
+    provide { std.sys.MemFs, radyard.restore.filesystem.FilesystemJournal("/journal/app-durable.json") } {
+        initialize_durable_restore()?
+        provide {
+            std.sys.Clock.Fixed,
+            radyard.restore.runtime.DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+            radyard.restore.fake.FakeArtifacts,
+        } {
+            assert radyard.restore.api.v1.RestoreService.persistence() is .Durable
+            let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(durable_request())?
+            let restored = radyard.restore.api.v1.RestoreService.restore(snapshot.id)?
+            assert restored.status is .Completed && restored.persistence is .Durable
+        }
+        provide {
+            std.sys.Clock.Fixed,
+            radyard.restore.runtime.DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+            radyard.restore.fake.FakeArtifacts,
+        } {
+            assert radyard.restore.api.v1.RestoreService.list_snapshots().len() == 1u64
+            let operations = radyard.restore.api.v1.RestoreService.list_operations()
+            assert operations.len() == 1u64 && operations[0].status is .Completed
+        }
+    }
+}
+
+test "app durable startup propagates initializer failure" {
+    provide { radyard.restore.fake.UnsupportedRestoreInitializer } {
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try initialize_durable_restore()).err()
+        assert error == .Some(.PersistenceUnsupported)
+    }
+}

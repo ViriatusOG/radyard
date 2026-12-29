@@ -12,6 +12,25 @@ pub fn main() -> u8 {
                 provide { radyard.restore.fake.Fake } {
                     execute(command)?
                 }
+            } else if durable_requested() {
+                try {
+                    provide {
+                        radyard.restore.filesystem.FilesystemJournal(durable_journal_path()),
+                        radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
+                        UnsupportedParticipantRegistry,
+                        UnsupportedHealthGateRegistry,
+                        UnsupportedDatabaseBackup,
+                    } {
+                        initialize_durable_restore()?
+                        provide { radyard.restore.runtime.DurableRuntime } {
+                            std.sys.Stdio.eprintln("radctl: durable journal enabled; live host restore adapters remain unsupported")
+                            execute(command)?
+                        }
+                    }
+                } catch {
+                    std.sys.IoError { .. } => 1,
+                    error => return report_error("durable initialization failed", error),
+                }
             } else {
                 provide { CompositionRoot } {
                     execute(command)?

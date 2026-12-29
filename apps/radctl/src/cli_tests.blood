@@ -176,9 +176,8 @@ test "backup inspect keeps filesystem failures typed" {
 }
 
 test "volatile root deliberately rejects durable migration with a fresh data directory" {
-    // Apps cannot name the internal RestoreJournal package. Until a public
-    // initialization boundary is provided, durable selection remains an explicit
-    // unsupported mode rather than a bootstrap that loads before migration.
+    // The default root intentionally remains volatile. Durable selection is
+    // explicit and uses RestoreInitializer before providing DurableRuntime.
     provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
         let dir = std.r#test.TempDir.with_prefix("radyard-radctl-volatile")?
         defer std.r#test.TempDir.close_quiet(move dir)

@@ -35,6 +35,11 @@ or copied model/plugin files. Import writes and verifies the imported image thro
 
 ## Root integration
 
+Applications must provide the journal and public initializer in an outer scope and call
+`RestoreInitializer.initialize()` before providing `DurableRuntime` in an inner scope. This order
+ensures a missing journal is created and interrupted operations are recovered before runtime state
+is loaded. The original `Runtime` and complete fake host remain explicitly volatile/unsupported.
+
 The SQLite package declares `bsqlite` directly with `allow_ffi: true`, so no root `workspace.blood`
 grant is required. `package.lock` retains the pinned `bsqlite`, `sql`, and `sql.sqlite` entries for
 workspace-wide builds. A transitive-only manifest would instead require the root grant:

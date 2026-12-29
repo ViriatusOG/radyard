@@ -4,7 +4,7 @@ Opt-in filesystem adapters for the restore domain. This package does not change 
 `RestoreService` or `BackupService` contracts and does not make the original volatile `Runtime`
 durable.
 
-- `FilesystemJournal(path)` implements the internal `RestoreJournal` boundary. It stores a
+- `FilesystemJournal(path)` implements the internal `RestoreJournal` and public `RestoreInitializer` boundaries. It stores a
   versioned, BLAKE3-checksummed JSON envelope containing the complete internal restore state,
   including database images. `migrate` verifies an existing journal or initializes a missing one;
   `load` returns fresh state only when the file is absent and rejects corrupt/unreadable state.
@@ -17,3 +17,7 @@ The journal is a filesystem implementation, not a SQL migration runner. The SQL 
 `runtime/migrations` remain available for a future SQL journal adapter. Native SQLite
 `restore_image` remains explicitly `BackupError.Unsupported`; no live hardware or external
 participant behavior is claimed by these adapters.
+
+`RestoreInitializer.initialize()` performs migrate, load, interrupted-operation recovery, and save
+before an application provides `DurableRuntime`. Tests cover fresh data directories, reopen,
+checksum/tamper rejection, interrupted recovery, and typed initialization failures.

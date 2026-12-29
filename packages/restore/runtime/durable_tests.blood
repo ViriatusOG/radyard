@@ -20,7 +20,8 @@ priv fn durable_request() -> radyard.restore.api.v1.SnapshotRequest {
 
 test "durable runtime persists snapshots and operations across reopen" {
     provide { std.sys.MemFs, radyard.restore.filesystem.FilesystemJournal("/journal/durable.json") } {
-        radyard.restore.internal.RestoreJournal.migrate()?
+        let initial = radyard.restore.api.v1.RestoreInitializer.initialize()?
+        assert initial.len() == 0u64
         provide {
             std.sys.Clock.Fixed,
             DurableRuntime,

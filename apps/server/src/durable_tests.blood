@@ -1,0 +1,80 @@
+namespace radyard.server
+
+priv fn durable_request() -> radyard.restore.api.v1.SnapshotRequest {
+    radyard.restore.api.v1.SnapshotRequest {
+        app_version: "1",
+        engine_commit: "server-durable-commit",
+        engine_build_dir: "/build/server-durable",
+        rocm_version: "rocm",
+        compiler_version: "compiler",
+        kernel_version: "kernel",
+        generated_config: "",
+        handwritten_config: "",
+        presets: [],
+        model_revisions: [],
+        plugins: [],
+        harnesses: [],
+        database_path: "/tmp/server-durable.db",
+    }
+}
+
+test "server default restore root remains volatile" {
+    provide {
+        std.sys.Clock.Fixed,
+        radyard.restore.runtime.Runtime,
+        UnsupportedRestoreAdapters,
+    } {
+        assert radyard.restore.api.v1.RestoreService.persistence() is .Volatile
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try radyard.restore.api.v1.RestoreService.migrate()).err()
+        assert error == .Some(.PersistenceUnsupported)
+    }
+}
+
+test "server durable initialization precedes runtime and persists across reopen" {
+    provide {
+        std.sys.MemFs,
+        radyard.restore.filesystem.FilesystemJournal("/journal/server-durable.json"),
+        radyard.restore.filesystem.FilesystemArtifacts("/artifacts"),
+    } {
+        initialize_durable_restore()?
+        provide {
+            std.sys.Clock.Fixed,
+            radyard.restore.runtime.DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+        } {
+            assert radyard.restore.api.v1.RestoreService.persistence() is .Durable
+            let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(durable_request())?
+            let restored = radyard.restore.api.v1.RestoreService.restore(snapshot.id)?
+            assert restored.status is .Completed && restored.persistence is .Durable
+        }
+        provide {
+            std.sys.Clock.Fixed,
+            radyard.restore.runtime.DurableRuntime,
+            radyard.restore.fake.FakeParticipantRegistry,
+            radyard.restore.fake.FakeHealthGateRegistry,
+            radyard.restore.fake.FakeBackup,
+        } {
+            assert radyard.restore.api.v1.RestoreService.list_snapshots().len() == 1u64
+            let operations = radyard.restore.api.v1.RestoreService.list_operations()
+            assert operations.len() == 1u64 && operations[0].status is .Completed
+        }
+    }
+}
+
+test "server durable startup propagates initializer failure" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("radyard-server-durable-failure")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let journal_path = std.path.join(root, "journal")
+        std.sys.Fs.make_dir_all(journal_path.clone())?
+        provide { radyard.restore.filesystem.FilesystemJournal(journal_path) } {
+            let error: Option<radyard.restore.api.v1.RestoreError> =
+                (try initialize_durable_restore()).err()
+            assert error == .Some(.ArtifactFailed)
+        }
+    }
+}

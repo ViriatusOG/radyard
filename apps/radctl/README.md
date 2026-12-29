@@ -22,11 +22,10 @@ Run `radctl snapshot --help` for the required snapshot metadata options. The
 default composition root uses the restore runtime with explicit unsupported
 participant, health-gate, database-backup, and artifact-store adapters. Thus a
 snapshot request fails with a typed diagnostic instead of silently succeeding
-with fake data. The runtime is volatile. Durable app selection is deliberately
-unsupported in this checkpoint: Blood 0.0.26 does not allow the app to name the
-internal `RestoreJournal` package, and `DurableRuntime` loads state before an app
-can call `migrate()`. A fresh-data-directory test records the deliberate
-`PersistenceUnsupported`/`Volatile`/`Unimplemented` failure mode.
+with fake data. The runtime is volatile. Durable app selection is opt-in with
+`RADYARD_RESTORE_DURABLE=1`. The
+default root retains the deliberate `PersistenceUnsupported`/`Volatile`/
+`Unimplemented` behavior covered by the fresh-data-directory test.
 
 `--simulated` selects the deterministic in-memory fake root. It prints a
 simulated/volatile warning and is intended for contract demonstrations and
@@ -46,12 +45,15 @@ adapter. Consequently, a live export or import requires a composed database
 adapter; the CLI does not claim to provide one. The runtime and simulated roots
 are volatile, so snapshots and imported state do not survive the process.
 
-The restore package separately provides opt-in `DurableRuntime` and filesystem
-journal/artifact adapters. A future app initialization boundary must provide
-`RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` (or defaults below
-`RADYARD_DATA_DIR`), call `RestoreJournal.migrate()` before providing
-`DurableRuntime`, invoke `recover()` at startup, and propagate migration and
-recovery failures. No such durable selection is claimed by this CLI today.
+To select durable composition, set `RADYARD_RESTORE_DURABLE=1` and optionally set
+`RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` to absolute paths.
+Defaults are below `RADYARD_DATA_DIR`. Startup calls the public
+`RestoreInitializer.initialize()` before providing `DurableRuntime` in an inner
+scope, so migration and recovery happen before the runtime loads its state.
+Initialization failures propagate as typed, nonzero command results. The durable
+root composes filesystem journal/artifact adapters and retains explicit
+unsupported participant, health-gate, and database-backup adapters. Native
+`SqliteOnlineBackup.restore_image` remains unsupported.
 
 ## Exit codes
 

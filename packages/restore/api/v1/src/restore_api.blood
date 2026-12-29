@@ -287,6 +287,13 @@ pub service RestoreService {
     fn health_gate(snapshot_id: u64) -> HealthReport fails { RestoreError }
 }
 
+/// Public pre-initialization boundary for durable restore journals. Applications invoke this
+/// before composing DurableRuntime so migration and interrupted-operation recovery happen before
+/// the runtime loads its in-memory state.
+pub service RestoreInitializer {
+    fn initialize() -> Vec<RestoreOperation> fails { RestoreError }
+}
+
 /// Version 1 portable backup contract. Import registers a snapshot; the existing
 /// `RestoreService.restore(snapshot_id)` performs the validated restore/rollback workflow.
 pub service BackupService {
