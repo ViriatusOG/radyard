@@ -1,6 +1,7 @@
 namespace radyard.app.api.v1
 
-/// Shared façade status; no workflow is claimed ready in Phase 1.
+/// Shared façade status. The server combines engine and monitor statuses for the dashboard;
+/// other domain workflows remain explicitly unimplemented until their modules are composed.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus {
     Ready
@@ -144,8 +145,8 @@ pub service AppApi {
     fn verify_csrf(session_token: str, csrf_token: str) -> bool
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
 
-    // Presentation use cases. Implementations return explicit Unimplemented
-    // models until the corresponding domain module is composed.
+    // Presentation use cases. The dashboard combines engine and monitor services;
+    // other implementations return explicit Unimplemented models until composed.
     fn dashboard_view() -> ViewModel
     fn models_view() -> ViewModel
     fn presets_view() -> ViewModel

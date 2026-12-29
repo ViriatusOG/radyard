@@ -1,7 +1,44 @@
 namespace radyard.engine.api.v1
 
-test "engine api v1 simulated contract" {
+test "engine api v1 reports unsupported host capabilities explicitly" {
     provide { radyard.engine.fake.Fake } {
         assert EngineService.status() is .Simulated
+        assert EngineService.persistence() is .Unsupported
+        assert EngineService.build_status() is .Unimplemented
+        assert EngineService.systemd_status() is .Unimplemented
+        let migration_rejected: bool = try {
+            EngineService.migrate()?
+            false
+        } catch {
+            EngineError.Unsupported => true,
+            _ => ?,
+        }
+        assert migration_rejected
+        let build_rejected: bool = try {
+            EngineService.build()?
+            false
+        } catch {
+            EngineError.Unsupported => true,
+            _ => ?,
+        }
+        assert build_rejected
+        let systemd_rejected: bool = try {
+            EngineService.service_control("radiance")?
+            false
+        } catch {
+            EngineError.Unsupported => true,
+            _ => ?,
+        }
+        assert systemd_rejected
+    }
+}
+
+test "engine api v1 fake health and empty fleet contract" {
+    provide { radyard.engine.fake.Fake } {
+        let health = EngineService.health(local_caller(), .None)?
+        assert health.healthy
+        let fleet = EngineService.fleet(local_caller())?
+        assert fleet.models.len() == 0u64
+        assert fleet.cards.len() == 0u64
     }
 }

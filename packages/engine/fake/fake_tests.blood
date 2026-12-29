@@ -1,0 +1,168 @@
+namespace radyard.engine.fake
+
+priv fn remote_peer(origin: Option<str>) -> radyard.engine.api.v1.Peer {
+    radyard.engine.api.v1.Peer {
+        kind: .Remote,
+        host: "192.168.1.50".clone(),
+        origin: origin.clone(),
+    }
+}
+
+priv fn raw_request(
+    method: radyard.engine.api.v1.HttpMethod,
+    path: str,
+    caller: radyard.engine.api.v1.Caller,
+) -> radyard.engine.api.v1.RadianceRequest {
+    radyard.engine.api.v1.RadianceRequest {
+        method,
+        path: path.clone(),
+        query: "".clone(),
+        body: "".clone(),
+        caller: caller.clone(),
+    }
+}
+
+test "fake transport enforces API keys and health exemption" {
+    provide { radyard.engine.fake.Fake } {
+        radyard.engine.fake.FakeRadianceControl.configure(.Some("secret".clone()), false, true)
+        let local = radyard.engine.api.v1.local_caller()
+        let health = radyard.engine.api.v1.RadianceTransport.send(raw_request(.Get, "/health", local.clone()))?
+        assert health.status == 200
+        let missing = radyard.engine.api.v1.RadianceTransport.send(raw_request(.Get, "/metrics", local.clone()))?
+        assert missing.status == 401
+        let remote = remote_peer(.None)
+        let bearer = radyard.engine.api.v1.RadianceTransport.send(raw_request(
+            .Get,
+            "/metrics",
+            radyard.engine.api.v1.bearer_caller("secret".clone(), remote.clone()),
+        ))?
+        assert bearer.status == 200
+        let header = radyard.engine.api.v1.RadianceTransport.send(raw_request(
+            .Get,
+            "/stats",
+            radyard.engine.api.v1.api_key_header_caller("secret".clone(), remote),
+        ))?
+        assert header.status == 200
+        let wrong = radyard.engine.api.v1.RadianceTransport.send(raw_request(
+            .Get,
+            "/metrics",
+            radyard.engine.api.v1.bearer_caller("wrong".clone(), remote_peer(.None)),
+        ))?
+        assert wrong.status == 401
+    }
+}
+
+test "keyless remote dashboard is read-only and origin checked" {
+    provide { radyard.engine.fake.Fake } {
+        radyard.engine.fake.FakeRadianceControl.configure(.None, true, true)
+        let remote = remote_peer(.None)
+        let fleet = radyard.engine.api.v1.RadianceTransport.send(raw_request(.Get, "/admin/fleet", radyard.engine.api.v1.Caller {
+            headers: [], peer: remote.clone(),
+        }))?
+        assert fleet.status == 200
+        let mutation = radyard.engine.api.v1.RadianceTransport.send(raw_request(.Post, "/admin/reload", radyard.engine.api.v1.Caller {
+            headers: [], peer: remote.clone(),
+        }))?
+        assert mutation.status == 403
+        let foreign = radyard.engine.api.v1.RadianceTransport.send(raw_request(.Get, "/admin/fleet", radyard.engine.api.v1.Caller {
+            headers: [], peer: remote_peer(.Some("https://foreign.example".clone())),
+        }))?
+        assert foreign.status == 403
+        radyard.engine.fake.FakeRadianceControl.configure(.None, false, true)
+        let disabled = radyard.engine.api.v1.RadianceTransport.send(raw_request(.Get, "/admin/fleet", radyard.engine.api.v1.Caller {
+            headers: [], peer: remote,
+        }))?
+        assert disabled.status == 403
+    }
+}
+
+test "fake inventories cover one two three four and eight mixed cards" {
+    provide { radyard.engine.fake.Fake } {
+        for count in [1u64, 2u64, 3u64, 4u64, 8u64] {
+            radyard.engine.fake.FakeInventoryControl.set_count(count)
+            let cards = radyard.engine.api.v1.PciInventory.cards()?
+            assert cards.len() == count
+            for i in 0u64..cards.len() {
+                for j in (i + 1u64)..cards.len() {
+                    assert cards[i].pci_address != cards[j].pci_address
+                }
+                assert cards[i].pci_address.contains(":00.0")
+            }
+            if count > 1u64 {
+                assert cards[0].vram_total_bytes != cards[1].vram_total_bytes
+                assert cards[count - 1u64].status is .Failed
+            }
+        }
+    }
+}
+
+test "runtime maps numeric cards to stable PCI and transitions models" {
+    provide { radyard.engine.fake.Fake } {
+        radyard.engine.fake.FakeInventoryControl.set_count(2u64)
+        let pci = radyard.engine.api.v1.PciInventory.cards()?
+        let first = radyard.engine.internal.wire_card(0u64, "fake-gpu-0".clone(), pci[0].vram_total_bytes)
+        let second = radyard.engine.internal.wire_card(1u64, "fake-gpu-1".clone(), pci[1].vram_total_bytes)
+        radyard.engine.fake.FakeRadianceControl.set_fleet(radyard.engine.internal.WireFleet {
+            version: "test".clone(),
+            uptime_seconds: 7u64,
+            models: [radyard.engine.internal.wire_model("model-a".clone(), "cold".clone(), [0u64])],
+            cards: [first, second],
+        })
+        let caller = radyard.engine.api.v1.local_caller()
+        let snapshot = radyard.engine.api.v1.EngineService.fleet(caller.clone())?
+        assert snapshot.cards.len() == 2u64
+        assert snapshot.models.len() == 1u64
+        assert snapshot.models[0].card_pci[0] == pci[0].pci_address
+        assert snapshot.cards[0].loaded_models.contains("model-a".clone())
+        assert snapshot.cards[1].status is .Failed
+
+        let loading = radyard.engine.api.v1.EngineService.control_model(caller.clone(), "model-a".clone(), .Load, false)?
+        assert loading.status is .Loading
+        let loaded = radyard.engine.api.v1.EngineService.control_model(caller.clone(), "model-a".clone(), .Load, true)?
+        assert loaded.status is .Loaded
+        let parked = radyard.engine.api.v1.EngineService.control_model(caller.clone(), "model-a".clone(), .Park, true)?
+        assert parked.status is .Parked
+        let pinned = radyard.engine.api.v1.EngineService.control_model(caller.clone(), "model-a".clone(), .Pin, true)?
+        assert pinned.pinned
+        let conflict: bool = try {
+            radyard.engine.api.v1.EngineService.control_model(caller.clone(), "model-a".clone(), .Unload, true)?
+            false
+        } catch {
+            radyard.engine.api.v1.EngineError.Conflict => true,
+            _ => ?,
+        }
+        assert conflict
+        let unpinned = radyard.engine.api.v1.EngineService.control_model(caller.clone(), "model-a".clone(), .Unpin, true)?
+        assert !unpinned.pinned
+        let unloaded = radyard.engine.api.v1.EngineService.control_model(caller, "model-a".clone(), .Unload, true)?
+        assert unloaded.status is .Unloaded
+    }
+}
+
+test "runtime health reload check and PCI mapping errors" {
+    provide { radyard.engine.fake.Fake } {
+        radyard.engine.fake.FakeRadianceControl.configure(.Some("secret".clone()), false, false)
+        let health = radyard.engine.api.v1.EngineService.health(radyard.engine.api.v1.local_caller(), .None)?
+        assert !health.healthy
+        let caller = radyard.engine.api.v1.bearer_caller("secret".clone(), radyard.engine.api.v1.local_caller().peer)
+        let reloaded = radyard.engine.api.v1.EngineService.reload(caller.clone())?
+        assert reloaded.reloaded == "radiance.yaml"
+        let checked = radyard.engine.api.v1.EngineService.reload_check(caller.clone(), "models: {}\n".clone())?
+        assert checked.models.len() == 1u64
+        assert checked.virtual_models.len() == 1u64
+        radyard.engine.fake.FakeRadianceControl.set_fleet(radyard.engine.internal.WireFleet {
+            version: "test".clone(),
+            uptime_seconds: 0u64,
+            models: [],
+            cards: [radyard.engine.internal.wire_card(99u64, "unknown".clone(), 1024u64)],
+        })
+        let mapping_failed: bool = try {
+            radyard.engine.api.v1.EngineService.fleet(caller)?
+            false
+        } catch {
+            radyard.engine.api.v1.EngineError.PciMapping => true,
+            _ => ?,
+        }
+        assert mapping_failed
+    }
+}

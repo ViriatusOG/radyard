@@ -1,7 +1,40 @@
 namespace radyard.monitor.api.v1
 
-test "monitor api v1 simulated contract" {
+test "monitor api v1 fake contract covers inventory samples logs and fleet" {
     provide { radyard.monitor.fake.Fake } {
         assert MonitorService.status() is .Simulated
+        radyard.monitor.fake.FakeControl.load_count(3)?
+        assert MonitorService.inventory().len() == 3u64
+
+        MonitorService.record_metric(MetricSample {
+            schema_version: CONTRACT_VERSION,
+            card_id: "fake-pci-0",
+            timestamp_ns: 10u64,
+            gpu_utilization_percent: 75u64,
+            vram_used_bytes: 1024u64,
+            temperature_millicelsius: 65000i64,
+            power_microwatts: 120000000u64,
+        })?
+        assert MonitorService.metrics("fake-pci-0", 0u64, 0u64).len() == 1u64
+
+        MonitorService.record_throughput(ThroughputSample {
+            schema_version: CONTRACT_VERSION,
+            card_id: "fake-pci-0",
+            timestamp_ns: 11u64,
+            tokens_per_second_milli: 42000u64,
+            prefill_tokens_per_second_milli: 9000u64,
+            active_requests: 2u64,
+        })?
+        assert MonitorService.throughput("fake-pci-0", 0u64, 0u64).len() == 1u64
+
+        let entry = MonitorService.append_engine_log("engine", 12u64, .Info, "ready")?
+        assert entry.sequence == 1u64
+        let stream = MonitorService.read_engine_log("engine", 0u64, 10u64)
+        assert stream.entries.len() == 1u64
+        assert stream.next_sequence == 2u64
+
+        let fleet = MonitorService.fleet_snapshot()
+        assert fleet.schema_version == CONTRACT_VERSION
+        assert fleet.cards.len() == 3u64
     }
 }

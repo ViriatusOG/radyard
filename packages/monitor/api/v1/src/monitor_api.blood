@@ -1,10 +1,110 @@
 namespace radyard.monitor.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// The monitor contract version. Bump the package directory and this value together.
+pub const CONTRACT_VERSION: u64 = 1u64
+
+/// Implementation status is deliberately separate from the contract version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 GPU telemetry, throughput, fleet snapshots, and logs contract probe; full operations are added with their implementations.
+@derive(Copy, Eq, Show)
+pub enum MonitorError {
+    InvalidSample
+    InvalidLog
+    HostUnavailable
+    Unsupported
+}
+
+@derive(Copy, Eq, Show)
+pub enum CardStatus { Online, Failed, Offline }
+
+/// A host card is identified by its PCI address, never by a numeric array index.
+/// `vram_bytes == 0` means that the kernel did not expose a capacity.
+@derive(Eq, Show)
+pub struct GpuInventory {
+    pub pci_address: str
+    pub render_node: str
+    pub model: str
+    pub vendor: str
+    pub vram_bytes: u64
+    pub status: CardStatus
+}
+
+/// Integer units keep samples deterministic across Blood VM and native execution.
+/// Temperature is millicelsius and power is microwatts; zero means unavailable.
+@derive(Eq, Show)
+pub struct MetricSample {
+    pub schema_version: u64
+    pub card_id: str
+    pub timestamp_ns: u64
+    pub gpu_utilization_percent: u64
+    pub vram_used_bytes: u64
+    pub temperature_millicelsius: i64
+    pub power_microwatts: u64
+}
+
+/// Throughput rates are milli-tokens/second (1000 = 1 token/second).
+@derive(Eq, Show)
+pub struct ThroughputSample {
+    pub schema_version: u64
+    pub card_id: str
+    pub timestamp_ns: u64
+    pub tokens_per_second_milli: u64
+    pub prefill_tokens_per_second_milli: u64
+    pub active_requests: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum LogLevel { Debug, Info, Warn, Error }
+
+@derive(Eq, Show)
+pub struct EngineLogEntry {
+    pub sequence: u64
+    pub stream: str
+    pub timestamp_ns: u64
+    pub level: LogLevel
+    pub message: str
+}
+
+/// A bounded batch from an engine log stream. `next_sequence` is the cursor for
+/// the following read; `end_of_stream` describes this retained in-memory batch.
+@derive(Eq, Show)
+pub struct LogStream {
+    pub stream: str
+    pub entries: Vec<EngineLogEntry>
+    pub next_sequence: u64
+    pub end_of_stream: bool
+}
+
+@derive(Eq, Show)
+pub struct CardSnapshot {
+    pub inventory: GpuInventory
+    pub latest_metric: Option<MetricSample>
+    pub latest_throughput: Option<ThroughputSample>
+}
+
+@derive(Eq, Show)
+pub struct FleetSnapshot {
+    pub schema_version: u64
+    pub captured_at_ns: u64
+    pub cards: Vec<CardSnapshot>
+    /// Engine adapters may replace this with their health/state value.
+    pub engine_status: str
+    pub warnings: Vec<str>
+}
+
+/// Version 1 monitor contract. Implementations retain samples in memory; the
+/// runtime discovers host inventory through std.sys.Fs and the fake is deterministic.
 pub service MonitorService {
     fn status() -> OperationStatus
+    fn inventory() -> Vec<GpuInventory>
+    fn detect_inventory() -> Vec<GpuInventory> fails { MonitorError }
+    fn record_metric(sample: MetricSample) fails { MonitorError }
+    fn metrics(card_id: str, after_ns: u64, limit: u64) -> Vec<MetricSample>
+    fn record_throughput(sample: ThroughputSample) fails { MonitorError }
+    fn throughput(card_id: str, after_ns: u64, limit: u64) -> Vec<ThroughputSample>
+    fn append_engine_log(stream: str, timestamp_ns: u64, level: LogLevel, message: str) -> EngineLogEntry fails { MonitorError }
+    fn read_engine_log(stream: str, after_sequence: u64, limit: u64) -> LogStream
+    fn fleet_snapshot() -> FleetSnapshot
+    fn clear()
 }

@@ -101,6 +101,289 @@ priv fn app_setup(result: radyard.auth.api.v1.SetupResult) -> radyard.app.api.v1
     }
 }
 
+priv fn map_engine_operation_status(
+    status: radyard.engine.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready,
+        .Unimplemented => .Unimplemented,
+        .Simulated => .Simulated,
+    }
+}
+
+priv fn map_monitor_operation_status(
+    status: radyard.monitor.api.v1.OperationStatus,
+) -> radyard.app.api.v1.OperationStatus {
+    match status {
+        .Ready => .Ready,
+        .Unimplemented => .Unimplemented,
+        .Simulated => .Simulated,
+    }
+}
+
+priv fn combined_dashboard_status() -> radyard.app.api.v1.OperationStatus
+    needs { radyard.engine.api.v1.EngineService, radyard.monitor.api.v1.MonitorService }
+{
+    let engine = map_engine_operation_status(radyard.engine.api.v1.EngineService.status())
+    let monitor = map_monitor_operation_status(radyard.monitor.api.v1.MonitorService.status())
+    if engine is .Simulated || monitor is .Simulated {
+        .Simulated
+    } else if engine is .Unimplemented || monitor is .Unimplemented {
+        .Unimplemented
+    } else {
+        .Ready
+    }
+}
+
+priv fn view_row(label: str, value: str) -> radyard.app.api.v1.ViewRow {
+    radyard.app.api.v1.ViewRow { label: label.clone(), value: value.clone() }
+}
+
+priv fn optional_u64_text(value: Option<u64>) -> str {
+    match value {
+        .Some(number) => std.text.show(number),
+        .None => "unavailable".clone(),
+    }
+}
+
+priv fn optional_f64_text(value: Option<f64>) -> str {
+    match value {
+        .Some(number) => std.text.show(number),
+        .None => "unavailable".clone(),
+    }
+}
+
+priv fn append_engine_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.engine.api.v1.EngineService }
+{
+    rows.push(view_row("Engine status", std.text.show(radyard.engine.api.v1.EngineService.status())))
+    rows.push(view_row("Engine persistence", std.text.show(radyard.engine.api.v1.EngineService.persistence())))
+    rows.push(view_row("Engine build", std.text.show(radyard.engine.api.v1.EngineService.build_status())))
+    rows.push(view_row("Engine systemd", std.text.show(radyard.engine.api.v1.EngineService.systemd_status())))
+
+    let health: Option<radyard.engine.api.v1.HealthReport> = try {
+        .Some(radyard.engine.api.v1.EngineService.health(radyard.engine.api.v1.local_caller(), .None)?)
+    } catch {
+        _ => .None,
+    }
+    if health is .Some(report) {
+        let value: str = if report.healthy { "healthy".clone() } else { "unhealthy: ${report.detail}".clone() }
+        rows.push(view_row("Engine health", value))
+    } else {
+        rows.push(view_row("Engine health", "unavailable"))
+    }
+
+    let fleet: Option<radyard.engine.api.v1.FleetSnapshot> = try {
+        .Some(radyard.engine.api.v1.EngineService.fleet(radyard.engine.api.v1.local_caller())?)
+    } catch {
+        _ => .None,
+    }
+    if fleet is .None {
+        rows.push(view_row("Engine fleet", "unavailable"))
+        return
+    }
+    let .Some(snapshot) = fleet else { return }
+    rows.push(view_row(
+        "Engine fleet",
+        "version=${snapshot.version}; uptime_seconds=${snapshot.uptime_seconds}; models=${snapshot.models.len()}; cards=${snapshot.cards.len()}",
+    ))
+    for model in snapshot.models.clone() {
+        let cards: str = std.text.join(model.card_pci, ", ")
+        rows.push(view_row(
+            "Engine model ${model.name}",
+            "status=${std.text.show(model.status)}; pinned=${model.pinned}; progress=${model.progress_percent}%; VRAM=${model.vram_used_bytes}; requests=${model.active_requests}; cards=${cards}",
+        ))
+    }
+    for card in snapshot.cards {
+        let loaded: str = std.text.join(card.loaded_models, ", ")
+        rows.push(view_row(
+            "Engine card ${card.pci_address}",
+            "radiance_id=${card.radiance_id}; model=${card.model}; status=${std.text.show(card.status)}; VRAM_used=${optional_u64_text(card.vram_used_bytes)}; VRAM_total=${card.vram_total_bytes}; temperature_c=${optional_f64_text(card.temperature_c)}; power_watts=${optional_f64_text(card.power_watts)}; utilisation_percent=${optional_f64_text(card.utilisation_percent)}; loaded_models=${loaded}",
+        ))
+    }
+}
+
+priv fn monitor_metric_text(sample: Option<radyard.monitor.api.v1.MetricSample>) -> str {
+    if sample is .Some(value) {
+        "utilisation=${value.gpu_utilization_percent}%; VRAM=${value.vram_used_bytes}; temperature_mC=${value.temperature_millicelsius}; power_uW=${value.power_microwatts}"
+    } else {
+        "no samples".clone()
+    }
+}
+
+priv fn monitor_throughput_text(sample: Option<radyard.monitor.api.v1.ThroughputSample>) -> str {
+    if sample is .Some(value) {
+        "tokens_per_second=${value.tokens_per_second_milli}; prefill_tokens_per_second=${value.prefill_tokens_per_second_milli}; requests=${value.active_requests}"
+    } else {
+        "no samples".clone()
+    }
+}
+
+priv fn append_monitor_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
+    needs { radyard.monitor.api.v1.MonitorService }
+{
+    rows.push(view_row("Monitor status", std.text.show(radyard.monitor.api.v1.MonitorService.status())))
+    let detected: Option<Vec<radyard.monitor.api.v1.GpuInventory>> = try {
+        .Some(radyard.monitor.api.v1.MonitorService.detect_inventory()?)
+    } catch {
+        _ => .None,
+    }
+    if detected is .None {
+        rows.push(view_row("Monitor inventory", "unavailable"))
+        return
+    }
+    let snapshot = radyard.monitor.api.v1.MonitorService.fleet_snapshot()
+    rows.push(view_row(
+        "Monitor fleet",
+        "cards=${snapshot.cards.len()}; warnings=${snapshot.warnings.len()}; captured_at_ns=${snapshot.captured_at_ns}",
+    ))
+    for warning in snapshot.warnings.clone() {
+        rows.push(view_row("Monitor warning", warning.clone()))
+    }
+    for card in snapshot.cards {
+        let inventory = card.inventory
+        rows.push(view_row(
+            "GPU ${inventory.pci_address}",
+            "model=${inventory.model}; vendor=${inventory.vendor}; status=${std.text.show(inventory.status)}; render_node=${inventory.render_node}; VRAM=${inventory.vram_bytes}; metric=[${monitor_metric_text(card.latest_metric)}]; throughput=[${monitor_throughput_text(card.latest_throughput)}]",
+        ))
+    }
+}
+
+/// Cleartext loopback Radiance transport. The endpoint is configurable because
+/// Radiance's server.port is runtime configuration, not an application constant.
+priv fn radiance_url(path: str, query: str) -> str needs { std.sys.Env } {
+    let base: str = std.sys.Env.var("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
+    let target: str = if query.is_empty() { path.clone() } else { "${path}?${query}" }
+    "${base}${target}"
+}
+
+priv fn http_send(
+    request: radyard.engine.api.v1.RadianceRequest,
+) -> radyard.engine.api.v1.RadianceResponse
+    needs { http.Client, std.sys.Env }
+    fails { radyard.engine.api.v1.EngineError }
+{
+    let url: str = radiance_url(request.path.clone(), request.query.clone())
+    let headers: Vec<(str, str)> = []
+    for header in request.caller.headers {
+        headers.push((header.name.clone(), header.value.clone()))
+    }
+    let options = http.RequestOptions {
+        bearer: .None,
+        headers,
+        timeout: .None,
+        max_response_bytes: .Some(16_777_216u64),
+    }
+    let response: http.ClientResponse = try {
+        if request.method is .Get {
+            http.Client.get(url, options)?
+        } else if request.body.is_empty() {
+            http.Client.post(url, http.ClientBody.Empty, options)?
+        } else {
+            http.Client.post(url, http.ClientBody.Text { data: request.body.clone() }, options)?
+        }
+    } catch {
+        _ => fail radyard.engine.api.v1.EngineError.Transport,
+    }
+    let body: str = std.bytes.to_str(response.body) ?? fail radyard.engine.api.v1.EngineError.InvalidResponse
+    let content_type: str = response.header("Content-Type") ?? "application/octet-stream".clone()
+    radyard.engine.api.v1.RadianceResponse {
+        status: response.status,
+        content_type,
+        body,
+    }
+}
+
+pub layer HttpRadianceTransport: radyard.engine.api.v1.RadianceTransport
+    needs { http.Client, std.sys.Env }
+{
+    fn send(
+        request: radyard.engine.api.v1.RadianceRequest,
+    ) -> radyard.engine.api.v1.RadianceResponse fails { radyard.engine.api.v1.EngineError } {
+        http_send(request)?
+    }
+}
+
+priv fn read_optional_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let value: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+    value
+}
+
+priv fn uevent_value(text: str, key: str) -> Option<str> {
+    let prefix: str = "${key}="
+    for line in text.lines() {
+        if line.starts_with(prefix) { return .Some(line[prefix.len()..].trim()) }
+    }
+    .None
+}
+
+priv fn card_number(name: str) -> Option<u64> {
+    if !name.starts_with("card") { return .None }
+    let suffix: str = name[4..].clone()
+    let result: Option<u64> = try {
+        .Some(std.num.parse_u64(suffix)?)
+    } catch {
+        _ => .None,
+    }
+    result
+}
+
+priv fn read_vram_bytes(path: str) -> u64 needs { std.sys.Fs } {
+    let .Some(text) = read_optional_text(path) else { return 0u64 }
+    let result: Option<u64> = try {
+        .Some(std.num.parse_u64(text.trim())?)
+    } catch {
+        _ => .None,
+    }
+    result ?? 0u64
+}
+
+/// Sysfs card numbers supply Radiance's process-local IDs while PCI addresses
+/// remain the stable identity exposed by the engine contract.
+pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs } {
+    fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
+        let entries: Vec<std.sys.DirEntry> = try {
+            std.sys.Fs.list("/sys/class/drm")?
+        } catch {
+            _ => fail radyard.engine.api.v1.EngineError.Transport,
+        }
+        let kfd_present: bool = try {
+            std.sys.Fs.exists("/dev/kfd")?
+        } catch {
+            _ => false,
+        }
+        let cards: Vec<radyard.engine.api.v1.GpuCard> = []
+        for entry in entries {
+            let .Some(id) = card_number(entry.name) else { continue }
+            let .Some(text) = read_optional_text("/sys/class/drm/${entry.name}/uevent") else { continue }
+            let pci_address: str = uevent_value(text, "PCI_SLOT_NAME") ?? "".clone()
+            if pci_address.is_empty() { continue }
+            let driver: str = uevent_value(text, "DRIVER") ?? "".clone()
+            let vendor: str = uevent_value(text, "vendor") ?? "".clone()
+            let device: str = uevent_value(text, "device") ?? "".clone()
+            if driver != "amdgpu" && vendor != "0x1002" { continue }
+            let status: radyard.engine.api.v1.CardStatus = if kfd_present && driver == "amdgpu" { .Healthy } else { .Failed }
+            cards.push(radyard.engine.api.v1.GpuCard {
+                pci_address: pci_address.clone(),
+                radiance_id: id,
+                model: if device.is_empty() { "unknown".clone() } else { device },
+                vram_total_bytes: read_vram_bytes("/sys/class/drm/${entry.name}/mem_info_vram_total"),
+                vram_used_bytes: .None,
+                temperature_c: .None,
+                power_watts: .None,
+                utilisation_percent: .None,
+                status,
+                loaded_models: [],
+            })
+        }
+        cards
+    }
+}
+
 /// Adapts the public auth services to the web-facing application façade.
 /// Domain status methods intentionally remain Unimplemented until their modules
 /// are composed; they are not silently reported as ready.
@@ -108,8 +391,10 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     radyard.auth.api.v1.AuthService,
     radyard.auth.api.v1.SessionService,
     radyard.auth.api.v1.PermissionService,
+    radyard.engine.api.v1.EngineService,
+    radyard.monitor.api.v1.MonitorService,
 } {
-    fn dashboard() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
+    fn dashboard() -> radyard.app.api.v1.OperationStatus { combined_dashboard_status() }
     fn models() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn presets() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
     fn keys() -> radyard.app.api.v1.OperationStatus { .Unimplemented }
@@ -167,11 +452,22 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     }
 
     fn dashboard_view() -> radyard.app.api.v1.ViewModel {
+        let status = combined_dashboard_status()
+        let description: str = if status is .Simulated {
+            "Simulated engine and monitor data; not live Radiance or GPU state.".clone()
+        } else if status is .Unimplemented {
+            "Engine or monitor is explicitly unimplemented.".clone()
+        } else {
+            "Composed engine and monitor adapters; unavailable reads are reported explicitly.".clone()
+        }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        append_engine_rows(mut rows)
+        append_monitor_rows(mut rows)
         radyard.app.api.v1.ViewModel {
-            status: .Unimplemented,
+            status,
             title: "Overview",
-            description: "The engine and monitor modules are not composed yet.",
-            rows: [],
+            description,
+            rows,
         }
     }
     fn models_view() -> radyard.app.api.v1.ViewModel {
@@ -216,20 +512,48 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     }
 }
 
+/// Blood 0.0.26 only grants `std.sys.Host` to a program root. The preflight
+/// package is therefore executed as its own root; its main calls
+/// `radyard.preflight.run_checks()` and exits 2 exactly when `web_start_allowed`
+/// is false. Keeping that root separate also keeps the full workspace check valid.
+priv fn run_preflight_root() -> bool needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let path: str = std.sys.Env.var("RADYARD_PREFLIGHT_BIN") ?? "apps/preflight/preflight-bin".clone()
+    let output: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(std.sys.command(path))?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(output) = output else {
+        std.sys.Stdio.eprintln("FAIL preflight: cannot execute ${path}")
+        return false
+    }
+    if !output.stderr.is_empty() { std.sys.Stdio.eprintln(output.stderr.trim()) }
+    if !output.stdout.is_empty() { std.sys.Stdio.eprintln(output.stdout.trim()) }
+    output.status is .Code(0)
+}
+
 pub fn main() -> u8 {
     provide {
-        std.sys.Net.Live,
-        std.sys.Poll.Live,
-        std.sys.Clock.Live,
-        std.sys.Random.Live,
-        std.sys.SystemStdio,
+        std.sys.Host,
         std.mem.Arena,
+        http.DnsLookup,
+        http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
         radyard.auth.argon2.Argon2C,
         radyard.auth.argon2.Live,
         radyard.auth.runtime.Runtime,
+        radyard.engine.runtime.Runtime,
+        radyard.monitor.runtime.Runtime,
+        HttpRadianceTransport,
+        SysfsPciInventory,
         CompositionRoot,
     } {
-        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-        radyard.web.runtime.serve(8080)
+        if run_preflight_root() {
+            std.sys.Stdio.eprintln("web startup: allowed by preflight")
+            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+            radyard.web.runtime.serve(8080)
+        } else {
+            std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+            2
+        }
     }
 }

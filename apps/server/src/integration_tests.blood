@@ -1,0 +1,35 @@
+namespace radyard.server
+
+priv fn row_present(rows: Vec<radyard.app.api.v1.ViewRow>, label: str) -> bool {
+    for row in rows {
+        if row.label == label { return true }
+    }
+    false
+}
+
+test "fake bundles compose an honestly simulated engine and monitor dashboard" {
+    provide {
+        radyard.auth.fake.Fake,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        CompositionRoot,
+    } {
+        radyard.engine.fake.FakeInventoryControl.set_count(2u64)
+        radyard.monitor.fake.FakeControl.load_count(2u64)?
+
+        assert radyard.app.api.v1.AppApi.dashboard() is .Simulated
+        let view = radyard.app.api.v1.AppApi.dashboard_view()
+        assert view.status is .Simulated
+        assert view.description.contains("Simulated")
+        assert row_present(view.rows.clone(), "Engine status")
+        assert row_present(view.rows.clone(), "Monitor status")
+        assert row_present(view.rows.clone(), "GPU fake-pci-0")
+        assert row_present(view.rows.clone(), "Engine card 0000:06:00.0")
+
+        assert radyard.app.api.v1.AppApi.models_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.presets_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.updates_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.restore_view().status is .Unimplemented
+        assert radyard.app.api.v1.AppApi.connect_view().status is .Unimplemented
+    }
+}

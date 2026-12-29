@@ -1,6 +1,166 @@
 namespace radyard.monitor.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.monitor.api.v1.MonitorService {
-    fn status() -> radyard.monitor.api.v1.OperationStatus { .Unimplemented }
+priv fn read_optional_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let result: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+    result
+}
+
+priv fn uevent_value(text: str, key: str) -> Option<str> {
+    let prefix: str = "${key}="
+    for line in text.lines() {
+        if line.starts_with(prefix) { return .Some(line[prefix.len()..].trim()) }
+    }
+    .None
+}
+
+/// Accept only cardN, not connector names such as card0-DP-1.
+priv fn card_number(name: str) -> Option<u64> {
+    if !name.starts_with("card") { return .None }
+    let suffix: str = name[4..].clone()
+    let result: Option<u64> = try {
+        .Some(std.num.parse_u64(suffix)?)
+    } catch {
+        _ => .None,
+    }
+    result
+}
+
+priv fn read_vram_bytes(path: str) -> u64 needs { std.sys.Fs } {
+    let .Some(text) = read_optional_text(path) else { return 0u64 }
+    let result: Option<u64> = try {
+        .Some(std.num.parse_u64(text.trim())?)
+    } catch {
+        _ => .None,
+    }
+    result ?? 0u64
+}
+
+struct RenderNode {
+    name: str
+    pci_address: str
+}
+
+/// Discover AMD cards and their render nodes from Linux sysfs. No card count,
+/// model, PCI address, or render-node number is built into the runtime.
+priv fn detect_host_inventory() -> Vec<radyard.monitor.api.v1.GpuInventory>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list("/sys/class/drm")?
+    let kfd_present: bool = std.sys.Fs.exists("/dev/kfd")?
+    let renders: Vec<RenderNode> = []
+    for entry in entries {
+        if !entry.name.starts_with("renderD") { continue }
+        let .Some(text) = read_optional_text("/sys/class/drm/${entry.name}/uevent") else { continue }
+        renders.push(RenderNode {
+            name: entry.name.clone(),
+            pci_address: uevent_value(text, "PCI_SLOT_NAME") ?? "",
+        })
+    }
+
+    let cards: Vec<radyard.monitor.api.v1.GpuInventory> = []
+    for entry in entries {
+        if card_number(entry.name) is .None { continue }
+        let .Some(text) = read_optional_text("/sys/class/drm/${entry.name}/uevent") else { continue }
+        let pci_address: str = uevent_value(text, "PCI_SLOT_NAME") ?? ""
+        if pci_address.is_empty() { continue }
+        let driver: str = uevent_value(text, "DRIVER") ?? ""
+        let vendor: str = uevent_value(text, "vendor") ?? ""
+        let device: str = uevent_value(text, "device") ?? ""
+        if driver != "amdgpu" && vendor != "0x1002" { continue }
+
+        let render_node: str = ""
+        for render in renders {
+            if render.pci_address == pci_address { render_node = render.name.clone() }
+        }
+        let status: radyard.monitor.api.v1.CardStatus = if kfd_present && driver == "amdgpu" { .Online } else { .Failed }
+        cards.push(radyard.monitor.api.v1.GpuInventory {
+            pci_address,
+            render_node,
+            model: if device.is_empty() { "unknown" } else { device },
+            vendor: if vendor.is_empty() { "unknown" } else { vendor },
+            vram_bytes: read_vram_bytes("/sys/class/drm/${entry.name}/mem_info_vram_total"),
+            status,
+        })
+    }
+    cards
+}
+
+/// Live host-inventory runtime with in-memory samples and logs. Host access is
+/// required only for discovery; tests can provide std.sys.MemFs instead.
+pub layer Runtime: radyard.monitor.api.v1.MonitorService needs { std.sys.Fs } {
+    let state: std.sync.Mutex<radyard.monitor.internal.MonitorState> =
+        std.sync.Mutex.new(radyard.monitor.internal.monitor_state_new())
+
+    fn status() -> radyard.monitor.api.v1.OperationStatus { .Ready }
+
+    fn inventory() -> Vec<radyard.monitor.api.v1.GpuInventory> {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.GpuInventory> =>
+            radyard.monitor.internal.monitor_inventory(st)
+        })
+    }
+
+    fn detect_inventory() -> Vec<radyard.monitor.api.v1.GpuInventory> fails { radyard.monitor.api.v1.MonitorError } {
+        let cards: Vec<radyard.monitor.api.v1.GpuInventory> = try { detect_host_inventory()? } catch {
+            _ => fail radyard.monitor.api.v1.MonitorError.HostUnavailable,
+        }
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> () =>
+            radyard.monitor.internal.monitor_set_inventory(mut st, cards.clone())
+        })
+        cards
+    }
+
+    fn record_metric(sample: radyard.monitor.api.v1.MetricSample) fails { radyard.monitor.api.v1.MonitorError } {
+        let result: Result<(), radyard.monitor.api.v1.MonitorError> = state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Result<(), radyard.monitor.api.v1.MonitorError> =>
+            radyard.monitor.internal.monitor_record_metric(mut st, sample.clone())
+        })
+        result?
+    }
+
+    fn metrics(card_id: str, after_ns: u64, limit: u64) -> Vec<radyard.monitor.api.v1.MetricSample> {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.MetricSample> =>
+            radyard.monitor.internal.monitor_metrics(st, card_id, after_ns, limit)
+        })
+    }
+
+    fn record_throughput(sample: radyard.monitor.api.v1.ThroughputSample) fails { radyard.monitor.api.v1.MonitorError } {
+        let result: Result<(), radyard.monitor.api.v1.MonitorError> = state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Result<(), radyard.monitor.api.v1.MonitorError> =>
+            radyard.monitor.internal.monitor_record_throughput(mut st, sample.clone())
+        })
+        result?
+    }
+
+    fn throughput(card_id: str, after_ns: u64, limit: u64) -> Vec<radyard.monitor.api.v1.ThroughputSample> {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.ThroughputSample> =>
+            radyard.monitor.internal.monitor_throughput(st, card_id, after_ns, limit)
+        })
+    }
+
+    fn append_engine_log(stream: str, timestamp_ns: u64, level: radyard.monitor.api.v1.LogLevel, message: str) -> radyard.monitor.api.v1.EngineLogEntry fails { radyard.monitor.api.v1.MonitorError } {
+        let result: Result<radyard.monitor.api.v1.EngineLogEntry, radyard.monitor.api.v1.MonitorError> = state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Result<radyard.monitor.api.v1.EngineLogEntry, radyard.monitor.api.v1.MonitorError> =>
+            radyard.monitor.internal.monitor_append_log(mut st, stream, timestamp_ns, level, message)
+        })
+        result?
+    }
+
+    fn read_engine_log(stream: str, after_sequence: u64, limit: u64) -> radyard.monitor.api.v1.LogStream {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> radyard.monitor.api.v1.LogStream =>
+            radyard.monitor.internal.monitor_read_log(st, stream, after_sequence, limit)
+        })
+    }
+
+    fn fleet_snapshot() -> radyard.monitor.api.v1.FleetSnapshot {
+        let captured_at_ns: u64 = std.perf.now_ns()
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> radyard.monitor.api.v1.FleetSnapshot =>
+            radyard.monitor.internal.monitor_fleet_snapshot(st, captured_at_ns)
+        })
+    }
+
+    fn clear() {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> () =>
+            radyard.monitor.internal.monitor_clear(mut st)
+        })
+    }
 }

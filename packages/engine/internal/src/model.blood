@@ -1,0 +1,187 @@
+namespace radyard.engine.internal
+
+/// Wire DTOs mirror the inspected Radiance JSON. Unknown fields are ignored and absent
+/// optional telemetry remains None rather than becoming a fabricated zero.
+@derive(Eq, Show, std.Json)
+pub struct WireLoadProgress {
+    pub phase: str = "",
+    @std.Json(rename: "read_bytes") pub read_bytes: u64 = 0u64,
+    @std.Json(rename: "total_bytes") pub total_bytes: u64 = 0u64,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireModel {
+    @std.Json(rename: "id") pub name: str = "",
+    @std.Json(rename: "state") pub state: str = "",
+    @std.Json(rename: "pinned") pub pinned: bool = false,
+    @std.Json(rename: "cards") pub card_ids: Vec<u64> = [],
+    @std.Json(rename: "vram_bytes_per_card") pub vram_used_bytes: u64 = 0u64,
+    @std.Json(rename: "in_flight") pub active_requests: u64 = 0u64,
+    @std.Json(rename: "load_progress") pub load_progress: Option<WireLoadProgress> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireCard {
+    @std.Json(rename: "card") pub id: u64 = 0u64,
+    @std.Json(rename: "name") pub model: str = "",
+    @std.Json(rename: "vram_bytes") pub vram_total_bytes: u64 = 0u64,
+    @std.Json(rename: "used_bytes") pub vram_used_bytes: Option<u64> = .None,
+    @std.Json(rename: "suspended") pub suspended: bool = false,
+    @std.Json(rename: "busy") pub utilisation_percent: Option<f64> = .None,
+    @std.Json(rename: "temp_c") pub temperature_c: Option<f64> = .None,
+    @std.Json(rename: "power_w") pub power_watts: Option<f64> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireFleet {
+    pub version: str = "",
+    @std.Json(rename: "uptime_s") pub uptime_seconds: u64 = 0u64,
+    pub models: Vec<WireModel> = [],
+    pub cards: Vec<WireCard> = [],
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireHealth {
+    @std.Json(rename: "status") pub status: str = "",
+    @std.Json(rename: "waiting_for") pub waiting_for: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireReload {
+    @std.Json(rename: "reloaded") pub reloaded: str = "",
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireReloadCheck {
+    pub models: Vec<str> = [],
+    @std.Json(rename: "virtual") pub virtual_models: Vec<str> = [],
+}
+
+@derive(Eq, Show, std.Json)
+pub struct WireModelControl {
+    @std.Json(rename: "id") pub name: str = "",
+    @std.Json(rename: "state") pub state: str = "",
+    @std.Json(rename: "pinned") pub pinned: Option<bool> = .None,
+}
+
+pub fn empty_wire_fleet() -> WireFleet {
+    WireFleet { version: "fake".clone(), uptime_seconds: 0u64, models: [], cards: [] }
+}
+
+pub fn wire_model(name: str, state: str, card_ids: Vec<u64>) -> WireModel {
+    WireModel {
+        name: name.clone(),
+        state: state.clone(),
+        pinned: false,
+        card_ids: card_ids.clone(),
+        vram_used_bytes: 0u64,
+        active_requests: 0u64,
+        load_progress: .None,
+    }
+}
+
+pub fn wire_card(id: u64, name: str, vram_total_bytes: u64) -> WireCard {
+    WireCard {
+        id,
+        model: name.clone(),
+        vram_total_bytes,
+        vram_used_bytes: .None,
+        suspended: false,
+        utilisation_percent: .None,
+        temperature_c: .None,
+        power_watts: .None,
+    }
+}
+
+priv fn wire_card_index(cards: Vec<radyard.engine.internal.WireCard>, id: u64) -> Option<u64> {
+    for i in 0u64..cards.len() {
+        if cards[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn pci_index(cards: Vec<radyard.engine.api.v1.GpuCard>, id: u64) -> Option<u64> {
+    for i in 0u64..cards.len() {
+        if cards[i].radiance_id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn model_status(state: str) -> Result<radyard.engine.api.v1.ModelStatus, radyard.engine.api.v1.EngineError> {
+    if state == "open" || state == "resident" || state == "loaded" { return .Ok(.Loaded) }
+    if state == "cold" || state == "unloaded" { return .Ok(.Unloaded) }
+    if state == "parked" { return .Ok(.Parked) }
+    if state == "loading" || state == "restoring" || state == "waiting" { return .Ok(.Loading) }
+    if state == "parking" || state == "evicting" || state == "yielding" { return .Ok(.Parking) }
+    if state == "unloading" || state == "leaving" { return .Ok(.Unloading) }
+    if state == "failed" { return .Ok(.Failed) }
+    if state == "pending" { return .Ok(.Pending) }
+    .Err(.InvalidResponse)
+}
+
+priv fn progress_percent(progress: Option<radyard.engine.internal.WireLoadProgress>) -> u64 {
+    let .Some(value) = progress else { return 0u64 }
+    if value.total_bytes == 0u64 { return 0u64 }
+    if value.read_bytes >= value.total_bytes { return 100u64 }
+    (value.read_bytes * 100u64) / value.total_bytes
+}
+
+/// Attach stable PCI identities to Radiance's numeric card ledger and model placements.
+pub fn fleet_from_wire(
+    wire: radyard.engine.internal.WireFleet,
+    pci_cards: Vec<radyard.engine.api.v1.GpuCard>,
+) -> Result<radyard.engine.api.v1.FleetSnapshot, radyard.engine.api.v1.EngineError> {
+    let cards: Vec<radyard.engine.api.v1.GpuCard> = []
+    for pci in pci_cards {
+        let card = pci.clone()
+        let .Some(index) = wire_card_index(wire.cards, pci.radiance_id) else {
+            card.status = .Missing
+            card.loaded_models = []
+            cards.push(card)
+            continue
+        }
+        let source = wire.cards[index].clone()
+        card.model = source.model.clone()
+        card.vram_total_bytes = source.vram_total_bytes
+        card.vram_used_bytes = source.vram_used_bytes
+        card.temperature_c = source.temperature_c
+        card.power_watts = source.power_watts
+        card.utilisation_percent = source.utilisation_percent
+        if source.suspended { card.status = .Failed }
+        cards.push(card)
+    }
+    for source in wire.cards {
+        if pci_index(pci_cards, source.id) is .None { return .Err(.PciMapping) }
+    }
+    let models: Vec<radyard.engine.api.v1.ModelState> = []
+    for source in wire.models {
+        let status: radyard.engine.api.v1.ModelStatus = model_status(source.state)?
+        let card_pci: Vec<str> = []
+        for id in source.card_ids {
+            let .Some(index) = pci_index(cards, id) else { return .Err(.PciMapping) }
+            card_pci.push(cards[index].pci_address.clone())
+        }
+        models.push(radyard.engine.api.v1.ModelState {
+            name: source.name.clone(),
+            status,
+            pinned: source.pinned,
+            progress_percent: progress_percent(source.load_progress),
+            card_pci,
+            vram_used_bytes: source.vram_used_bytes,
+            active_requests: source.active_requests,
+        })
+    }
+    for card in mut cards {
+        for model in wire.models {
+            if model.card_ids.contains(card.radiance_id) && !card.loaded_models.contains(model.name.clone()) {
+                card.loaded_models.push(model.name.clone())
+            }
+        }
+    }
+    .Ok(radyard.engine.api.v1.FleetSnapshot {
+        version: wire.version.clone(),
+        uptime_seconds: wire.uptime_seconds,
+        models,
+        cards,
+    })
+}

@@ -1,0 +1,32 @@
+namespace radyard.preflight
+
+test "GPU failure does not block web startup" {
+    let checks: Vec<CheckResult> = []
+    checks.push(CheckResult {
+        name: "/dev/kfd",
+        category: .Gpu,
+        status: .Fail,
+        detail: "missing",
+    })
+    let report = build_report(checks)
+    assert !report.gpu_ok
+    assert report.web_start_allowed
+}
+
+test "host failure blocks web startup" {
+    let checks: Vec<CheckResult> = []
+    checks.push(CheckResult {
+        name: "disk space",
+        category: .Host,
+        status: .Fail,
+        detail: "full",
+    })
+    let report = build_report(checks)
+    assert report.gpu_ok
+    assert !report.web_start_allowed
+}
+
+test "df parser reads available byte count" {
+    let value = parse_df_available("overlay 1000 400 600 40% /")
+    assert value is .Some(600u64)
+}

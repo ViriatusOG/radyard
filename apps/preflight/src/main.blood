@@ -1,0 +1,232 @@
+namespace radyard.preflight
+
+@derive(Copy, Eq, Show)
+pub enum CheckCategory { Gpu, Host }
+
+@derive(Copy, Eq, Show)
+pub enum CheckStatus { Pass, Fail, Warn }
+
+@derive(Eq, Show)
+pub struct CheckResult {
+    pub name: str
+    pub category: CheckCategory
+    pub status: CheckStatus
+    pub detail: str
+}
+
+@derive(Eq, Show)
+pub struct PreflightReport {
+    pub checks: Vec<CheckResult>
+    pub gpu_ok: bool
+    pub web_start_allowed: bool
+}
+
+priv fn result(name: str, category: CheckCategory, status: CheckStatus, detail: str) -> CheckResult {
+    CheckResult { name: name.clone(), category, status, detail: detail.clone() }
+}
+
+/// GPU failures degrade monitoring but do not block the web process. Host
+/// failures are fatal to this startup gate.
+pub fn build_report(checks: Vec<CheckResult>) -> PreflightReport {
+    let gpu_ok = true
+    let web_start_allowed = true
+    for check in checks {
+        if check.status is .Fail {
+            if check.category is .Gpu {
+                gpu_ok = false
+            } else {
+                web_start_allowed = false
+            }
+        }
+    }
+    PreflightReport { checks: checks.clone(), gpu_ok, web_start_allowed }
+}
+
+priv fn read_optional_text(path: str) -> Option<str> needs { std.sys.Fs } {
+    let value: Option<str> = try {
+        .Some(std.sys.Fs.read_text(path)?)
+    } catch {
+        _ => .None,
+    }
+    value
+}
+
+priv fn check_kernel_driver() -> CheckResult needs { std.sys.Fs } {
+    let .Some(modules) = read_optional_text("/proc/modules") else {
+        return result("kernel driver", .Gpu, .Fail, "cannot read /proc/modules")
+    }
+    if modules.contains("amdgpu") {
+        result("kernel driver", .Gpu, .Pass, "amdgpu is loaded")
+    } else {
+        result("kernel driver", .Gpu, .Fail, "amdgpu is not present in /proc/modules")
+    }
+}
+
+priv fn check_kfd() -> CheckResult needs { std.sys.Fs } {
+    let present: Option<bool> = try {
+        .Some(std.sys.Fs.exists("/dev/kfd")?)
+    } catch {
+        _ => .None,
+    }
+    if (present ?? false) {
+        result("/dev/kfd", .Gpu, .Pass, "/dev/kfd is available")
+    } else {
+        result("/dev/kfd", .Gpu, .Fail, "/dev/kfd is missing or unreadable")
+    }
+}
+
+priv fn check_render_groups() -> CheckResult needs { std.sys.Fs } {
+    let listing: Option<Vec<std.sys.DirEntry>> = try {
+        .Some(std.sys.Fs.list("/sys/class/drm")?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(entries) = listing else {
+        return result("render groups", .Gpu, .Fail, "cannot list /sys/class/drm")
+    }
+    let names: Vec<str> = []
+    for entry in entries {
+        if entry.name.starts_with("renderD") { names.push(entry.name.clone()) }
+    }
+    if names.is_empty() {
+        result("render groups", .Gpu, .Fail, "no renderD* entries in /sys/class/drm")
+    } else {
+        result("render groups", .Gpu, .Pass, std.text.join(names, ", "))
+    }
+}
+
+priv fn check_rocm() -> CheckResult needs { std.sys.Env, std.sys.Fs } {
+    let rocm_path: str = std.sys.Env.var("ROCM_PATH") ?? "/opt/rocm"
+    let version_path: str = std.path.join(rocm_path, ".info/version")
+    let .Some(version) = read_optional_text(version_path) else {
+        return result("ROCm", .Gpu, .Fail, "missing ROCm version file ${version_path}")
+    }
+    let trimmed: str = version.trim()
+    if trimmed.is_empty() {
+        result("ROCm", .Gpu, .Fail, "empty ROCm version file ${version_path}")
+    } else {
+        result("ROCm", .Gpu, .Pass, "ROCm ${trimmed} at ${rocm_path}")
+    }
+}
+
+priv fn check_compiler(env_name: str, fallback: str) -> CheckResult needs { std.sys.Env, std.sys.Process } {
+    let compiler: str = std.sys.Env.var(env_name) ?? fallback
+    let cmd = std.sys.command(compiler)
+    std.sys.arg(mut cmd, "--version")
+    let output: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(output) = output else {
+        return result("compiler ${env_name}", .Gpu, .Fail, "cannot execute ${compiler} --version")
+    }
+    if !(output.status is .Code(0)) {
+        return result("compiler ${env_name}", .Gpu, .Fail, "${compiler} --version failed: ${output.stderr.trim()}")
+    }
+    let lines = output.stdout.lines()
+    let detail: str = if lines.is_empty() { "${compiler} exited successfully" } else { lines[0].clone() }
+    result("compiler ${env_name}", .Gpu, .Pass, detail)
+}
+
+priv fn parse_df_available(line: str) -> Option<u64> {
+    let fields = line.split(" ")
+    let field_index = 0u64
+    for field in fields {
+        if field.is_empty() { continue }
+        if field_index == 3u64 {
+            let value: Option<u64> = try {
+                .Some(std.num.parse_u64(field)?)
+            } catch {
+                _ => .None,
+            }
+            return value
+        }
+        field_index += 1u64
+    }
+    .None
+}
+
+priv fn check_disk() -> CheckResult needs { std.sys.Env, std.sys.Process } {
+    let path: str = std.sys.Env.var("RADYARD_DATA_DIR") ?? "/"
+    let cmd = std.sys.command("df")
+    std.sys.arg(mut cmd, "-P")
+    std.sys.arg(mut cmd, "-B1")
+    std.sys.arg(mut cmd, path)
+    let output: Option<std.sys.Output> = try {
+        .Some(std.sys.Process.run_status(cmd)?)
+    } catch {
+        _ => .None,
+    }
+    let .Some(output) = output else {
+        return result("disk space", .Host, .Fail, "cannot run df for ${path}")
+    }
+    if !(output.status is .Code(0)) {
+        return result("disk space", .Host, .Fail, "df failed for ${path}: ${output.stderr.trim()}")
+    }
+    let lines = output.stdout.lines()
+    if lines.len() < 2u64 {
+        return result("disk space", .Host, .Fail, "df returned no filesystem row for ${path}")
+    }
+    let available: u64 = parse_df_available(lines[lines.len() - 1u64]) ?? 0u64
+    if available < 1073741824u64 {
+        result("disk space", .Host, .Fail, "only ${available} bytes available on ${path}; 1073741824 required")
+    } else {
+        result("disk space", .Host, .Pass, "${available} bytes available on ${path}")
+    }
+}
+
+priv fn check_cpu() -> CheckResult needs { std.sys.Fs } {
+    let .Some(cpuinfo) = read_optional_text("/proc/cpuinfo") else {
+        return result("CPU features", .Host, .Fail, "cannot read /proc/cpuinfo")
+    }
+    let has_sse4_2 = false
+    let has_avx2 = false
+    let has_avx512f = false
+    for line in cpuinfo.lines() {
+        if !line.starts_with("flags") { continue }
+        if line.contains("sse4_2") { has_sse4_2 = true }
+        if line.contains("avx2") { has_avx2 = true }
+        if line.contains("avx512f") { has_avx512f = true }
+    }
+    if !has_sse4_2 && !has_avx2 {
+        result("CPU features", .Host, .Fail, "requires SSE4.2 or AVX2; sse4_2=${has_sse4_2} avx2=${has_avx2} avx512f=${has_avx512f}")
+    } else {
+        result("CPU features", .Host, .Pass, "sse4_2=${has_sse4_2} avx2=${has_avx2} avx512f=${has_avx512f}")
+    }
+}
+
+/// Run all checks without allowing one host error to hide the remaining report.
+pub fn run_checks() -> PreflightReport needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let checks: Vec<CheckResult> = []
+    checks.push(check_kernel_driver())
+    checks.push(check_kfd())
+    checks.push(check_render_groups())
+    checks.push(check_rocm())
+    checks.push(check_compiler("CC", "clang"))
+    checks.push(check_compiler("CXX", "clang++"))
+    checks.push(check_disk())
+    checks.push(check_cpu())
+    build_report(checks)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let report = run_checks()
+        for check in report.checks {
+            let label: str = match check.status {
+                .Pass => "PASS",
+                .Fail => "FAIL",
+                .Warn => "WARN",
+            }
+            std.sys.Stdio.eprintln("${label} ${check.name}: ${check.detail}")
+        }
+        if report.web_start_allowed {
+            std.sys.Stdio.eprintln("web startup: allowed; GPU failures are non-fatal")
+            0
+        } else {
+            std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+            2
+        }
+    }
+}

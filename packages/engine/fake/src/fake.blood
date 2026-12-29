@@ -1,12 +1,317 @@
 namespace radyard.engine.fake
 
-// Minimal fake Radiance server skeleton: simulated state only, with no HTTP socket or GPU.
-@derive(Copy, Eq, Show)
-pub enum FakeRadianceStatus { Offline, Healthy }
+/// Test-only controls for the fake Radiance server. No socket, GPU, clock, or internet is needed.
+pub service FakeRadianceControl {
+    fn configure(api_key: Option<str>, remote_dashboard: bool, healthy: bool)
+    fn set_fleet(fleet: radyard.engine.internal.WireFleet)
+    fn set_reload(refusal: str, path: str)
+    fn set_reload_check_refusal(reason: str)
+    fn set_fleet_forbidden(forbidden: bool)
+    fn requests() -> Vec<radyard.engine.api.v1.RadianceRequest>
+}
 
-pub fn fake_radiance_status() -> FakeRadianceStatus { .Healthy }
+pub service FakeInventoryControl {
+    fn set_cards(cards: Vec<radyard.engine.api.v1.GpuCard>)
+    fn set_count(count: u64)
+}
 
-/// Deterministic in-memory contract layer; simulated Radiance responses are not live integration.
-pub layer Fake: radyard.engine.api.v1.EngineService {
+priv struct FakeRadianceState {
+    api_key: Option<str>,
+    remote_dashboard: bool,
+    healthy: bool,
+    fleet_forbidden: bool,
+    reload_refusal: str,
+    reload_path: str,
+    check_refusal: str,
+    fleet: radyard.engine.internal.WireFleet,
+    requests: Vec<radyard.engine.api.v1.RadianceRequest>,
+}
+
+priv fn initial_state() -> FakeRadianceState {
+    FakeRadianceState {
+        api_key: .None,
+        remote_dashboard: false,
+        healthy: true,
+        fleet_forbidden: false,
+        reload_refusal: "".clone(),
+        reload_path: "radiance.yaml".clone(),
+        check_refusal: "".clone(),
+        fleet: radyard.engine.internal.empty_wire_fleet(),
+        requests: [],
+    }
+}
+
+priv fn response(status: u16, content_type: str, body: str) -> radyard.engine.api.v1.RadianceResponse {
+    radyard.engine.api.v1.RadianceResponse {
+        status,
+        content_type: content_type.clone(),
+        body: body.clone(),
+    }
+}
+
+priv fn json_response(status: u16, body: str) -> radyard.engine.api.v1.RadianceResponse {
+    response(status, "application/json".clone(), body)
+}
+
+priv fn error_response(status: u16, code: str) -> radyard.engine.api.v1.RadianceResponse {
+    json_response(status, "{\"error\":\"${code}\"}")
+}
+
+priv fn public_path(path: str) -> bool {
+    path == "/health" || path == "/v1/health" || path == "/ping" || path == "/" || path == "/dashboard"
+}
+
+priv fn allowed_host(host: str) -> bool {
+    host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
+priv fn allowed_origin(origin: Option<str>) -> bool {
+    match origin {
+        .None => true,
+        .Some(value) => value == "http://localhost" || value == "http://127.0.0.1" || value == "null",
+    }
+}
+
+priv fn local_operator(peer: radyard.engine.api.v1.Peer) -> bool {
+    if !(peer.kind is .Loopback) || !allowed_host(peer.host) { return false }
+    allowed_origin(peer.origin)
+}
+
+priv fn valid_key(configured: Option<str>, headers: Vec<radyard.engine.api.v1.HttpHeader>) -> bool {
+    let .Some(expected) = configured else { return false }
+    for header in headers {
+        if header.name == "Authorization" && header.value == "Bearer ${expected}" { return true }
+        if header.name == "X-Api-Key" && header.value == expected { return true }
+    }
+    false
+}
+
+priv fn remote_read_path(method: radyard.engine.api.v1.HttpMethod, path: str) -> bool {
+    if !(method is .Get) { return false }
+    path == "/admin/fleet" || path == "/metrics" || path == "/stats"
+}
+
+priv fn model_index(models: Vec<radyard.engine.internal.WireModel>, name: str) -> Option<u64> {
+    for i in 0u64..models.len() {
+        if models[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn control_response(name: str, state: str, pinned: Option<bool>) -> radyard.engine.api.v1.RadianceResponse {
+    json_response(200, std.json.encode(radyard.engine.internal.WireModelControl {
+        name: name.clone(),
+        state: state.clone(),
+        pinned,
+    }))
+}
+
+priv fn model_command(
+    mut st: FakeRadianceState,
+    request: radyard.engine.api.v1.RadianceRequest,
+) -> radyard.engine.api.v1.RadianceResponse {
+    if !(request.method is .Post) { return error_response(404, "not_found") }
+    let parts: Vec<str> = request.path.split("/")
+    if parts.len() != 5u64 || parts[1] != "admin" || parts[2] != "models" {
+        return error_response(404, "not_found")
+    }
+    let name = parts[3].clone()
+    let action = parts[4].clone()
+    let .Some(index) = model_index(st.fleet.models, name.clone()) else {
+        return error_response(404, "not_found")
+    }
+    if action == "load" {
+        if request.query == "wait=0" {
+            st.fleet.models[index].state = "loading".clone()
+            return json_response(202, std.json.encode(radyard.engine.internal.WireModelControl {
+                name: name.clone(), state: "loading".clone(), pinned: .None,
+            }))
+        }
+        st.fleet.models[index].state = "open".clone()
+        return control_response(name, "open", .None)
+    }
+    if action == "unload" {
+        if st.fleet.models[index].pinned || st.fleet.models[index].active_requests > 0u64 {
+            return error_response(409, "conflict")
+        }
+        let previous = st.fleet.models[index].state.clone()
+        if previous == "loading" || previous == "restoring" {
+            st.fleet.models[index].state = "unloading".clone()
+            return json_response(202, std.json.encode(radyard.engine.internal.WireModelControl {
+                name: name.clone(), state: "unloading".clone(), pinned: .None,
+            }))
+        }
+        st.fleet.models[index].state = "cold".clone()
+        st.fleet.models[index].card_ids = []
+        return control_response(name, "cold", .None)
+    }
+    if action == "park" {
+        if st.fleet.models[index].pinned { return error_response(409, "conflict") }
+        st.fleet.models[index].state = "parked".clone()
+        return control_response(name, "parked", .None)
+    }
+    if action == "pin" || action == "unpin" {
+        let pinned: bool = action == "pin"
+        st.fleet.models[index].pinned = pinned
+        if pinned && st.fleet.models[index].state == "cold" {
+            st.fleet.models[index].state = "loading".clone()
+        }
+        return control_response(name, st.fleet.models[index].state.clone(), .Some(pinned))
+    }
+    error_response(404, "not_found")
+}
+
+priv fn fake_send(
+    mut st: FakeRadianceState,
+    request: radyard.engine.api.v1.RadianceRequest,
+) -> radyard.engine.api.v1.RadianceResponse {
+    st.requests.push(request.clone())
+    let is_public = public_path(request.path)
+    let key_configured = st.api_key is .Some(_)
+    if key_configured && !is_public && !valid_key(st.api_key.clone(), request.caller.headers.clone()) {
+        return error_response(401, "authentication_error")
+    }
+    if !key_configured && !is_public {
+        let local = local_operator(request.caller.peer.clone())
+        let remote_read = st.remote_dashboard && remote_read_path(request.method, request.path.clone())
+        let remote_allowed = request.caller.peer.kind is .Remote
+            && allowed_origin(request.caller.peer.origin.clone())
+        if !local && !(remote_read && remote_allowed) { return error_response(403, "permission_error") }
+    }
+    if st.fleet_forbidden && request.path == "/admin/fleet" { return error_response(403, "permission_error") }
+    if request.path == "/health" || request.path == "/v1/health" {
+        if st.healthy { return json_response(200, "{\"status\":\"ok\",\"models\":{}}") }
+        return json_response(503, "{\"status\":\"loading\",\"waiting_for\":\"fake-model\"}")
+    }
+    if request.path == "/metrics" {
+        return response(200, "text/plain; version=0.0.4; charset=utf-8".clone(), "radiance_fake_up 1\n".clone())
+    }
+    if request.path == "/stats" { return json_response(200, "{\"fake\":true}") }
+    if request.path == "/admin/fleet" {
+        if !(request.method is .Get) { return error_response(404, "not_found") }
+        return json_response(200, std.json.encode(st.fleet.clone()))
+    }
+    if request.path == "/admin/reload" {
+        if !(request.method is .Post) { return error_response(404, "not_found") }
+        if !st.reload_refusal.is_empty() { return error_response(400, "validation_error") }
+        return json_response(200, std.json.encode(radyard.engine.internal.WireReload {
+            reloaded: st.reload_path.clone(),
+        }))
+    }
+    if request.path == "/admin/reload/check" {
+        if !(request.method is .Post) { return error_response(404, "not_found") }
+        if !st.check_refusal.is_empty() { return error_response(400, "validation_error") }
+        if request.body.len() > 1_048_576u64 { return error_response(413, "body_too_large") }
+        if request.body.is_empty() { return error_response(400, "validation_error") }
+        return json_response(200, std.json.encode(radyard.engine.internal.WireReloadCheck {
+            models: ["candidate-model".clone()],
+            virtual_models: ["candidate-pool".clone()],
+        }))
+    }
+    if is_public { return response(200, "text/plain".clone(), "ok".clone()) }
+    if request.path.starts_with("/admin/models/") { return model_command(mut st, request) }
+    error_response(404, "not_found")
+}
+
+/// Generate synthetic cards from a requested count; no host inventory is assumed.
+pub fn fake_inventory(count: u64) -> Vec<radyard.engine.api.v1.GpuCard> {
+    let cards: Vec<radyard.engine.api.v1.GpuCard> = []
+    for i in 0u64..count {
+        let bus: u64 = 6u64 + i * 4u64
+        let raw: [u8; 1] = [bus.to_u8()]
+        let hex = std.enc.hex_str(raw)
+        let pci: str = "0000:"
+        pci.push(hex)
+        pci.push(":00.0")
+        let size_mib: u64 = 1024u64 + (i % 3u64) * 512u64
+        let failed: bool = count > 1u64 && i == count - 1u64
+        let temperature: f64 = if i % 2u64 == 0u64 { 45.0 } else { 55.0 }
+        let power: f64 = if i % 2u64 == 0u64 { 100.0 } else { 150.0 }
+        cards.push(radyard.engine.api.v1.GpuCard {
+            pci_address: pci,
+            radiance_id: i,
+            model: "fake-gpu-${i}",
+            vram_total_bytes: size_mib * 1024u64 * 1024u64,
+            vram_used_bytes: .Some(0u64),
+            temperature_c: .Some(temperature),
+            power_watts: .Some(power),
+            utilisation_percent: .Some(0.25),
+            status: if failed { .Failed } else { .Healthy },
+            loaded_models: [],
+        })
+    }
+    cards
+}
+
+pub layer FakeInventory: radyard.engine.api.v1.PciInventory, FakeInventoryControl {
+    let state: std.sync.Mutex<Vec<radyard.engine.api.v1.GpuCard>> = std.sync.Mutex.new([])
+    fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
+        state.with({ (mut cards: Vec<radyard.engine.api.v1.GpuCard>) -> Vec<radyard.engine.api.v1.GpuCard> =>
+            cards.clone()
+        })
+    }
+    fn set_cards(cards: Vec<radyard.engine.api.v1.GpuCard>) {
+        state.with({ (mut current: Vec<radyard.engine.api.v1.GpuCard>) -> () => {
+            current.clear()
+            for card in cards { current.push(card.clone()) }
+        } })
+    }
+    fn set_count(count: u64) {
+        state.with({ (mut current: Vec<radyard.engine.api.v1.GpuCard>) -> () => {
+            current.clear()
+            for card in fake_inventory(count) { current.push(card.clone()) }
+        } })
+    }
+}
+
+pub layer FakeTransport: radyard.engine.api.v1.RadianceTransport, FakeRadianceControl {
+    let state: std.sync.Mutex<FakeRadianceState> = std.sync.Mutex.new(initial_state())
+    fn send(
+        request: radyard.engine.api.v1.RadianceRequest,
+    ) -> radyard.engine.api.v1.RadianceResponse fails { radyard.engine.api.v1.EngineError } {
+        state.with({ (mut st: FakeRadianceState) -> radyard.engine.api.v1.RadianceResponse =>
+            fake_send(mut st, request)
+        })
+    }
+    fn configure(api_key: Option<str>, remote_dashboard: bool, healthy: bool) {
+        state.with({ (mut st: FakeRadianceState) -> () => {
+            st.api_key = api_key.clone()
+            st.remote_dashboard = remote_dashboard
+            st.healthy = healthy
+        } })
+    }
+    fn set_fleet(fleet: radyard.engine.internal.WireFleet) {
+        state.with({ (mut st: FakeRadianceState) -> () => { st.fleet = fleet.clone() } })
+    }
+    fn set_reload(refusal: str, path: str) {
+        state.with({ (mut st: FakeRadianceState) -> () => {
+            st.reload_refusal = refusal.clone()
+            st.reload_path = path.clone()
+        } })
+    }
+    fn set_reload_check_refusal(reason: str) {
+        state.with({ (mut st: FakeRadianceState) -> () => { st.check_refusal = reason.clone() } })
+    }
+    fn set_fleet_forbidden(forbidden: bool) {
+        state.with({ (mut st: FakeRadianceState) -> () => { st.fleet_forbidden = forbidden } })
+    }
+    fn requests() -> Vec<radyard.engine.api.v1.RadianceRequest> {
+        state.with({ (mut st: FakeRadianceState) -> Vec<radyard.engine.api.v1.RadianceRequest> =>
+            st.requests.clone()
+        })
+    }
+}
+
+priv layer FakeEngineStatus: radyard.engine.api.v1.EngineService
+    needs { radyard.engine.api.v1.EngineService } {
     fn status() -> radyard.engine.api.v1.OperationStatus { .Simulated }
+    ..
+}
+
+/// Fresh fake state per provide block; the real runtime supplies all domain behavior.
+pub bundle Fake = {
+    radyard.engine.runtime.Runtime,
+    FakeTransport,
+    FakeInventory,
+    FakeEngineStatus,
 }

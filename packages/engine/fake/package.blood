@@ -1,6 +1,10 @@
 Package {
     name: "radyard.engine.fake"
     src: "."
-    deps: [Dep { name: "radyard.engine.api.v1", caps: [] }]
+    deps: [
+        Dep { name: "radyard.engine.api.v1", caps: [] },
+        Dep { name: "radyard.engine.internal", caps: [] },
+        Dep { name: "radyard.engine", caps: [] },
+    ]
     caps: []
 }

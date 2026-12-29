@@ -1,7 +1,48 @@
 namespace radyard.monitor.runtime
 
-test "monitor runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.monitor.api.v1.MonitorService.status() is .Unimplemented
+test "runtime discovers sysfs inventory and serves samples and fleet snapshots" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sys/class/drm/card0")?
+        std.sys.Fs.make_dir_all("/sys/class/drm/renderD128")?
+        std.sys.Fs.make_dir_all("/dev")?
+        std.sys.write_text("/sys/class/drm/card0/uevent", "DRIVER=amdgpu\nPCI_SLOT_NAME=0000:06:00.0\nvendor=0x1002\ndevice=0x1234\n")?
+        std.sys.write_text("/sys/class/drm/card0/mem_info_vram_total", "17179869184\n")?
+        std.sys.write_text("/sys/class/drm/renderD128/uevent", "PCI_SLOT_NAME=0000:06:00.0\n")?
+        std.sys.write_text("/dev/kfd", "")?
+        provide { Runtime } {
+            let cards = radyard.monitor.api.v1.MonitorService.detect_inventory()?
+            assert cards.len() == 1u64
+            assert cards[0].pci_address == "0000:06:00.0"
+            assert cards[0].render_node == "renderD128"
+            assert cards[0].vram_bytes == 17179869184u64
+
+            radyard.monitor.api.v1.MonitorService.record_metric(radyard.monitor.api.v1.MetricSample {
+                schema_version: radyard.monitor.api.v1.CONTRACT_VERSION,
+                card_id: "0000:06:00.0",
+                timestamp_ns: 20u64,
+                gpu_utilization_percent: 50u64,
+                vram_used_bytes: 1024u64,
+                temperature_millicelsius: 60000i64,
+                power_microwatts: 100000000u64,
+            })?
+            let fleet = radyard.monitor.api.v1.MonitorService.fleet_snapshot()
+            assert fleet.cards.len() == 1u64
+            assert fleet.cards[0].latest_metric is .Some(_)
+        }
+    }
+}
+
+test "runtime reports unavailable host inventory explicitly" {
+    provide { std.sys.MemFs } {
+        provide { Runtime } {
+            let failed: bool = try {
+                let _ = radyard.monitor.api.v1.MonitorService.detect_inventory()?
+                false
+            } catch {
+                radyard.monitor.api.v1.MonitorError.HostUnavailable => true,
+                _ => ?,
+            }
+            assert failed
+        }
     }
 }

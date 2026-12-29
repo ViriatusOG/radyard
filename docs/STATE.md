@@ -4,7 +4,7 @@ Last updated: 2026-12-29
 
 ## Current phase
 
-Phase 2 — core/auth/web checkpoint committed; awaiting user approval. Phase 1 checkpoint `5672d92f2579cdfa3aaac18a003e0e108a5ccb1c` and Option B design are approved by the user.
+Phase 3 — engine/monitor/preflight checkpoint committed; awaiting user approval. Phase 2 checkpoint `775f7b01ccc8d1c11fd488d7ea003d3ec6db5759` and Option B design are approved by the user.
 
 ## Repository rules
 
@@ -41,11 +41,17 @@ Phase 2 — core/auth/web checkpoint committed; awaiting user approval. Phase 1 
 - Implemented auth users, roles, permissions, sessions, audit, first-run setup, and isolated argon2 FFI with native tests.
 - Implemented the Option B server-rendered web shell, first-run setup, secure cookies/CSRF, route permissions, and server composition.
 - Passed integrated Phase 2 verification: architecture check, `blood check`, and 48/48 tests; server build and live smoke returned health 200 and dashboard 303 to setup.
+- Approved the Phase 2 checkpoint and started Phase 3 on 2026-12-29.
+- Implemented the Radiance engine transport, typed fleet/health/reload/model-control APIs, stable PCI inventory, and fake multi-GPU tests.
+- Implemented monitor inventory, metrics, throughput, log streams, and the standalone preflight executable.
+- Integrated engine/monitor adapters into the app façade and server, with live HTTP/sysfs adapters and honest simulated/unavailable statuses.
+- Wired preflight into server startup with GPU-degraded and host-failure behavior; ignored the generated preflight binary.
+- Passed independent Phase 3 verification: architecture check, `blood check`, and 61/61 tests; server build and live smoke returned health 200 and dashboard 303 to setup.
 
 ## Next
 
-- Await user approval of the Phase 2 checkpoint.
-- After approval, start Phase 3 `engine`, `monitor`, and preflight; do not promote to `main` without `make verify` and approval.
+- Await user approval of the Phase 3 checkpoint.
+- After approval, start Phase 4 `restore` and `radctl`; do not promote to `main` without `make verify` and approval.
 
 ## User confirmation
 
@@ -69,4 +75,4 @@ Phase 2 — core/auth/web checkpoint committed; awaiting user approval. Phase 1 
 - AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
 - Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
 - GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
-- Core and auth runtimes are volatile/in-memory, auth persistence is explicitly unsupported, and migrations are placeholders not applied by an adapter. Engine, models, presets, gateway, updates, restore, benchmark, harness, and monitor domains remain unimplemented. Real Radiance/Hugging Face integration, GPU, browser E2E, portable packaging, and production feature tests remain future work.
+- Core, auth, engine, and monitor runtimes are volatile/in-memory; auth persistence is explicitly unsupported and migrations are placeholders not applied by an adapter. Engine HTTP/sysfs adapters require validation on a real Radiance/GPU host. Models, presets, gateway, updates, restore, benchmark, and harness domains remain unimplemented. Real Hugging Face integration, GPU, browser E2E, portable packaging, and production feature tests remain future work.

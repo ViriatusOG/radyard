@@ -1,10 +1,201 @@
 namespace radyard.engine.api.v1
 
-/// Phase 1 contract status; no operation is silently reported as ready.
+/// Lifecycle of an engine operation, separate from the api/v1 contract version.
 @derive(Copy, Eq, Show)
 pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
-/// Version 1 Radiance transport, builds, fleet, health, and model control contract probe; full operations are added with their implementations.
+/// Persistence is reported explicitly; volatile state is never presented as durable.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile }
+
+/// Errors crossing the engine boundary. HTTP status details remain in RadianceResponse.
+@derive(Copy, Eq, Show)
+pub enum EngineError {
+    InvalidRequest
+    Authentication
+    Forbidden
+    NotFound
+    Conflict
+    Unhealthy
+    ValidationFailed
+    BodyTooLarge
+    Unsupported
+    Transport
+    InvalidResponse
+    Capacity
+    InvalidTransition
+    PciMapping
+}
+
+@derive(Copy, Eq, Show)
+pub enum HttpMethod { Get, Post }
+
+@derive(Eq, Show)
+pub struct HttpHeader {
+    pub name: str,
+    pub value: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum PeerKind { Loopback, Remote }
+
+/// The peer fields needed by Radiance's local-operator and Origin checks.
+@derive(Eq, Show)
+pub struct Peer {
+    pub kind: PeerKind,
+    pub host: str,
+    pub origin: Option<str>,
+}
+
+/// Caller credentials and socket metadata are supplied by the composition root.
+@derive(Eq, Show)
+pub struct Caller {
+    pub headers: Vec<HttpHeader>,
+    pub peer: Peer,
+}
+
+pub fn local_caller() -> Caller {
+    Caller {
+        headers: [],
+        peer: Peer { kind: .Loopback, host: "localhost".clone(), origin: .None },
+    }
+}
+
+pub fn bearer_caller(key: str, peer: Peer) -> Caller {
+    let headers: Vec<HttpHeader> = []
+    headers.push(HttpHeader { name: "Authorization".clone(), value: "Bearer ${key}" })
+    Caller { headers, peer: peer.clone() }
+}
+
+pub fn api_key_header_caller(key: str, peer: Peer) -> Caller {
+    let headers: Vec<HttpHeader> = []
+    headers.push(HttpHeader { name: "X-Api-Key".clone(), value: key.clone() })
+    Caller { headers, peer: peer.clone() }
+}
+
+/// Raw HTTP-shaped transport boundary. The path excludes the query string.
+@derive(Eq, Show)
+pub struct RadianceRequest {
+    pub method: HttpMethod,
+    pub path: str,
+    pub query: str,
+    pub body: str,
+    pub caller: Caller,
+}
+
+@derive(Eq, Show)
+pub struct RadianceResponse {
+    pub status: u16,
+    pub content_type: str,
+    pub body: str,
+}
+
+pub service RadianceTransport {
+    fn send(request: RadianceRequest) -> RadianceResponse fails { EngineError }
+}
+
+/// Stable PCI inventory is separate from Radiance's numeric, process-local card IDs.
+pub service PciInventory {
+    fn cards() -> Vec<GpuCard> fails { EngineError }
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModelAction { Load, Unload, Park, Pin, Unpin }
+
+@derive(Copy, Eq, Show)
+pub enum ModelStatus {
+    Unloaded
+    Loading
+    Loaded
+    Parked
+    Parking
+    Unloading
+    Failed
+    Pending
+}
+
+@derive(Copy, Eq, Show)
+pub enum CardStatus { Healthy, Failed, Missing }
+
+/// VRAM is the per-card value reported by Radiance, not an estimate of total model size.
+@derive(Eq, Show)
+pub struct ModelState {
+    pub name: str,
+    pub status: ModelStatus,
+    pub pinned: bool,
+    pub progress_percent: u64,
+    pub card_pci: Vec<str>,
+    pub vram_used_bytes: u64,
+    pub active_requests: u64,
+}
+
+/// Optional telemetry stays None when the driver or Radiance did not report it.
+@derive(Eq, Show)
+pub struct GpuCard {
+    pub pci_address: str,
+    pub radiance_id: u64,
+    pub model: str,
+    pub vram_total_bytes: u64,
+    pub vram_used_bytes: Option<u64>,
+    pub temperature_c: Option<f64>,
+    pub power_watts: Option<f64>,
+    pub utilisation_percent: Option<f64>,
+    pub status: CardStatus,
+    pub loaded_models: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct FleetSnapshot {
+    pub version: str,
+    pub uptime_seconds: u64,
+    pub models: Vec<ModelState>,
+    pub cards: Vec<GpuCard>,
+}
+
+@derive(Eq, Show)
+pub struct HealthReport {
+    pub healthy: bool,
+    pub model: Option<str>,
+    pub detail: str,
+}
+
+@derive(Eq, Show)
+pub struct ReloadResult {
+    pub reloaded: str,
+}
+
+@derive(Eq, Show)
+pub struct ReloadCheckResult {
+    pub models: Vec<str>,
+    pub virtual_models: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub struct TextReport {
+    pub content_type: str,
+    pub body: str,
+}
+
+/// Version 1 engine contract. Build, systemd, and persistence capabilities are explicit.
 pub service EngineService {
     fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn build_status() -> OperationStatus
+    fn systemd_status() -> OperationStatus
+    fn migrate() fails { EngineError }
+    fn build() fails { EngineError }
+    fn service_control(operation: str) fails { EngineError }
+    fn fleet(caller: Caller) -> FleetSnapshot fails { EngineError }
+    fn health(caller: Caller, model: Option<str>) -> HealthReport fails { EngineError }
+    fn metrics(caller: Caller) -> TextReport fails { EngineError }
+    fn stats(caller: Caller) -> TextReport fails { EngineError }
+    fn reload(caller: Caller) -> ReloadResult fails { EngineError }
+    fn reload_check(caller: Caller, candidate_yaml: str) -> ReloadCheckResult fails { EngineError }
+    fn control_model(
+        caller: Caller,
+        name: str,
+        action: ModelAction,
+        wait: bool,
+    ) -> ModelState fails { EngineError }
+    fn inventory(caller: Caller) -> Vec<GpuCard> fails { EngineError }
 }

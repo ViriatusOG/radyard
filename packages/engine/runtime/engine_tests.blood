@@ -1,7 +1,35 @@
 namespace radyard.engine.runtime
 
-test "engine runtime is explicitly unimplemented" {
-    provide { Runtime } {
-        assert radyard.engine.api.v1.EngineService.status() is .Unimplemented
+priv layer TestTransport: radyard.engine.api.v1.RadianceTransport {
+    fn send(
+        request: radyard.engine.api.v1.RadianceRequest,
+    ) -> radyard.engine.api.v1.RadianceResponse fails { radyard.engine.api.v1.EngineError } {
+        let status: u16 = if request.path == "/health" { 200 } else { 503 }
+        radyard.engine.api.v1.RadianceResponse {
+            status,
+            content_type: "application/json".clone(),
+            body: "{\"status\":\"ok\"}".clone(),
+        }
+    }
+}
+
+priv layer TestInventory: radyard.engine.api.v1.PciInventory {
+    fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } { [] }
+}
+
+test "engine runtime reports ready transport and unsupported host operations" {
+    provide { Runtime, TestTransport, TestInventory } {
+        assert radyard.engine.api.v1.EngineService.status() is .Ready
+        assert radyard.engine.api.v1.EngineService.persistence() is .Unsupported
+        assert radyard.engine.api.v1.EngineService.build_status() is .Unimplemented
+        assert radyard.engine.api.v1.EngineService.systemd_status() is .Unimplemented
+        let rejected: bool = try {
+            radyard.engine.api.v1.EngineService.build()?
+            false
+        } catch {
+            radyard.engine.api.v1.EngineError.Unsupported => true,
+            _ => ?,
+        }
+        assert rejected
     }
 }

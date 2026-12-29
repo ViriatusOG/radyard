@@ -25,4 +25,4 @@ All phase work, commits, and pushes belong on `next`. `main` is production-ready
 
 ## Current verification
 
-Phase 0 research and the Phase 1/Phase 2 checkpoints are complete. The integrated `make verify` gate passed the architecture check, `blood check`, and 48/48 tests. The Phase 2 server builds and its live smoke test returned health 200 and redirected the dashboard to first-run setup with 303. Other domain modules remain explicit unimplemented skeletons; no hardware, browser E2E, or production release pass is claimed yet.
+Phase 0 research and the Phase 1/Phase 2/Phase 3 checkpoints are complete. The integrated `make verify` gate passed the architecture check, `blood check`, and 61/61 tests. The Phase 3 server and preflight executable build; live smoke returned health 200 and redirected the dashboard to first-run setup with 303, while GPU preflight failures remained non-fatal. Other domain modules remain explicit unimplemented skeletons; no hardware, browser E2E, or production release pass is claimed yet.

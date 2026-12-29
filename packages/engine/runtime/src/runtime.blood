@@ -1,6 +1,199 @@
 namespace radyard.engine.runtime
 
-/// Live composition placeholder: no host operation is claimed to have succeeded.
-pub layer Runtime: radyard.engine.api.v1.EngineService {
-    fn status() -> radyard.engine.api.v1.OperationStatus { .Unimplemented }
+priv fn send(
+    caller: radyard.engine.api.v1.Caller,
+    method: radyard.engine.api.v1.HttpMethod,
+    path: str,
+    query: str,
+    body: str,
+) -> radyard.engine.api.v1.RadianceResponse
+    needs { radyard.engine.api.v1.RadianceTransport }
+    fails { radyard.engine.api.v1.EngineError }
+{
+    radyard.engine.api.v1.RadianceTransport.send(radyard.engine.api.v1.RadianceRequest {
+        method,
+        path: path.clone(),
+        query: query.clone(),
+        body: body.clone(),
+        caller: caller.clone(),
+    })?
+}
+
+priv fn status_error(status: u16) -> radyard.engine.api.v1.EngineError {
+    if status == 401 { return .Authentication }
+    if status == 403 { return .Forbidden }
+    if status == 404 { return .NotFound }
+    if status == 409 { return .Conflict }
+    if status == 400 { return .ValidationFailed }
+    if status == 413 { return .BodyTooLarge }
+    if status == 503 { return .Unhealthy }
+    .Transport
+}
+
+priv fn require_status(status: u16, expected: u16) fails { radyard.engine.api.v1.EngineError } {
+    if status != expected { fail status_error(status) }
+}
+
+priv fn fetch_fleet(
+    caller: radyard.engine.api.v1.Caller,
+) -> radyard.engine.api.v1.FleetSnapshot
+    needs { radyard.engine.api.v1.RadianceTransport, radyard.engine.api.v1.PciInventory }
+    fails { radyard.engine.api.v1.EngineError }
+{
+    let response = send(caller, .Get, "/admin/fleet", "", "")?
+    require_status(response.status, 200)?
+    let wire: radyard.engine.internal.WireFleet =
+        std.json.decode<radyard.engine.internal.WireFleet>(response.body) ??
+            fail radyard.engine.api.v1.EngineError.InvalidResponse
+    let pci: Vec<radyard.engine.api.v1.GpuCard> = radyard.engine.api.v1.PciInventory.cards()?
+    let result: Result<radyard.engine.api.v1.FleetSnapshot, radyard.engine.api.v1.EngineError> =
+        radyard.engine.internal.fleet_from_wire(wire, pci)
+    result?
+}
+
+priv fn model_action_name(action: radyard.engine.api.v1.ModelAction) -> str {
+    match action {
+        .Load => "load".clone(),
+        .Unload => "unload".clone(),
+        .Park => "park".clone(),
+        .Pin => "pin".clone(),
+        .Unpin => "unpin".clone(),
+    }
+}
+
+priv fn fetch_model(
+    caller: radyard.engine.api.v1.Caller,
+    name: str,
+    action: radyard.engine.api.v1.ModelAction,
+    wait: bool,
+) -> radyard.engine.api.v1.ModelState
+    needs { radyard.engine.api.v1.RadianceTransport, radyard.engine.api.v1.PciInventory }
+    fails { radyard.engine.api.v1.EngineError }
+{
+    if name.is_empty() { fail radyard.engine.api.v1.EngineError.InvalidRequest }
+    let action_name = model_action_name(action)
+    let path: str = "/admin/models/${name}/${action_name}"
+    let query: str = if action is .Load && !wait { "wait=0".clone() } else { "".clone() }
+    let fleet_caller = caller.clone()
+    let response = send(caller, .Post, path, query, "")?
+    if response.status != 200 && response.status != 202 { fail status_error(response.status) }
+    let _control: radyard.engine.internal.WireModelControl =
+        std.json.decode<radyard.engine.internal.WireModelControl>(response.body) ??
+            fail radyard.engine.api.v1.EngineError.InvalidResponse
+    let snapshot = fetch_fleet(fleet_caller)?
+    for model in snapshot.models {
+        if model.name == name { return model.clone() }
+    }
+    fail radyard.engine.api.v1.EngineError.NotFound
+}
+
+/// Live domain adapter. Host transport and PCI discovery are injected as narrow effects.
+pub layer Runtime: radyard.engine.api.v1.EngineService
+    needs { radyard.engine.api.v1.RadianceTransport, radyard.engine.api.v1.PciInventory } {
+    fn status() -> radyard.engine.api.v1.OperationStatus { .Ready }
+    fn persistence() -> radyard.engine.api.v1.PersistenceStatus { .Unsupported }
+    fn build_status() -> radyard.engine.api.v1.OperationStatus { .Unimplemented }
+    fn systemd_status() -> radyard.engine.api.v1.OperationStatus { .Unimplemented }
+    fn migrate() fails { radyard.engine.api.v1.EngineError } {
+        fail radyard.engine.api.v1.EngineError.Unsupported
+    }
+    fn build() fails { radyard.engine.api.v1.EngineError } {
+        fail radyard.engine.api.v1.EngineError.Unsupported
+    }
+    fn service_control(operation: str) fails { radyard.engine.api.v1.EngineError } {
+        if operation.is_empty() { fail radyard.engine.api.v1.EngineError.InvalidRequest }
+        fail radyard.engine.api.v1.EngineError.Unsupported
+    }
+
+    fn fleet(
+        caller: radyard.engine.api.v1.Caller,
+    ) -> radyard.engine.api.v1.FleetSnapshot fails { radyard.engine.api.v1.EngineError } {
+        fetch_fleet(caller)?
+    }
+
+    fn health(
+        caller: radyard.engine.api.v1.Caller,
+        model: Option<str>,
+    ) -> radyard.engine.api.v1.HealthReport fails { radyard.engine.api.v1.EngineError } {
+        let requested = model.clone()
+        let query: str = match model {
+            .Some(name) => "model=${name}",
+            .None => "".clone(),
+        }
+        let response = send(caller, .Get, "/health", query, "")?
+        if response.status != 200 && response.status != 503 { fail status_error(response.status) }
+        let wire: radyard.engine.internal.WireHealth =
+            std.json.decode<radyard.engine.internal.WireHealth>(response.body) ??
+                fail radyard.engine.api.v1.EngineError.InvalidResponse
+        radyard.engine.api.v1.HealthReport {
+            healthy: response.status == 200,
+            model: requested,
+            detail: wire.waiting_for.clone(),
+        }
+    }
+
+    fn metrics(
+        caller: radyard.engine.api.v1.Caller,
+    ) -> radyard.engine.api.v1.TextReport fails { radyard.engine.api.v1.EngineError } {
+        let response = send(caller, .Get, "/metrics", "", "")?
+        require_status(response.status, 200)?
+        radyard.engine.api.v1.TextReport {
+            content_type: response.content_type.clone(),
+            body: response.body.clone(),
+        }
+    }
+
+    fn stats(
+        caller: radyard.engine.api.v1.Caller,
+    ) -> radyard.engine.api.v1.TextReport fails { radyard.engine.api.v1.EngineError } {
+        let response = send(caller, .Get, "/stats", "", "")?
+        require_status(response.status, 200)?
+        radyard.engine.api.v1.TextReport {
+            content_type: response.content_type.clone(),
+            body: response.body.clone(),
+        }
+    }
+
+    fn reload(
+        caller: radyard.engine.api.v1.Caller,
+    ) -> radyard.engine.api.v1.ReloadResult fails { radyard.engine.api.v1.EngineError } {
+        let response = send(caller, .Post, "/admin/reload", "", "")?
+        require_status(response.status, 200)?
+        let wire: radyard.engine.internal.WireReload =
+            std.json.decode<radyard.engine.internal.WireReload>(response.body) ??
+                fail radyard.engine.api.v1.EngineError.InvalidResponse
+        radyard.engine.api.v1.ReloadResult { reloaded: wire.reloaded.clone() }
+    }
+
+    fn reload_check(
+        caller: radyard.engine.api.v1.Caller,
+        candidate_yaml: str,
+    ) -> radyard.engine.api.v1.ReloadCheckResult fails { radyard.engine.api.v1.EngineError } {
+        if candidate_yaml.is_empty() { fail radyard.engine.api.v1.EngineError.InvalidRequest }
+        let response = send(caller, .Post, "/admin/reload/check", "", candidate_yaml)?
+        require_status(response.status, 200)?
+        let wire: radyard.engine.internal.WireReloadCheck =
+            std.json.decode<radyard.engine.internal.WireReloadCheck>(response.body) ??
+                fail radyard.engine.api.v1.EngineError.InvalidResponse
+        radyard.engine.api.v1.ReloadCheckResult {
+            models: wire.models.clone(),
+            virtual_models: wire.virtual_models.clone(),
+        }
+    }
+
+    fn control_model(
+        caller: radyard.engine.api.v1.Caller,
+        name: str,
+        action: radyard.engine.api.v1.ModelAction,
+        wait: bool,
+    ) -> radyard.engine.api.v1.ModelState fails { radyard.engine.api.v1.EngineError } {
+        fetch_model(caller, name, action, wait)?
+    }
+
+    fn inventory(
+        caller: radyard.engine.api.v1.Caller,
+    ) -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
+        let snapshot = fetch_fleet(caller)?
+        snapshot.cards
+    }
 }

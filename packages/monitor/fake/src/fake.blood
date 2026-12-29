@@ -1,6 +1,86 @@
 namespace radyard.monitor.fake
 
-/// Deterministic in-memory contract layer; no host or persistent state is required.
-pub layer Fake: radyard.monitor.api.v1.MonitorService {
+/// Test-only controls for the fake layer. Each provide gets fresh state.
+pub service FakeControl {
+    fn load_count(count: u64) fails { radyard.monitor.api.v1.MonitorError }
+}
+
+/// Deterministic in-memory implementation of the complete monitor contract.
+pub layer Fake: radyard.monitor.api.v1.MonitorService, FakeControl {
+    let state: std.sync.Mutex<radyard.monitor.internal.MonitorState> =
+        std.sync.Mutex.new(radyard.monitor.internal.monitor_state_new())
+
     fn status() -> radyard.monitor.api.v1.OperationStatus { .Simulated }
+
+    fn inventory() -> Vec<radyard.monitor.api.v1.GpuInventory> {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.GpuInventory> =>
+            radyard.monitor.internal.monitor_inventory(st)
+        })
+    }
+
+    fn detect_inventory() -> Vec<radyard.monitor.api.v1.GpuInventory> fails { radyard.monitor.api.v1.MonitorError } {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.GpuInventory> =>
+            radyard.monitor.internal.monitor_inventory(st)
+        })
+    }
+
+    fn record_metric(sample: radyard.monitor.api.v1.MetricSample) fails { radyard.monitor.api.v1.MonitorError } {
+        let result: Result<(), radyard.monitor.api.v1.MonitorError> = state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Result<(), radyard.monitor.api.v1.MonitorError> =>
+            radyard.monitor.internal.monitor_record_metric(mut st, sample.clone())
+        })
+        result?
+    }
+
+    fn metrics(card_id: str, after_ns: u64, limit: u64) -> Vec<radyard.monitor.api.v1.MetricSample> {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.MetricSample> =>
+            radyard.monitor.internal.monitor_metrics(st, card_id, after_ns, limit)
+        })
+    }
+
+    fn record_throughput(sample: radyard.monitor.api.v1.ThroughputSample) fails { radyard.monitor.api.v1.MonitorError } {
+        let result: Result<(), radyard.monitor.api.v1.MonitorError> = state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Result<(), radyard.monitor.api.v1.MonitorError> =>
+            radyard.monitor.internal.monitor_record_throughput(mut st, sample.clone())
+        })
+        result?
+    }
+
+    fn throughput(card_id: str, after_ns: u64, limit: u64) -> Vec<radyard.monitor.api.v1.ThroughputSample> {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Vec<radyard.monitor.api.v1.ThroughputSample> =>
+            radyard.monitor.internal.monitor_throughput(st, card_id, after_ns, limit)
+        })
+    }
+
+    fn append_engine_log(stream: str, timestamp_ns: u64, level: radyard.monitor.api.v1.LogLevel, message: str) -> radyard.monitor.api.v1.EngineLogEntry fails { radyard.monitor.api.v1.MonitorError } {
+        let result: Result<radyard.monitor.api.v1.EngineLogEntry, radyard.monitor.api.v1.MonitorError> = state.with({ (mut st: radyard.monitor.internal.MonitorState) -> Result<radyard.monitor.api.v1.EngineLogEntry, radyard.monitor.api.v1.MonitorError> =>
+            radyard.monitor.internal.monitor_append_log(mut st, stream, timestamp_ns, level, message)
+        })
+        result?
+    }
+
+    fn read_engine_log(stream: str, after_sequence: u64, limit: u64) -> radyard.monitor.api.v1.LogStream {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> radyard.monitor.api.v1.LogStream =>
+            radyard.monitor.internal.monitor_read_log(st, stream, after_sequence, limit)
+        })
+    }
+
+    fn fleet_snapshot() -> radyard.monitor.api.v1.FleetSnapshot {
+        let captured_at_ns: u64 = std.perf.now_ns()
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> radyard.monitor.api.v1.FleetSnapshot =>
+            radyard.monitor.internal.monitor_fleet_snapshot(st, captured_at_ns)
+        })
+    }
+
+    fn clear() {
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> () =>
+            radyard.monitor.internal.monitor_clear(mut st)
+        })
+    }
+
+    fn load_count(count: u64) fails { radyard.monitor.api.v1.MonitorError } {
+        if count == 0u64 { fail radyard.monitor.api.v1.MonitorError.InvalidSample }
+        let cards = radyard.monitor.internal.monitor_fake_inventory(count)
+        state.with({ (mut st: radyard.monitor.internal.MonitorState) -> () =>
+            radyard.monitor.internal.monitor_set_inventory(mut st, cards.clone())
+        })
+    }
 }

@@ -1,0 +1,203 @@
+namespace radyard.monitor.internal
+
+pub struct LogPosition {
+    pub stream: str
+    pub next_sequence: u64
+}
+
+/// Mutable state shared through a mutex by the runtime and fake layers.
+pub struct MonitorState {
+    pub inventory: Vec<radyard.monitor.api.v1.GpuInventory> = [],
+    pub metrics: Vec<radyard.monitor.api.v1.MetricSample> = [],
+    pub throughput: Vec<radyard.monitor.api.v1.ThroughputSample> = [],
+    pub logs: Vec<radyard.monitor.api.v1.EngineLogEntry> = [],
+    pub log_positions: Vec<LogPosition> = [],
+    pub detection_warnings: Vec<str> = [],
+}
+
+pub fn monitor_state_new() -> MonitorState { MonitorState {} }
+
+pub fn monitor_clear(mut state: MonitorState) {
+    state.inventory.clear()
+    state.metrics.clear()
+    state.throughput.clear()
+    state.logs.clear()
+    state.log_positions.clear()
+    state.detection_warnings.clear()
+}
+
+pub fn monitor_set_inventory(mut state: MonitorState, cards: Vec<radyard.monitor.api.v1.GpuInventory>) {
+    state.inventory = cards.clone()
+}
+
+pub fn monitor_inventory(state: MonitorState) -> Vec<radyard.monitor.api.v1.GpuInventory> {
+    let out: Vec<radyard.monitor.api.v1.GpuInventory> = []
+    for card in state.inventory { out.push(card.clone()) }
+    out
+}
+
+pub fn monitor_add_warning(mut state: MonitorState, warning: str) {
+    state.detection_warnings.push(warning.clone())
+}
+
+pub fn monitor_record_metric(mut state: MonitorState, sample: radyard.monitor.api.v1.MetricSample) -> Result<(), radyard.monitor.api.v1.MonitorError> {
+    if sample.schema_version != radyard.monitor.api.v1.CONTRACT_VERSION || sample.card_id.is_empty() {
+        return .Err(.InvalidSample)
+    }
+    state.metrics.push(sample.clone())
+    .Ok(())
+}
+
+pub fn monitor_record_throughput(mut state: MonitorState, sample: radyard.monitor.api.v1.ThroughputSample) -> Result<(), radyard.monitor.api.v1.MonitorError> {
+    if sample.schema_version != radyard.monitor.api.v1.CONTRACT_VERSION || sample.card_id.is_empty() {
+        return .Err(.InvalidSample)
+    }
+    state.throughput.push(sample.clone())
+    .Ok(())
+}
+
+pub fn monitor_metrics(state: MonitorState, card_id: str, after_ns: u64, limit: u64) -> Vec<radyard.monitor.api.v1.MetricSample> {
+    let out: Vec<radyard.monitor.api.v1.MetricSample> = []
+    for sample in state.metrics {
+        if !card_id.is_empty() && sample.card_id != card_id { continue }
+        if sample.timestamp_ns <= after_ns { continue }
+        if limit > 0u64 && out.len() >= limit { break }
+        out.push(sample.clone())
+    }
+    out
+}
+
+pub fn monitor_throughput(state: MonitorState, card_id: str, after_ns: u64, limit: u64) -> Vec<radyard.monitor.api.v1.ThroughputSample> {
+    let out: Vec<radyard.monitor.api.v1.ThroughputSample> = []
+    for sample in state.throughput {
+        if !card_id.is_empty() && sample.card_id != card_id { continue }
+        if sample.timestamp_ns <= after_ns { continue }
+        if limit > 0u64 && out.len() >= limit { break }
+        out.push(sample.clone())
+    }
+    out
+}
+
+pub fn monitor_append_log(mut state: MonitorState, stream: str, timestamp_ns: u64, level: radyard.monitor.api.v1.LogLevel, message: str) -> Result<radyard.monitor.api.v1.EngineLogEntry, radyard.monitor.api.v1.MonitorError> {
+    if stream.is_empty() { return .Err(.InvalidLog) }
+    let at: u64 = state.log_positions.len()
+    for i in 0..state.log_positions.len() {
+        if state.log_positions[i].stream == stream {
+            at = i
+            break
+        }
+    }
+    if at == state.log_positions.len() {
+        state.log_positions.push(LogPosition { stream: stream.clone(), next_sequence: 1u64 })
+    }
+    let sequence: u64 = state.log_positions[at].next_sequence
+    state.log_positions[at].next_sequence += 1u64
+    let entry: radyard.monitor.api.v1.EngineLogEntry = radyard.monitor.api.v1.EngineLogEntry {
+        sequence,
+        stream: stream.clone(),
+        timestamp_ns,
+        level,
+        message: message.clone(),
+    }
+    state.logs.push(entry.clone())
+    .Ok(entry)
+}
+
+pub fn monitor_read_log(state: MonitorState, stream: str, after_sequence: u64, limit: u64) -> radyard.monitor.api.v1.LogStream {
+    let entries: Vec<radyard.monitor.api.v1.EngineLogEntry> = []
+    let next_sequence: u64 = after_sequence + 1u64
+    for entry in state.logs {
+        if entry.stream != stream || entry.sequence <= after_sequence { continue }
+        if limit > 0u64 && entries.len() >= limit { break }
+        if entry.sequence >= next_sequence { next_sequence = entry.sequence + 1u64 }
+        entries.push(entry.clone())
+    }
+    radyard.monitor.api.v1.LogStream {
+        stream: stream.clone(),
+        entries,
+        next_sequence,
+        end_of_stream: true,
+    }
+}
+
+priv fn latest_metric_index(state: MonitorState, card_id: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..state.metrics.len() {
+        if state.metrics[i].card_id != card_id { continue }
+        if found is .None {
+            found = .Some(i)
+        } else {
+            let previous: u64 = found.unwrap_or(0u64)
+            if state.metrics[i].timestamp_ns >= state.metrics[previous].timestamp_ns { found = .Some(i) }
+        }
+    }
+    found
+}
+
+priv fn latest_throughput_index(state: MonitorState, card_id: str) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..state.throughput.len() {
+        if state.throughput[i].card_id != card_id { continue }
+        if found is .None {
+            found = .Some(i)
+        } else {
+            let previous: u64 = found.unwrap_or(0u64)
+            if state.throughput[i].timestamp_ns >= state.throughput[previous].timestamp_ns { found = .Some(i) }
+        }
+    }
+    found
+}
+
+pub fn monitor_fleet_snapshot(state: MonitorState, captured_at_ns: u64) -> radyard.monitor.api.v1.FleetSnapshot {
+    let cards: Vec<radyard.monitor.api.v1.CardSnapshot> = []
+    let warnings: Vec<str> = state.detection_warnings.clone()
+    for card in state.inventory {
+        let metric_index = latest_metric_index(state, card.pci_address)
+        let throughput_index = latest_throughput_index(state, card.pci_address)
+        let latest_metric: Option<radyard.monitor.api.v1.MetricSample> = if metric_index is .Some(i) {
+            .Some(state.metrics[i].clone())
+        } else { .None }
+        let latest_throughput: Option<radyard.monitor.api.v1.ThroughputSample> = if throughput_index is .Some(i) {
+            .Some(state.throughput[i].clone())
+        } else { .None }
+        if card.status is .Failed { warnings.push("GPU ${card.pci_address} is failed") }
+        cards.push(radyard.monitor.api.v1.CardSnapshot {
+            inventory: card.clone(),
+            latest_metric,
+            latest_throughput,
+        })
+    }
+    radyard.monitor.api.v1.FleetSnapshot {
+        schema_version: radyard.monitor.api.v1.CONTRACT_VERSION,
+        captured_at_ns,
+        cards,
+        engine_status: "unknown",
+        warnings,
+    }
+}
+
+/// Deterministic fake inventory. Every multi-card fake includes a failed last card;
+/// VRAM sizes and model labels vary by position rather than by a fixed card count.
+pub fn monitor_fake_inventory(count: u64) -> Vec<radyard.monitor.api.v1.GpuInventory> {
+    let cards: Vec<radyard.monitor.api.v1.GpuInventory> = []
+    for i in 0..count {
+        let vram_bytes: u64 = if i % 3u64 == 0u64 {
+            8589934592u64
+        } else if i % 3u64 == 1u64 {
+            16106127360u64
+        } else {
+            25769803776u64
+        }
+        let model: str = if i % 2u64 == 0u64 { "fake-gpu-small" } else { "fake-gpu-large" }
+        let status: radyard.monitor.api.v1.CardStatus = if count > 1u64 && i + 1u64 == count { .Failed } else { .Online }
+        cards.push(radyard.monitor.api.v1.GpuInventory {
+            pci_address: "fake-pci-${i}",
+            render_node: "fake-renderD${128u64 + i}",
+            model,
+            vendor: "fake-amd",
+            vram_bytes,
+            status,
+        })
+    }
+    cards
+}
