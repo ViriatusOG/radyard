@@ -4,8 +4,8 @@ Lock {
       name: "bsqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "bf43f73334455d91990298cf84261002121e2ac1"
-      hash: "blake3:37c30add5dcf95bb1c57b7908e5e26b5db53473424b5716f006c2bbff1f89f5e"
+      commit: "503fdf0a4da293164a253af5737c35bdd399e58b"
+      hash: "blake3:021e6428990917fd9b499f794830f65ca89550dc27d0cd8ebd003272cebb7b03"
       path: "pkg/bsqlite"
       caps: [.Clock, .Fs, .Stdio]
     }
@@ -40,7 +40,7 @@ Lock {
       name: "sql"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "bf43f73334455d91990298cf84261002121e2ac1"
+      commit: "503fdf0a4da293164a253af5737c35bdd399e58b"
       hash: "blake3:92543dcedb9c2cd883f89d3c85f7b40bdeb900bb8b36b4768ba2318d768585d3"
       path: "pkg/sql"
       caps: [.Clock]
@@ -49,8 +49,8 @@ Lock {
       name: "sql.sqlite"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
-      commit: "bf43f73334455d91990298cf84261002121e2ac1"
-      hash: "blake3:0003c4690d03fb4248b9daf69a9c44a2e4f3ca49a56a10f5fdf590f22d1c4afe"
+      commit: "503fdf0a4da293164a253af5737c35bdd399e58b"
+      hash: "blake3:7178515643e8b344d42ec69c8bae380b2be04525d07e2d624a6473a6d4f9b216"
       path: "pkg/sql/sqlite"
       deps: ["bsqlite", "sql"]
       caps: [.Clock, .Fs, .Stdio]

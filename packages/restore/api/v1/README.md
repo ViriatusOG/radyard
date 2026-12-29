@@ -41,8 +41,8 @@ BackupService.import_backup(BackupImportRequest) -> BackupImportResult fails { R
 
 The version 1 JSON envelope contains `database.sqlite` and `fragments.json` entries. Every entry
 has a relative safe path and a BLAKE3 hexadecimal checksum; the complete encoded archive also has
-a checksum. Import verifies the format, metadata, entry checksums, fragment payload, and destination
-path before publishing a snapshot. The resulting snapshot uses the existing
+a checksum. Import verifies the format, metadata, entry checksums, fragment payload, and saved
+standalone image source path before publishing a snapshot. The resulting snapshot uses the existing
 `RestoreService.restore(snapshot_id)` workflow.
 
 `BACKUP_ARCHIVE_CAP_BYTES` is 134,217,728 bytes. The original `Runtime` and fake remain volatile;
@@ -55,4 +55,16 @@ composition root aggregates them through `SnapshotParticipantRegistry` and `Heal
 `ArtifactStore` defines the retention deletion boundary. Providers depend on this API; restore
 runtime never imports provider internals.
 
-`SQLITE_EXPORT_CAP_BYTES` is the Blood 0.0.26 `export_bytes` limit of 134,217,728 bytes (128 MiB).
+`SQLITE_EXPORT_CAP_BYTES` is the native SQLite export limit of 134,217,728 bytes (128 MiB).
+
+## Saved image and native SQLite restore
+
+`SnapshotRequest.database_path`, `SnapshotManifest.database_path`, and `BackupImportRequest.database_path`
+name an absolute saved standalone image source. They do not name the live WAL main file. The composed
+`sql.sqlite.Sqlite` pool is the restore destination. `SqliteOnlineBackup.restore_image(path)` reads that
+saved image and uses the native connection-replacing `restore_bytes` operation followed by
+`integrity_check`; it never raw-copies the live WAL main file.
+
+Native restore requires the real lockfile and adapter source pin `503fdf0a4da293164a253af5737c35bdd399e58b`.
+File-backed pools without configured WAL readers can restore. Configured readers return `BackupError.Busy`;
+in-memory and older SQLite layers retain explicit `BackupError.Unsupported` behavior.

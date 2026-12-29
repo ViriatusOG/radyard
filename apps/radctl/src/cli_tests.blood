@@ -54,6 +54,7 @@ test "artifact failure uses the operation failure exit code" {
 test "default root fails instead of silently simulating a snapshot" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Env.Test,
         CompositionRoot,
         std.sys.MemFs,
         std.sys.Stdio.Capture,
@@ -68,6 +69,7 @@ test "default root fails instead of silently simulating a snapshot" {
 test "simulated fake can create and restore without claiming durability" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Env.Test,
         radyard.restore.fake.Fake,
         std.sys.MemFs,
         std.sys.Stdio.Capture,
@@ -116,6 +118,7 @@ test "backup usage errors retain the CLI exit code" {
 test "backup commands export inspect and import through the public service" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Env.Test,
         radyard.restore.fake.Fake,
         std.sys.MemFs,
         std.sys.Stdio.Capture,
@@ -164,6 +167,7 @@ test "backup commands export inspect and import through the public service" {
 test "backup inspect keeps filesystem failures typed" {
     provide {
         std.sys.Clock.Fixed,
+        std.sys.Env.Test,
         radyard.restore.fake.Fake,
         std.sys.MemFs,
         std.sys.Stdio.Capture,

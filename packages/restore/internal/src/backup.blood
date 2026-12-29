@@ -150,7 +150,7 @@ pub fn inspect_backup(bytes: [u8]) -> Result<radyard.restore.api.v1.BackupMetada
 
 priv fn request_from_manifest(
     manifest: radyard.restore.api.v1.SnapshotManifest,
-    database_path: str,
+    saved_image_path: str,
 ) -> radyard.restore.api.v1.SnapshotRequest {
     radyard.restore.api.v1.SnapshotRequest {
         app_version: manifest.app_version.clone(),
@@ -165,12 +165,12 @@ priv fn request_from_manifest(
         model_revisions: manifest.model_revisions.clone(),
         plugins: manifest.plugins.clone(),
         harnesses: manifest.harnesses.clone(),
-        database_path: database_path.clone(),
+        database_path: saved_image_path.clone(),
     }
 }
 
-/// Validate and register an imported snapshot. The existing restore state machine performs
-/// the actual restore after this method returns; no durable or live filesystem claim is made.
+/// Validate and register an imported snapshot. The saved image is written to the request's
+/// standalone source path; the composed Sqlite pool remains the later restore destination.
 pub fn import_backup(
     mut state: radyard.restore.internal.RestoreState,
     request: radyard.restore.api.v1.BackupImportRequest,
@@ -180,15 +180,15 @@ pub fn import_backup(
     let archive = verify_backup_archive(request.bytes.view_of(), request.expected_checksum.clone())?
     let metadata = archive.metadata.clone()
     let manifest = metadata.manifest.clone()
-    let destination = request.database_path.clone()
-    if !safe_destination_path(destination) { return .Err(.InvalidInput) }
+    let saved_image_path = request.database_path.clone()
+    if !safe_destination_path(saved_image_path.clone()) { return .Err(.InvalidInput) }
     let database_image = archive.entries[0].data.clone()
     let checksum = backup_checksum(request.bytes.view_of())
-    let snapshot = snapshot_begin(mut state, request_from_manifest(manifest.clone(), destination.clone()), at_ns)?
+    let snapshot = snapshot_begin(mut state, request_from_manifest(manifest.clone(), saved_image_path.clone()), at_ns)?
     let outcome: Result<radyard.restore.api.v1.Snapshot, radyard.restore.api.v1.RestoreError> = try {
         radyard.restore.api.v1.SnapshotParticipantRegistry.validate(snapshot.id, manifest.fragments.clone())?
-        radyard.restore.internal.write_image(destination.clone(), database_image.clone())?
-        radyard.restore.internal.verify_image(destination.clone())?
+        radyard.restore.internal.write_image(saved_image_path.clone(), database_image.clone())?
+        radyard.restore.internal.verify_image(saved_image_path.clone())?
         snapshot_complete_with_image(mut state, snapshot.id, database_image, manifest.fragments.clone())?
     }
     match outcome {

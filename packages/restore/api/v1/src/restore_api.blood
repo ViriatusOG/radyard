@@ -93,6 +93,8 @@ pub struct SnapshotRequest {
     pub model_revisions: Vec<str>,
     pub plugins: Vec<PluginReference>,
     pub harnesses: Vec<HarnessReference>,
+    /// Absolute path to the saved standalone database image. The composed Sqlite pool is
+    /// the restore destination; this is not the live WAL main-file path.
     pub database_path: str,
 }
 
@@ -113,6 +115,7 @@ pub struct SnapshotManifest {
     pub plugins: Vec<PluginReference>,
     pub harnesses: Vec<HarnessReference>,
     pub fragments: Vec<SnapshotFragment>,
+    /// Saved standalone image source used by capture, export, and restore.
     pub database_path: str,
     pub database_bytes: u64,
 }
@@ -164,7 +167,8 @@ pub struct BackupExport {
 pub struct BackupImportRequest {
     pub bytes: Vec<u8>,
     pub expected_checksum: Option<str>,
-    /// Destination host path for the imported online database image.
+    /// Absolute saved standalone image source for the imported image. The composed
+    /// Sqlite pool, not this path, is the restore destination.
     pub database_path: str,
 }
 
@@ -255,10 +259,12 @@ pub service HealthGateRegistry {
 }
 
 /// Online-backup adapter contract. Implementations must not raw-copy a WAL database.
+/// Image paths name saved standalone sources; restore writes to the composed Sqlite pool.
 pub service DatabaseBackup {
     fn export_image() -> Vec<u8> fails { BackupError }
     fn write_image(path: str, image: Vec<u8>) fails { BackupError }
     fn verify_image(path: str) fails { BackupError }
+    /// Restore the saved standalone image at `path` into the active Sqlite pool.
     fn restore_image(path: str) fails { BackupError }
 }
 

@@ -13,6 +13,14 @@ priv fn sql_backup_error(error: sql.Error) -> radyard.restore.api.v1.BackupError
     }
 }
 
+priv fn sql_restore_error(error: sql.Error) -> radyard.restore.api.v1.BackupError {
+    match error {
+        .Usage => .Unsupported,
+        .Internal => .VerificationFailed,
+        _ => sql_backup_error(error),
+    }
+}
+
 priv fn backoff_ns(attempt: u64) -> u64 {
     loop (i: u64 = 0u64, delay: u64 = INITIAL_BACKOFF_NS) {
         if i >= attempt || delay >= MAX_BACKOFF_NS { break delay }
@@ -35,7 +43,8 @@ priv fn verify_file(path: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.E
     }
 }
 
-/// Native online-backup adapter. It never raw-copies the WAL main file and leaves restore unsupported.
+/// Native backup adapter. Export and restore never raw-copy a live WAL main file and do not
+/// implement SQLite's online backup API.
 pub layer SqliteOnlineBackup: radyard.restore.api.v1.DatabaseBackup
     needs { sql.sqlite.Sqlite, std.sys.Clock, std.sys.Fs } {
     fn export_image() -> Vec<u8> fails { radyard.restore.api.v1.BackupError } {
@@ -87,8 +96,22 @@ pub layer SqliteOnlineBackup: radyard.restore.api.v1.DatabaseBackup
         }
     }
 
-    /// Blood's SQLite pool cannot online-restore into an already composed database yet.
-    fn restore_image(_path: str) fails { radyard.restore.api.v1.BackupError } {
-        fail radyard.restore.api.v1.BackupError.Unsupported
+    /// Restore a saved standalone image into the currently composed SQLite pool. The path names
+    /// the image source; the destination is the active `sql.sqlite.Sqlite` writer.
+    fn restore_image(path: str) fails { radyard.restore.api.v1.BackupError } {
+        let image: Vec<u8> = std.sys.Fs.read(path) catch { _ => fail .Io };
+        if image.len() > radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES {
+            fail radyard.restore.api.v1.BackupError.TooLarge
+        }
+        if image.len() == 0u64 { fail radyard.restore.api.v1.BackupError.VerificationFailed }
+        let restored: Result<(), sql.Error> = try sql.sqlite.Sqlite.restore_bytes(image);
+        match restored {
+            .Ok(_) => (),
+            .Err(error) => fail sql_restore_error(error),
+        }
+        let check = sql.sqlite.Sqlite.pragma_str("integrity_check") catch {
+            _ => fail radyard.restore.api.v1.BackupError.VerificationFailed
+        };
+        if check != "ok" { fail radyard.restore.api.v1.BackupError.VerificationFailed }
     }
 }

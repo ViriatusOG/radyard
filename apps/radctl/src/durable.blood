@@ -19,6 +19,38 @@ pub fn durable_artifact_root() -> str needs { std.sys.Env } {
         ?? std.path.join(data_dir(), "restore-artifacts")
 }
 
+/// Native SQLite restore requires both durable mode and an explicit SQL opt-in.
+pub fn sqlite_requested() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("RADYARD_RESTORE_SQLITE") ?? "0".clone()) == "1"
+}
+
+pub fn sqlite_database_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_RESTORE_SQLITE_DATABASE")
+        ?? std.path.join(data_dir(), "restore.sqlite")
+}
+
+/// Saved standalone image source. It must differ from the active pool path.
+pub fn saved_image_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_RESTORE_SAVED_IMAGE")
+        ?? std.path.join(data_dir(), "restore-images/saved.db")
+}
+
+pub fn validate_sqlite_paths()
+    needs { std.sys.Env }
+    fails { radyard.restore.api.v1.RestoreError } {
+    let saved = saved_image_path()
+    let live = sqlite_database_path()
+    if !saved.starts_with("/") || !live.starts_with("/") || saved.len() == 0u64 || live.len() == 0u64 || saved == live {
+        fail radyard.restore.api.v1.RestoreError.InvalidInput
+    }
+}
+
+/// Simulated and default volatile compositions keep their caller-supplied paths.
+pub fn use_saved_image_path() -> bool
+    needs { radyard.restore.api.v1.RestoreService, std.sys.Env } {
+    sqlite_requested() && radyard.restore.api.v1.RestoreService.persistence() is .Durable
+}
+
 /// Initialize and recover the journal before the inner DurableRuntime scope loads it.
 pub fn initialize_durable_restore()
     needs { radyard.restore.api.v1.RestoreInitializer }

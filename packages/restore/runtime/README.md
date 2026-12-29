@@ -20,14 +20,19 @@ and returns an empty list if that save cannot be completed.
 The native SQLite adapter is deliberately separate in `radyard.restore.sqlite` so this runtime keeps
 the capabilities granted by existing server/radctl composition roots. Compose
 `radyard.restore.sqlite.SqliteOnlineBackup` as the `DatabaseBackup` implementation when the root
-grant and lock entries are present.
+grant and lock entries are present. The real lockfile and adapter source pin must include Blood
+commit `503fdf0a4da293164a253af5737c35bdd399e58b`; older pins retain explicit unsupported behavior.
 
 The native adapter exports committed state with `sql.sqlite.Sqlite.export_bytes`, never raw-copies
 a WAL main file, retries `Busy`/`Timeout` at most four times with bounded backoff, maps an active
 transaction to `ActiveTransaction` without retrying it as contention, rejects images above 128 MiB,
 and verifies every written image through `OpenBytes` and file-backed `Open` integrity checks.
-`restore_image` currently returns `BackupError.Unsupported` because Blood's pool has no native
-online restore-into-active-database operation yet.
+`restore_image(path)` reads a saved standalone image and restores it into the currently composed
+`sql.sqlite.Sqlite` pool through the native connection-replacing `restore_bytes` path, followed by
+an `integrity_check`. The manifest and import `database_path` fields name that saved image source,
+not the live WAL main file. A file-backed `Open` with no configured WAL readers can perform the
+restore; configured readers return `BackupError.Busy`, while in-memory and older SQLite layers
+retain `BackupError.Unsupported`.
 
 Portable archives contain the captured online image and participant fragments, not raw WAL copies
 or copied model/plugin files. Import writes and verifies the imported image through the injected

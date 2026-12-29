@@ -755,3 +755,40 @@ test "fake composition labels unsupported backup adapters explicitly" {
         assert row_value(view.rows.clone(), "Backup persistence").contains("Unsupported")
     }
 }
+
+test "native façade uses the saved image path for snapshot and import" {
+    provide {
+        std.sys.Env.Test,
+        radyard.auth.runtime.Runtime,
+        IntegrationAuthStatus,
+        IntegrationAuthPasswords,
+        radyard.engine.fake.Fake,
+        radyard.monitor.fake.Fake,
+        radyard.restore.fake.Fake,
+        radyard.models.runtime.Runtime,
+        radyard.models.fake.FakeTransport,
+        radyard.models.fake.FakeFileSystem,
+        radyard.models.fake.FakeChecksum,
+        radyard.models.fake.FakeTokenCipher,
+        radyard.presets.fake.Fake,
+        radyard.gateway.fake.Fake,
+        radyard.plugins.fake.Fake,
+        radyard.updates.fake.Fake,
+        radyard.benchmark.fake.Fake,
+        IntegrationPhase7,
+        CompositionRoot,
+        NativeRestoreCompositionRoot,
+    } {
+        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "/saved.db");
+        let snapshot = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("native"))?;
+        let exported = radyard.app.api.v1.AppApi.export_backup(snapshot.id)?;
+        let imported = radyard.app.api.v1.AppApi.import_backup(radyard.app.api.v1.BackupImportRequest {
+            bytes: exported.bytes.clone()
+            expected_checksum: .Some(exported.checksum.clone())
+            database_path: "/probe/live.db".clone()
+        })?;
+        let writes = radyard.restore.fake.BackupControl.writes();
+        assert writes.len() == 2u64 && writes[0] == "/saved.db" && writes[1] == "/saved.db";
+        assert imported.snapshot.database_path == "/saved.db";
+    }
+}

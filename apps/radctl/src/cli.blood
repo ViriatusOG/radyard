@@ -24,7 +24,7 @@ pub struct SnapshotArgs {
     pub presets: Vec<str>,
     @cli.Command(long: "model-revision", value_name: "REVISION", help: "Model revision to include (repeatable)")
     pub model_revisions: Vec<str>,
-    @cli.Command(positional: true, value_name: "DATABASE_PATH", help: "Database path recorded in the snapshot")
+    @cli.Command(positional: true, value_name: "DATABASE_PATH", help: "Saved standalone image source path recorded in the snapshot")
     pub database_path: str,
 }
 
@@ -48,7 +48,7 @@ pub enum BackupCommand {
     Import {
         @cli.Command(positional: true, value_name: "BACKUP_PATH", help: "Portable backup file to import")
         backup_path: str,
-        @cli.Command(positional: true, value_name: "DATABASE_PATH", help: "Absolute destination database path")
+        @cli.Command(positional: true, value_name: "DATABASE_PATH", help: "Absolute saved standalone image source path")
         database_path: str,
         @cli.Command(long: "checksum", value_name: "CHECKSUM", help: "Expected BLAKE3 hexadecimal archive checksum")
         expected_checksum: Option<str>,
@@ -187,7 +187,8 @@ priv fn run_snapshots() -> u8 needs { radyard.restore.api.v1.RestoreService, std
     0
 }
 
-priv fn run_snapshot(args: SnapshotArgs) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_snapshot(args: SnapshotArgs) -> u8 needs { radyard.restore.api.v1.RestoreService, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let saved_database_path = if use_saved_image_path() { saved_image_path() } else { args.database_path.clone() }
     let request = radyard.restore.api.v1.SnapshotRequest {
         app_version: args.app_version.clone(),
         engine_commit: args.engine_commit.clone(),
@@ -201,7 +202,7 @@ priv fn run_snapshot(args: SnapshotArgs) -> u8 needs { radyard.restore.api.v1.Re
         model_revisions: args.model_revisions.clone(),
         plugins: [],
         harnesses: [],
-        database_path: args.database_path.clone(),
+        database_path: saved_database_path,
     }
     let snapshot = radyard.restore.api.v1.RestoreService.create_snapshot(request) catch {
         error => return report_error("snapshot creation failed", error),
@@ -269,12 +270,13 @@ priv fn run_backup_inspect(backup_path: str) -> u8 needs { radyard.restore.api.v
     0
 }
 
-priv fn run_backup_import(backup_path: str, database_path: str, expected_checksum: Option<str>) -> u8 needs { radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_backup_import(backup_path: str, database_path: str, expected_checksum: Option<str>) -> u8 needs { radyard.restore.api.v1.RestoreService, radyard.restore.api.v1.BackupService, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(backup_path.clone())?
+    let saved_database_path = if use_saved_image_path() { saved_image_path() } else { database_path.clone() }
     let imported = radyard.restore.api.v1.BackupService.import_backup(radyard.restore.api.v1.BackupImportRequest {
         bytes,
         expected_checksum: expected_checksum.clone(),
-        database_path: database_path.clone(),
+        database_path: saved_database_path,
     }) catch {
         error => return report_error("backup import failed", error),
     }
@@ -283,7 +285,7 @@ priv fn run_backup_import(backup_path: str, database_path: str, expected_checksu
     if ready { 0 } else { 1 }
 }
 
-priv fn run_backup(command: BackupCommand) -> u8 needs { radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+priv fn run_backup(command: BackupCommand) -> u8 needs { radyard.restore.api.v1.RestoreService, radyard.restore.api.v1.BackupService, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     match command {
         .Export { snapshot_id, output_path } => run_backup_export(snapshot_id, output_path)?,
         .Inspect { backup_path } => run_backup_inspect(backup_path)?,
@@ -293,7 +295,7 @@ priv fn run_backup(command: BackupCommand) -> u8 needs { radyard.restore.api.v1.
 
 /// Execute one parsed command against whichever RestoreService the composition
 /// root provided. Simulated and volatile modes are announced on stderr.
-pub fn execute(command: CliCommand) -> u8 needs { radyard.restore.api.v1.RestoreService, radyard.restore.api.v1.BackupService, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+pub fn execute(command: CliCommand) -> u8 needs { radyard.restore.api.v1.RestoreService, radyard.restore.api.v1.BackupService, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
     announce_mode()
     match command {
         .Backup(command) => run_backup(command)?,

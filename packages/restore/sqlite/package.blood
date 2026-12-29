@@ -3,9 +3,9 @@ Package {
     src: "."
     deps: [
         Dep { name: "radyard.restore.api.v1", caps: [] },
-        Dep { name: "bsqlite", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/bsqlite" }, caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
-        Dep { name: "sql", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/sql" }, caps: [.Clock] },
-        Dep { name: "sql.sqlite", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "bf43f73334455d91990298cf84261002121e2ac1", path: "pkg/sql/sqlite" }, caps: [.Clock, .Fs, .Stdio] },
+        Dep { name: "bsqlite", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "503fdf0a4da293164a253af5737c35bdd399e58b", path: "pkg/bsqlite" }, caps: [.Clock, .Fs, .Stdio], allow_ffi: true },
+        Dep { name: "sql", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "503fdf0a4da293164a253af5737c35bdd399e58b", path: "pkg/sql" }, caps: [.Clock] },
+        Dep { name: "sql.sqlite", source: .Git { url: "https://github.com/anomalyco/blood.git", rev: "503fdf0a4da293164a253af5737c35bdd399e58b", path: "pkg/sql/sqlite" }, caps: [.Clock, .Fs, .Stdio] },
     ]
     caps: [.Clock, .Fs, .Stdio]
     test_caps: [.Clock, .Fs, .Env, .Stdio, .Scheduler]

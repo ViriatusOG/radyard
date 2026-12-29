@@ -20,13 +20,16 @@ The host also needs git, CMake **3.25 or newer** (the actual Radiance preset req
 | Component | Pin / requirement |
 |---|---|
 | Blood compiler | **0.0.26**; CI archive SHA-256 `48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6` |
-| Blood source/dependency revision | `bf43f73334455d91990298cf84261002121e2ac1` |
+| Blood HTTP/HTML/TLS source/dependency revision | `bf43f73334455d91990298cf84261002121e2ac1` |
+| Native SQLite restore source/dependency revision | `503fdf0a4da293164a253af5737c35bdd399e58b` |
 | Blood standard-library store | vintage `33f2e756` reported by the validated 0.0.26 archive |
 | Native build tools | Clang **16+** and `wasm-ld`; the validated research setup used Clang/LLD 22.1.8 |
 | Radiance baseline | **2.14.0**, commit `9de96b5faed138c869a36611e8f269d229454c4c`, plugin ABI **54** |
 | radiance-ktq baseline | `ktq-2.14.0-r0.7.16`, commit `e0ac0dfb6d2efb089a23fad33bab7986038bdb35` |
 
-`workspace.blood` selects Blood toolchain 0.0.26. `package.lock` pins the external HTTP/HTML/SQL/TLS packages. Keep `BLOOD_DB` and `BLOOD_PKG_CACHE` outside the checkout so generated compiler state does not become project state. The verification commands are run with `BLOOD_OFFLINE=1` and `BLOOD_TOOLCHAIN_AUTO=0` after the locked packages have been fetched once.
+`workspace.blood` selects Blood toolchain 0.0.26. `package.lock` pins the external HTTP/HTML/SQL/TLS packages; native SQLite restore requires the `503fdf0a4da293164a253af5737c35bdd399e58b` entries for `bsqlite`, `sql`, and `sql.sqlite`. Keep `BLOOD_CACHE_DIR`, `BLOOD_DB`, and `BLOOD_PKG_CACHE` outside the checkout so generated compiler state does not become project state. The verification commands are run with `BLOOD_OFFLINE=1` and `BLOOD_TOOLCHAIN_AUTO=0` after the locked packages have been fetched once.
+
+The native restore commit is currently local to the research Blood clone because upstream push access is denied. A clean CI fetch requires publishing that branch or selecting an approved fork/upstream revision; the local canonical cache is only a verification aid, not a published release pin.
 
 ## 3. Data directory and service identity
 
@@ -37,7 +40,7 @@ sudo install -d -o radyard -g radyard /var/lib/radyard
 sudo install -d -o radyard -g radyard /var/cache/radyard
 ```
 
-Set `RADYARD_DATA_DIR=/var/lib/radyard` for the preflight disk-space check. Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. Default app composition roots use volatile/in-memory domain runtimes, so setting this variable does **not** claim that all state is durable or that migrations have been applied. Restore durable composition is separately opt-in with `RADYARD_RESTORE_DURABLE=1`; the public `RestoreInitializer` creates and recovers the journal before `DurableRuntime` loads. `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` can override the default paths below `RADYARD_DATA_DIR`. Other domain runtimes remain volatile.
+Set `RADYARD_DATA_DIR=/var/lib/radyard` for the preflight disk-space check. Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. Default app composition roots use volatile/in-memory domain runtimes, so setting this variable does **not** claim that all state is durable or that migrations have been applied. Restore durable composition is separately opt-in with `RADYARD_RESTORE_DURABLE=1`; the public `RestoreInitializer` creates and recovers the journal before `DurableRuntime` loads. `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` can override the default paths below `RADYARD_DATA_DIR`. Native SQLite mode additionally requires `RADYARD_RESTORE_SQLITE=1`, `RADYARD_RESTORE_SQLITE_DATABASE` for the dedicated live pool, and `RADYARD_RESTORE_SAVED_IMAGE` for a distinct saved standalone image source. Other domain runtimes remain volatile.
 
 ## 4. Localhost, reverse proxy, and TLS
 
@@ -100,11 +103,11 @@ Open `/backups` as a user with `ManageRestores`. The page and all backup mutatio
 
 - **Export** (`POST /backups/export`) downloads a versioned `radyard-backup` JSON archive. The response includes the archive checksum in `X-Radyard-Backup-Checksum`.
 - **Inspect** (`POST /backups/inspect`) accepts a padded standard-Base64 archive and validates its format, manifest, paths, entry checksums, metadata, and size without registering a snapshot.
-- **Import** (`POST /backups/import`) accepts Base64, an optional expected BLAKE3 checksum, and an absolute destination database path. A successful import validates and registers a snapshot; it does not claim that the restore has already run. Use the restore page or `radctl restore` for the separate restore state transition.
+- **Import** (`POST /backups/import`) accepts Base64, an optional expected BLAKE3 checksum, and an absolute saved standalone image source path. A successful import validates and registers a snapshot; it does not claim that the restore has already run. The composed Sqlite pool is the separate restore destination. Use the restore page or `radctl restore` for the separate restore state transition.
 
 The portable archive has a **128 MiB** cap and contains `database.sqlite` and `fragments.json` entries with BLAKE3 checksums. It is an online-backup envelope, not a raw WAL-file copy. The Base64 form is capped at 178,956,972 bytes before decoding. Archive and adapter errors remain typed and are shown as HTTP errors rather than successful fake restores.
 
-The default live server composes `UnsupportedRestoreAdapters`; therefore live export/import can fail with explicit unsupported/persistence errors even though deterministic fake composition tests exercise a complete export → inspect → import → restore round trip. With `RADYARD_RESTORE_DURABLE=1`, the server instead calls `RestoreInitializer.initialize()` before composing `DurableRuntime` with `FilesystemJournal` and `FilesystemArtifacts`. Participant, health-gate, and database-backup boundaries remain explicitly unsupported, and native `SqliteOnlineBackup.restore_image` remains unsupported.
+The default live server composes `UnsupportedRestoreAdapters`; therefore live export/import can fail with explicit unsupported/persistence errors even though deterministic fake composition tests exercise a complete export → inspect → import → restore round trip. With `RADYARD_RESTORE_DURABLE=1`, the server instead calls `RestoreInitializer.initialize()` before composing `DurableRuntime` with `FilesystemJournal` and `FilesystemArtifacts`. Participant, health-gate, and database-backup boundaries remain explicitly unsupported in that mode. Setting `RADYARD_RESTORE_SQLITE=1` as well selects a dedicated file-backed pool and native `SqliteOnlineBackup`; `RADYARD_RESTORE_SQLITE_DATABASE` and the distinct `RADYARD_RESTORE_SAVED_IMAGE` paths are required to differ. Native restore reads the saved image and replaces the active pool connection through `restore_bytes`, then checks `integrity_check`; it does not raw-copy the live WAL main file. Configured WAL readers return `BackupError.Busy`, and in-memory or older SQLite layers retain `BackupError.Unsupported`.
 
 ## 7. `radctl` limitations
 
@@ -122,16 +125,16 @@ radctl [--simulated] backup inspect BACKUP_PATH
 radctl [--simulated] backup import BACKUP_PATH DATABASE_PATH [--checksum CHECKSUM]
 ```
 
-The default composition uses the volatile restore runtime with explicit unsupported participant, health-gate, database-backup, and artifact-store adapters. `--simulated` selects the deterministic in-memory fake and prints a simulated/volatile warning. Portable archive workflows are available through both the web façade and the `radctl backup` commands. Default state does not survive the process, and native `restore_image` remains unsupported.
+The default composition uses the volatile restore runtime with explicit unsupported participant, health-gate, database-backup, and artifact-store adapters. `--simulated` selects the deterministic in-memory fake and prints a simulated/volatile warning. Portable archive workflows are available through both the web façade and the `radctl backup` commands. Default state does not survive the process, and native `restore_image` remains unsupported in that default mode.
 
-Durable app selection is opt-in with `RADYARD_RESTORE_DURABLE=1`. Blood 0.0.26 restricts `radyard.restore.internal` to the restore package subtree, so the public `RestoreInitializer` service provides the pre-initialization boundary. `FilesystemJournal.initialize()` migrates, loads, recovers, and saves before `DurableRuntime` is provided. Set `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` to absolute paths, or use defaults below `RADYARD_DATA_DIR`. Initialization failures produce typed, nonzero results. Fresh-data-directory, reopen, recovery, and tamper tests cover this path; participant, health-gate, database-backup, and native restore adapters remain explicitly unsupported.
+Durable app selection is opt-in with `RADYARD_RESTORE_DURABLE=1`. Blood 0.0.26 restricts `radyard.restore.internal` to the restore package subtree, so the public `RestoreInitializer` service provides the pre-initialization boundary. `FilesystemJournal.initialize()` migrates, loads, recovers, and saves before `DurableRuntime` is provided. Set `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` to absolute paths, or use defaults below `RADYARD_DATA_DIR`. Initialization failures produce typed, nonzero results. Fresh-data-directory, reopen, recovery, and tamper tests cover this path; participant, health-gate, and database-backup adapters remain explicitly unsupported in non-SQL durable mode. Native SQLite restore additionally requires `RADYARD_RESTORE_SQLITE=1`, a dedicated `RADYARD_RESTORE_SQLITE_DATABASE`, and a distinct `RADYARD_RESTORE_SAVED_IMAGE`; identical paths fail with `InvalidInput`. The real lockfile and adapter source must pin `503fdf0a4da293164a253af5737c35bdd399e58b`.
 
 ## 8. Known production gates
 
 Do not promote this pre-release to `main` until the following are addressed and the complete `make verify` gate plus user approval pass:
 
 - Validate durable app initialization and recovery under real concurrent writers and power loss; deterministic fresh/reopen/tamper tests do not replace host validation.
-- Compose and validate live snapshot participants, SQLite online-backup, filesystem, artifact, and native `restore_image` adapters. The package-level online export/write/verify adapter exists, but native restore remains unsupported.
+- Compose and validate live snapshot participants, health-gate, filesystem, artifact, and a real application SQL pool. The native SQLite export/write/verify/restore adapter exists in explicit opt-in mode, but default app roots retain unsupported adapters. Validate configured-reader `Busy` behavior, active transactions, failure atomicity, and the required `503fdf0a4da293164a253af5737c35bdd399e58b` source pin on the production host.
 - Validate the 128 MiB backup cap, writer contention, active transactions, power-loss recovery, retention, and real SQLite databases.
 - Compose and test live Hugging Face, gateway transport/hash, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
 - Validate Radiance, ROCm, AMD GPU, plugin ABI, and model requests on the supported host baseline; this environment has no exposed KFD/DRI hardware.

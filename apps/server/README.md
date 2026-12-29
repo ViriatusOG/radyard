@@ -27,7 +27,16 @@ Startup calls the public `RestoreInitializer.initialize()` in an outer scope bef
 in an inner scope, so migration and interrupted-operation recovery happen before the runtime loads its state.
 Initialization failures propagate as a nonzero startup result. The durable root composes `FilesystemJournal` and
 `FilesystemArtifacts`, while participant, health-gate, and database-backup boundaries remain explicitly
-unsupported. The default root remains volatile, and native `SqliteOnlineBackup.restore_image` remains unsupported.
+unsupported. The default root remains volatile, and native `SqliteOnlineBackup.restore_image` remains unsupported in that mode.
+
+Native SQLite restore is a second, explicit opt-in: set `RADYARD_RESTORE_SQLITE=1` in addition to
+`RADYARD_RESTORE_DURABLE=1`. Configure the dedicated pool with `RADYARD_RESTORE_SQLITE_DATABASE` and
+the distinct saved standalone image source with `RADYARD_RESTORE_SAVED_IMAGE`; defaults are below
+`RADYARD_DATA_DIR`, and identical paths are rejected before journal initialization. The native branch
+composes a file-backed `sql.sqlite.Open` pool and `SqliteOnlineBackup`, while participant and health-gate
+adapters remain unsupported. Restore uses the connection-replacing `restore_bytes` path and an
+`integrity_check`; configured WAL readers return `BackupError.Busy`. The real lockfile and adapter
+source must pin Blood commit `503fdf0a4da293164a253af5737c35bdd399e58b`.
 
 Build with the pinned Blood 0.0.26 compiler and Clang/LLD. On a host without system argon2, supply the
 existing library through `LIBRARY_PATH` and `LD_LIBRARY_PATH` (the research-local probe uses

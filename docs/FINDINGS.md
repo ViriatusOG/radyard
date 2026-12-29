@@ -253,3 +253,15 @@ Options requiring user selection:
 1. **Blood native restore spike:** add a native restore primitive and pool integration, update source/toolchain pins, and test WAL round trips, contention, readers, schema changes, and failure atomicity.
 2. **Explicit offline restore:** stage and verify an image, atomically replace the database while the application is stopped, reopen it, and document that no online active-pool restore is claimed.
 3. **Retain the unsupported boundary:** keep `BackupError.Unsupported` until upstream Blood provides the required primitive; do not substitute a raw copy or claim online restore.
+
+## Native SQLite restore integration checkpoint
+
+The completed native spike is preserved in `packages/restore/sqlite` and `.research/src/blood`; this integration does not edit either. The real `package.lock` and adapter manifests pin `bsqlite`, `sql`, and `sql.sqlite` to `503fdf0a4da293164a253af5737c35bdd399e58b`, and verification uses the populated canonical offline cache rather than a regenerated lockfile.
+
+The Blood commit is local on branch `radyard-sqlite-restore`; `anomalyco/blood` denied push access to `ViriatusOG`. Clean hosted CI therefore remains blocked until the branch is published or an approved fork/upstream pin is supplied.
+
+The public `database_path` contract now explicitly names a saved standalone image source. The composed `sql.sqlite.Sqlite` pool is the restore destination, so capture and import no longer imply that the live WAL main file is the image path. Server and radctl native mode requires both `RADYARD_RESTORE_DURABLE=1` and `RADYARD_RESTORE_SQLITE=1`, with `RADYARD_RESTORE_SQLITE_DATABASE` and a distinct `RADYARD_RESTORE_SAVED_IMAGE`; identical paths fail with `InvalidInput` before journal initialization. Default volatile and non-SQL durable roots retain their existing unsupported adapters.
+
+Native `SqliteOnlineBackup.restore_image` reads the saved image and restores it into the active pool through connection-replacing `restore_bytes`, followed by `integrity_check`. It does not raw-copy the live WAL main file or claim SQLite's online backup API. Configured WAL readers return `BackupError.Busy`; in-memory and older SQLite layers retain `BackupError.Unsupported`. Participant and health-gate adapters remain unsupported, and no real GPU, browser E2E, external live adapter, portable packaging, power-loss, or production approval is claimed.
+
+Final real-lockfile verification passed `blood check --offline`, the architecture check, scoped restore/app tests, and the full offline `make verify` gate with 182/182 tests (153 executed, 29 cached). Native Blood restore tests passed 5/5 and Radyard adapter tests passed 5/5. Native radctl and server startup smoke checks passed, including rejection of identical live and saved paths. The checkpoint is ready for final commit and approval; clean hosted CI still awaits publication of the Blood branch.

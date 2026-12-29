@@ -21,12 +21,31 @@ pub fn main() -> u8 {
                         UnsupportedHealthGateRegistry,
                         UnsupportedDatabaseBackup,
                     } {
-                        initialize_durable_restore()?
+                    if sqlite_requested() { validate_sqlite_paths()? }
+                    initialize_durable_restore()?
+                    if sqlite_requested() {
+                        try {
+                            provide {
+                                sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
+                                radyard.restore.sqlite.SqliteOnlineBackup,
+                                radyard.restore.runtime.DurableRuntime,
+                            } {
+                                std.sys.Stdio.eprintln("radctl: native SQLite restore enabled; saved image=${saved_image_path()}")
+                                execute(command)?
+                            }
+                        } catch {
+                            _ => {
+                                std.sys.Stdio.eprintln("radctl: native SQLite composition failed")
+                                1
+                            }
+                        }
+                    } else {
                         provide { radyard.restore.runtime.DurableRuntime } {
                             std.sys.Stdio.eprintln("radctl: durable journal enabled; live host restore adapters remain unsupported")
                             execute(command)?
                         }
                     }
+                }
                 } catch {
                     std.sys.IoError { .. } => 1,
                     error => return report_error("durable initialization failed", error),

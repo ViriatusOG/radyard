@@ -15,8 +15,8 @@ durable.
 
 The journal is a filesystem implementation, not a SQL migration runner. The SQL files under
 `runtime/migrations` remain available for a future SQL journal adapter. Native SQLite
-`restore_image` remains explicitly `BackupError.Unsupported`; no live hardware or external
-participant behavior is claimed by these adapters.
+Native SQLite `restore_image` is provided separately by `radyard.restore.sqlite`; this package only
+provides journal and artifact adapters. No live hardware or external participant behavior is claimed.
 
 `RestoreInitializer.initialize()` performs migrate, load, interrupted-operation recovery, and save
 before an application provides `DurableRuntime`. Tests cover fresh data directories, reopen,

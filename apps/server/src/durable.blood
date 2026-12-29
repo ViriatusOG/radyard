@@ -19,10 +19,61 @@ pub fn durable_artifact_root() -> str needs { std.sys.Env } {
         ?? std.path.join(data_dir(), "restore-artifacts")
 }
 
+/// Native SQLite restore requires both durable mode and an explicit SQL opt-in.
+pub fn sqlite_requested() -> bool needs { std.sys.Env } {
+    (std.sys.Env.var("RADYARD_RESTORE_SQLITE") ?? "0".clone()) == "1"
+}
+
+pub fn sqlite_database_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_RESTORE_SQLITE_DATABASE")
+        ?? std.path.join(data_dir(), "restore.sqlite")
+}
+
+/// Saved standalone image source. It must differ from the active pool path.
+pub fn saved_image_path() -> str needs { std.sys.Env } {
+    std.sys.Env.var("RADYARD_RESTORE_SAVED_IMAGE")
+        ?? std.path.join(data_dir(), "restore-images/saved.db")
+}
+
+pub fn validate_sqlite_paths()
+    needs { std.sys.Env }
+    fails { radyard.restore.api.v1.RestoreError } {
+    let saved = saved_image_path()
+    let live = sqlite_database_path()
+    if !saved.starts_with("/") || !live.starts_with("/") || saved.len() == 0u64 || live.len() == 0u64 || saved == live {
+        fail radyard.restore.api.v1.RestoreError.InvalidInput
+    }
+}
+
 /// Initialize and recover the journal before the inner DurableRuntime scope loads it.
 pub fn initialize_durable_restore()
     needs { radyard.restore.api.v1.RestoreInitializer }
     fails { radyard.restore.api.v1.RestoreError } {
     let _recovered: Vec<radyard.restore.api.v1.RestoreOperation> = radyard.restore.api.v1.RestoreInitializer.initialize()?
     ()
+}
+
+/// Native-only façade adapter. Default and simulated compositions do not include this layer.
+pub layer NativeRestoreCompositionRoot: radyard.app.api.v1.AppApi
+    needs { radyard.app.api.v1.AppApi, std.sys.Env } {
+    fn create_snapshot(
+        request: radyard.app.api.v1.SnapshotRequest,
+    ) -> radyard.app.api.v1.RestorePoint fails { radyard.app.api.v1.RestoreError } {
+        let adjusted: radyard.app.api.v1.SnapshotRequest = request;
+        adjusted.database_path = saved_image_path();
+        radyard.app.api.v1.AppApi.create_snapshot(adjusted) catch {
+            error => fail error,
+        }
+    }
+
+    fn import_backup(
+        request: radyard.app.api.v1.BackupImportRequest,
+    ) -> radyard.app.api.v1.BackupImportResult fails { radyard.app.api.v1.BackupError } {
+        let adjusted: radyard.app.api.v1.BackupImportRequest = request;
+        adjusted.database_path = saved_image_path();
+        radyard.app.api.v1.AppApi.import_backup(adjusted) catch {
+            error => fail error,
+        }
+    }
+    ..
 }

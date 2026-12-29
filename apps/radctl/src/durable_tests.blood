@@ -18,6 +18,28 @@ priv fn durable_request() -> radyard.restore.api.v1.SnapshotRequest {
     }
 }
 
+priv layer DurableStatusRestoreService: radyard.restore.api.v1.RestoreService
+    needs { radyard.restore.api.v1.RestoreService } {
+    fn persistence() -> radyard.restore.api.v1.PersistenceStatus { .Durable }
+    ..
+}
+
+priv fn durable_snapshot_args() -> SnapshotArgs {
+    SnapshotArgs {
+        app_version: "1",
+        engine_commit: "app-durable-commit",
+        engine_build_dir: "/build/app-durable",
+        rocm_version: "rocm",
+        compiler_version: "compiler",
+        kernel_version: "kernel",
+        generated_config: "",
+        handwritten_config: "",
+        presets: [],
+        model_revisions: [],
+        database_path: "/live.db",
+    }
+}
+
 test "app durable initialization precedes runtime and persists across reopen" {
     provide { std.sys.MemFs, radyard.restore.filesystem.FilesystemJournal("/journal/app-durable.json") } {
         initialize_durable_restore()?
@@ -54,5 +76,44 @@ test "app durable startup propagates initializer failure" {
         let error: Option<radyard.restore.api.v1.RestoreError> =
             (try initialize_durable_restore()).err()
         assert error == .Some(.PersistenceUnsupported)
+    }
+}
+
+test "native SQLite snapshot uses the distinct saved image path" {
+    provide {
+        std.sys.Clock.Fixed,
+        std.sys.Env.Test,
+        radyard.restore.fake.Fake,
+        DurableStatusRestoreService,
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+    } {
+        std.sys.Env.Test.set("RADYARD_RESTORE_SQLITE", "1");
+        std.sys.Env.Test.set("RADYARD_RESTORE_SQLITE_DATABASE", "/live.db");
+        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "/saved.db");
+        let code = run_snapshot(durable_snapshot_args())?;
+        assert code == 0u8;
+        let writes = radyard.restore.fake.BackupControl.writes();
+        assert writes.len() == 1u64 && writes[0] == "/saved.db";
+    }
+}
+
+test "native SQLite rejects identical live and saved paths" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("RADYARD_RESTORE_SQLITE_DATABASE", "/same.db");
+        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "/same.db");
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try validate_sqlite_paths()).err()
+        assert error == .Some(.InvalidInput)
+    }
+}
+
+test "native SQLite rejects relative saved image paths" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("RADYARD_RESTORE_SQLITE_DATABASE", "/live.db");
+        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "relative.db");
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try validate_sqlite_paths()).err()
+        assert error == .Some(.InvalidInput)
     }
 }

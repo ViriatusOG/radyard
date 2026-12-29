@@ -78,3 +78,13 @@ test "server durable startup propagates initializer failure" {
         }
     }
 }
+
+test "server native SQLite rejects relative saved image paths" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("RADYARD_RESTORE_SQLITE_DATABASE", "/live.db");
+        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "relative.db");
+        let error: Option<radyard.restore.api.v1.RestoreError> =
+            (try validate_sqlite_paths()).err()
+        assert error == .Some(.InvalidInput)
+    }
+}

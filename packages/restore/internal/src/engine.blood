@@ -35,7 +35,8 @@ priv fn health_passed(checks: Vec<radyard.restore.api.v1.HealthCheck>) -> bool {
     true
 }
 
-/// Capture, validate, online-export, durably write, and reopen-verify one snapshot.
+/// Capture, validate, online-export, save to the manifest's standalone image path, and
+/// reopen-verify one snapshot. The active Sqlite pool is never overwritten by write_image.
 pub fn capture_snapshot(
     mut state: RestoreState,
     request: radyard.restore.api.v1.SnapshotRequest,

@@ -87,8 +87,38 @@ test "SQLite adapter rejects an image above 128 MiB before writing" {
     }
 }
 
+test "SQLite native restore restores a saved image into the active pool" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.tasks.Tasks = std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("radyard-restore-sqlite-restore")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let root = std.r#test.TempDir.path(dir)
+        let db_path = std.path.join(root, "source.db")
+        let saved_path = std.path.join(root, "saved.db")
+        provide {
+            std.sys.Clock.Fixed,
+            sql.sqlite.Open(db_path, readers: 0u64, busy_ms: 0u64),
+            SqliteOnlineBackup,
+        } {
+            sql.exec_script("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
+            let _ = sql.exec("INSERT INTO items(name) VALUES ('saved')", [])?
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            let image = radyard.restore.api.v1.DatabaseBackup.export_image()?
+            radyard.restore.api.v1.DatabaseBackup.write_image(saved_path, image)?
+            let _ = sql.exec("INSERT INTO items(name) VALUES ('mutated')", [])?
+            radyard.restore.api.v1.DatabaseBackup.restore_image(saved_path)?
+            assert sql.scalar<i64>("SELECT count(*) FROM items", [])? == 1i64
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+            radyard.restore.api.v1.DatabaseBackup.verify_image(saved_path)?
+        }
+        provide { std.sys.Clock.Fixed, sql.sqlite.Open(db_path, .{}) } {
+            assert sql.scalar<i64>("SELECT count(*) FROM items", [])? == 1i64
+        }
+    }
+}
+
 test "SQLite native restore remains explicitly unsupported" {
-    provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, RetrySqlite, SqliteOnlineBackup } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, RetrySqlite, SqliteOnlineBackup } {
+        std.sys.Fs.write("/unused", [1u8])?
         let error: Option<radyard.restore.api.v1.BackupError> =
             (try radyard.restore.api.v1.DatabaseBackup.restore_image("/unused")).err()
         assert error == .Some(.Unsupported)

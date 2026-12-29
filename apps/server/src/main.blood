@@ -2460,19 +2460,40 @@ pub fn main() -> u8 {
                     SysfsPciInventory,
                     radyard.restore.filesystem.FilesystemJournal(durable_journal_path()),
                 } {
+                    if sqlite_requested() { validate_sqlite_paths()? }
                     initialize_durable_restore()?
-                    provide {
-                        radyard.restore.runtime.DurableRuntime,
-                        radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
-                        CompositionRoot,
-                    } {
-                        if run_preflight_root() {
-                            std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
-                            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                            radyard.web.runtime.serve(8080)
-                        } else {
-                            std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
-                            2
+                    if sqlite_requested() {
+                        provide {
+                            sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
+                            radyard.restore.sqlite.SqliteOnlineBackup,
+                            radyard.restore.runtime.DurableRuntime,
+                            radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
+                            CompositionRoot,
+                            NativeRestoreCompositionRoot,
+                        } {
+                            if run_preflight_root() {
+                                std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal and native SQLite enabled")
+                                std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                                radyard.web.runtime.serve(8080)
+                            } else {
+                                std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                                2
+                            }
+                        }
+                    } else {
+                        provide {
+                            radyard.restore.runtime.DurableRuntime,
+                            radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
+                            CompositionRoot,
+                        } {
+                            if run_preflight_root() {
+                                std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
+                                std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
+                                radyard.web.runtime.serve(8080)
+                            } else {
+                                std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
+                                2
+                            }
                         }
                     }
                 }

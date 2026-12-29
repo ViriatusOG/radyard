@@ -53,7 +53,17 @@ scope, so migration and recovery happen before the runtime loads its state.
 Initialization failures propagate as typed, nonzero command results. The durable
 root composes filesystem journal/artifact adapters and retains explicit
 unsupported participant, health-gate, and database-backup adapters. Native
-`SqliteOnlineBackup.restore_image` remains unsupported.
+`SqliteOnlineBackup.restore_image` remains unsupported in that mode.
+
+Native SQLite restore additionally requires `RADYARD_RESTORE_SQLITE=1`. Set
+`RADYARD_RESTORE_SQLITE_DATABASE` to the dedicated live pool path and
+`RADYARD_RESTORE_SAVED_IMAGE` to a different saved standalone image source path;
+defaults are below `RADYARD_DATA_DIR`, and identical paths are rejected. Snapshot
+and import callers use the saved image path only in this native mode, while default
+volatile and simulated commands retain their existing path behavior. The native
+branch composes a file-backed SQL pool and restores through connection replacement
+and `integrity_check`; configured WAL readers return `BackupError.Busy`. The real
+lockfile and adapter source must pin Blood commit `503fdf0a4da293164a253af5737c35bdd399e58b`.
 
 ## Exit codes
 
