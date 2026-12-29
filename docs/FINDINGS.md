@@ -238,3 +238,18 @@ The release-gate run passed the full offline `make verify` command with Blood 0.
 The continuation checkpoint adds the public `RestoreInitializer` service and implements it with `FilesystemJournal`. Migration, loading, interrupted-operation recovery, and persistence occur before `DurableRuntime` loads. Server and `radctl` select this path explicitly with `RADYARD_RESTORE_DURABLE=1`; their default volatile roots and unsupported host adapters remain unchanged. Filesystem artifact storage is composed in durable mode, but live participant, health-gate, database-backup, and native `restore_image` behavior remains unsupported.
 
 The continuation run passed the full offline `make verify` command with Blood 0.0.26: architecture check OK, `blood check` OK, and 176/176 tests passed. Scoped server/radctl tests passed 24/24. Server and `radctl` builds succeeded; default and durable smoke checks returned the expected volatile/durable status and health responses, while an invalid durable journal produced a typed startup failure. No real GPU, browser E2E, external live adapter, portable packaging, power-loss, or production approval is claimed.
+
+## Native SQLite restore research update
+
+Read-only research inspected the existing restore adapter/tests and Blood 0.0.26 plus the pinned `bf43f73334455d91990298cf84261002121e2ac1` source. No files or install scripts were changed during that research.
+
+- The workspace names Blood `0.0.26`, while the lockfile pins the later development commit. That commit contains `Sqlite.export_bytes`, which the release migration identifies as a 0.0.27 addition; strict `v0.0.26` does not contain it. This discrepancy remains a toolchain/source-pin production gate.
+- The inspected source exposes export but no restore/import operation on an already-composed file-backed `sql.sqlite` pool. `bsqlite.Database.open_memory` imports into a private memory pager, not an existing file-backed WAL database.
+- The C compatibility shim explicitly reports that `sqlite3_backup_init` and the related online backup API are unsupported. Raw-writing an exported standalone image over a live WAL main file would not reconcile existing WAL/SHM state or reader snapshots.
+- The current engine passes the same manifest database path to `write_image`, `verify_image`, and `restore_image`, so any implementation must first define whether that path is the saved image, the live destination, or both.
+
+Options requiring user selection:
+
+1. **Blood native restore spike:** add a native restore primitive and pool integration, update source/toolchain pins, and test WAL round trips, contention, readers, schema changes, and failure atomicity.
+2. **Explicit offline restore:** stage and verify an image, atomically replace the database while the application is stopped, reopen it, and document that no online active-pool restore is claimed.
+3. **Retain the unsupported boundary:** keep `BackupError.Unsupported` until upstream Blood provides the required primitive; do not substitute a raw copy or claim online restore.
