@@ -11,6 +11,8 @@ Options:
   --prefix PATH       Installation prefix (default: $HOME/.local)
   --data-dir PATH     Runtime data directory (default: $HOME/.local/share/radyard)
   --blood PATH        Blood 0.0.26 executable (default: $BLOOD or blood on PATH)
+  --upgrade           Upgrade an existing installation without deleting data
+  --bundle-argon2     Bundle libargon2 and use prefix-relative launchers
   --offline           Skip package fetching; require a populated cache
   -h, --help          Show this help
 
@@ -26,6 +28,8 @@ prefix="$HOME/.local"
 data_dir="$HOME/.local/share/radyard"
 blood="${BLOOD:-}"
 offline=0
+upgrade=0
+bundle_argon2=0
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -43,6 +47,14 @@ while [ "$#" -gt 0 ]; do
       [ "$#" -ge 2 ] || { printf 'error: --blood requires a path\n' >&2; exit 2; }
       blood=$2
       shift 2
+      ;;
+    --upgrade)
+      upgrade=1
+      shift
+      ;;
+    --bundle-argon2)
+      bundle_argon2=1
+      shift
       ;;
     --offline)
       offline=1
@@ -108,6 +120,17 @@ case "$data_dir" in
   *) printf 'error: --data-dir must be an absolute path\n' >&2; exit 2 ;;
 esac
 
+if [ "$upgrade" -eq 1 ]; then
+  if [ ! -d "$data_dir" ]; then
+    printf 'error: --upgrade requires an existing data directory: %s\n' "$data_dir" >&2
+    exit 2
+  fi
+  if [ ! -x "$prefix/bin/radyard-server" ] && [ ! -x "$prefix/lib/radyard/bin/radyard-server" ]; then
+    printf 'error: --upgrade requires an existing Radyard installation at %s\n' "$prefix" >&2
+    exit 1
+  fi
+fi
+
 cache_root="${XDG_CACHE_HOME:-$HOME/.cache}/radyard"
 export BLOOD_CACHE_DIR="${BLOOD_CACHE_DIR:-$cache_root/compiler}"
 export BLOOD_DB="${BLOOD_DB:-$cache_root/db}"
@@ -128,7 +151,36 @@ if [ -n "${ARGON2_LIB_DIR:-}" ]; then
   esac
 fi
 
-mkdir -p "$prefix/bin" "$data_dir"
+if [ "$bundle_argon2" -eq 1 ]; then
+  if [ -z "${ARGON2_LIB_DIR:-}" ]; then
+    printf 'error: --bundle-argon2 requires ARGON2_LIB_DIR with libargon2.so.1\n' >&2
+    exit 1
+  fi
+  if [ ! -f "$ARGON2_LIB_DIR/libargon2.so.1" ]; then
+    printf 'error: Argon2 runtime not found: %s/libargon2.so.1\n' "$ARGON2_LIB_DIR" >&2
+    exit 1
+  fi
+fi
+
+if [ "$bundle_argon2" -eq 1 ]; then
+  runtime_dir="$prefix/lib/radyard"
+  install_bin_dir="$runtime_dir/bin"
+else
+  runtime_dir=""
+  install_bin_dir="$prefix/bin"
+fi
+
+mkdir -p "$prefix/bin" "$data_dir" "$install_bin_dir"
+staging=$(mktemp -d "$prefix/.radyard-install.XXXXXX")
+cleanup() {
+  rm -rf -- "$staging"
+}
+trap cleanup EXIT
+mkdir -p "$staging/bin"
+if [ "$bundle_argon2" -eq 1 ]; then
+  mkdir -p "$staging/lib"
+  cp "$ARGON2_LIB_DIR/libargon2.so.1" "$staging/lib/libargon2.so.1"
+fi
 
 if [ "$offline" -eq 0 ]; then
   printf 'Fetching locked Blood packages...\n'
@@ -137,17 +189,51 @@ fi
 
 export BLOOD_OFFLINE=1
 printf 'Building Radyard binaries...\n'
-"$blood" --db "$BLOOD_DB" build --offline radyard.preflight.main -o "$prefix/bin/preflight"
-"$blood" --db "$BLOOD_DB" build --offline radyard.server.main -o "$prefix/bin/radyard-server"
-"$blood" --db "$BLOOD_DB" build --offline radyard.radctl.main -o "$prefix/bin/radctl"
-chmod 0755 "$prefix/bin/preflight" "$prefix/bin/radyard-server" "$prefix/bin/radctl"
+"$blood" --db "$BLOOD_DB" build --offline radyard.preflight.main -o "$staging/bin/preflight"
+"$blood" --db "$BLOOD_DB" build --offline radyard.server.main -o "$staging/bin/radyard-server"
+"$blood" --db "$BLOOD_DB" build --offline radyard.radctl.main -o "$staging/bin/radctl"
+chmod 0755 "$staging/bin/preflight" "$staging/bin/radyard-server" "$staging/bin/radctl"
+
+# Build in a staging directory so a failed upgrade leaves the previous binaries
+# in place. The data directory is never removed or recreated by the upgrade.
+if [ "$bundle_argon2" -eq 1 ]; then
+  mkdir -p "$runtime_dir/lib"
+  cp "$staging/lib/libargon2.so.1" "$runtime_dir/lib/libargon2.so.1"
+fi
+for binary in preflight radyard-server radctl; do
+  mv -f "$staging/bin/$binary" "$install_bin_dir/$binary"
+done
+
+write_launcher() {
+  name=$1
+  launcher="$prefix/bin/$name"
+  {
+    printf '%s\n' '#!/usr/bin/env bash' 'set -e'
+    printf '%s\n' 'prefix=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)'
+    printf '%s\n' 'export LD_LIBRARY_PATH="$prefix/lib/radyard${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"'
+    printf 'exec "$prefix/lib/radyard/bin/%s" "$@"\n' "$name"
+  } > "$launcher"
+  chmod 0755 "$launcher"
+}
+if [ "$bundle_argon2" -eq 1 ]; then
+  for binary in preflight radyard-server radctl; do
+    write_launcher "$binary"
+  done
+fi
 
 printf '\nInstalled Radyard in %s\n' "$prefix"
 printf 'Data directory: %s\n' "$data_dir"
+if [ "$upgrade" -eq 1 ]; then
+  printf 'Upgrade preserved the existing data directory.\n'
+fi
+if [ "$bundle_argon2" -eq 1 ]; then
+  printf 'Bundled libargon2 runtime: %s\n' "$runtime_dir/lib/libargon2.so.1"
+  printf 'Launchers in %s set LD_LIBRARY_PATH automatically.\n' "$prefix/bin"
+fi
 printf '\nStart the server with:\n'
 printf '  export RADYARD_PREFLIGHT_BIN="%s"\n' "$prefix/bin/preflight"
 printf '  export RADYARD_DATA_DIR="%s"\n' "$data_dir"
-if [ -n "${ARGON2_LIB_DIR:-}" ]; then
+if [ "$bundle_argon2" -eq 0 ] && [ -n "${ARGON2_LIB_DIR:-}" ]; then
   printf '  export LD_LIBRARY_PATH="%s"\n' "$LD_LIBRARY_PATH"
 fi
 printf '  "%s"\n' "$prefix/bin/radyard-server"

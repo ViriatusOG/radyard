@@ -14,14 +14,14 @@ BLOOD_PKG_CACHE ?= $(if $(XDG_CACHE_HOME),$(XDG_CACHE_HOME)/blood/pkgs,$(HOME)/.
 # The verify gate is offline and never asks Blood to download a toolchain.
 BLOOD_OFFLINE ?= 1
 BLOOD_TOOLCHAIN_AUTO ?= 0
-export BLOOD_CC BLOOD_WASM_LD BLOOD_DB BLOOD_PKG_CACHE BLOOD_OFFLINE BLOOD_TOOLCHAIN_AUTO
+export BLOOD BLOOD_CC BLOOD_WASM_LD BLOOD_DB BLOOD_PKG_CACHE BLOOD_OFFLINE BLOOD_TOOLCHAIN_AUTO
 
 BLOOD_GLOBAL := --db "$(BLOOD_DB)"
 ARCHITECTURE_ENTRY := tools/architecture_check/src/main.blood
 
-.PHONY: verify check-tools architecture-check blood-check blood-test
+.PHONY: verify check-tools architecture-check blood-check blood-test packaging-check package-audit installer-test browser-test
 
-verify: check-tools architecture-check blood-check blood-test
+verify: check-tools architecture-check blood-check blood-test packaging-check
 
 check-tools:
 	@command -v "$(BLOOD)" >/dev/null 2>&1 || { \
@@ -53,3 +53,25 @@ blood-test:
 	else \
 		echo "SKIP blood test: workspace.blood is not present yet"; \
 	fi
+
+# These checks use only shell and binutils; they do not add a target runtime
+# dependency. package-audit is run after binaries have been built.
+packaging-check:
+	@bash .github/scripts/check-production-assets.sh
+
+package-audit:
+	@if [ -z "$(RUNTIME_BINARIES)" ]; then \
+		echo "error: set RUNTIME_BINARIES to the built executable paths" >&2; exit 2; \
+	fi
+	@bash .github/scripts/audit-runtime.sh $(RUNTIME_BINARIES)
+
+installer-test:
+	@bash .github/scripts/test-installer.sh
+
+# Browser tests are deliberately separate from verify: Node/npm and a real
+# browser are development/CI tools, not target runtime requirements.
+browser-test:
+	@command -v node >/dev/null 2>&1 || { echo "error: Node is required only for browser-test" >&2; exit 1; }
+	@command -v npm >/dev/null 2>&1 || { echo "error: npm is required only for browser-test" >&2; exit 1; }
+	@npm ci --prefix .github/browser
+	@npm --prefix .github/browser test

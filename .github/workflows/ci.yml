@@ -74,6 +74,17 @@ jobs:
           set -euo pipefail
           blood pkg fetch
 
+      - name: Check production asset contracts
+        shell: bash
+        run: make packaging-check
+
+      - name: Test clean install and upgrade without data deletion
+        shell: bash
+        env:
+          BUNDLE_ARGON2: "1"
+          ARGON2_LIB_DIR: /usr/lib/x86_64-linux-gnu
+        run: bash .github/scripts/test-installer.sh
+
       - name: Verify without GPU or network
         shell: bash
         run: make verify
@@ -86,6 +97,14 @@ jobs:
           blood --db "$BLOOD_DB" build --offline radyard.preflight.main -o "$RUNNER_TEMP/radyard-build/preflight"
           blood --db "$BLOOD_DB" build --offline radyard.server.main -o "$RUNNER_TEMP/radyard-build/radyard-server"
           blood --db "$BLOOD_DB" build --offline radyard.radctl.main -o "$RUNNER_TEMP/radyard-build/radctl"
+
+      - name: Audit native runtime dependencies
+        shell: bash
+        run: |
+          bash .github/scripts/audit-runtime.sh --require-argon2 \
+            "$RUNNER_TEMP/radyard-build/preflight" \
+            "$RUNNER_TEMP/radyard-build/radyard-server" \
+            "$RUNNER_TEMP/radyard-build/radctl"
 
       - name: Smoke radctl simulated status
         shell: bash
