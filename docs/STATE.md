@@ -1,0 +1,60 @@
+# Radyard project state
+
+Last updated: 2026-12-29
+
+## Current phase
+
+Phase 0 — research checkpoint committed; awaiting user approval. Formal application `make verify` and production release gates remain.
+
+## Repository rules
+
+- GitHub repository: `https://github.com/ViriatusOG/radyard`.
+- Phase work, commits, and pushes belong on `next`; `main` is production-ready only and is never pushed or force-pushed directly.
+- Promotion from `next` to `main` requires a passing `make verify` and user approval of the phase/release.
+- Production tags use SemVer on `main`; `next` test builds use pre-release identifiers and do not bump release tags on every commit.
+- Internal `api/v1` interface versions and SQLite migration numbers are independent of app release versions.
+- The app updater remains configurable and defaults to the GitHub repository, or disabled until the first tagged release exists.
+
+## Done
+
+- Created the Radyard repository and preserved the supplied brief as `docs/BRIEF.md`.
+- Cloned Radiance 2.14.0 at `9de96b5faed138c869a36611e8f269d229454c4c`, radiance-ktq, and Blood into `.research/src/`.
+- Created local mirror clones under `.research/mirrors/` and source/release archives under `.research/releases/`.
+- Created checksum-verified local Blood 0.0.26 and radiance-ktq 2.14.0-r0.7.16 archives under `.research/releases/` without running an install script.
+- Downloaded and validated Forgejo's Radiance v2.14.0 tag archive and the KTQ gfx1201 release tarball/checksum/manifest.
+- Detected the host: Ubuntu 26.10, x86_64, AMD Ryzen 7 5800X, 16 threads; three AMD Navi 48 PCI devices are visible, but `/dev/kfd` and `/dev/dri` are absent in this environment.
+- Ran all required Blood guides successfully with the local Blood 0.0.26 binary.
+- Completed source-backed Radiance, radiance-ktq, and ROCm/OS compatibility research; reports are under `.research/`.
+- Completed the `ui.web` research: server-rendered HTML + HTMX is the recommended default; `ui.web` remains optional pending browser and portability verification.
+- Completed native Blood core probes with manually extracted Clang/LLD and libargon2: subprocess, SQLite, generic FFI, HTTP, and corrected argon2 hash/verify tests passed.
+- Passed focused native SQLite `export_bytes` backup and real loopback SSE/WebSocket gate probes; `VACUUM INTO` and `ATTACH` correctly returned unsupported-usage errors.
+- Consolidated the release-gate report with backup size/contention qualifications and cleartext-only network limitations.
+- Passed clean-upstream native full suites: YAML 27/27 and diff 25/25, both exit 0.
+- Committed the Phase 0 research checkpoint on `next`.
+
+## Next
+
+- Await user approval of the Phase 0 checkpoint and Blood recommendation.
+- After approval, start Phase 1 architecture, UI mockups, workspace skeleton, CI, and fakes; do not promote to `main` without `make verify` and approval.
+
+## User confirmation
+
+- Confirmed the detected Ubuntu 26.10 / Ryzen 7 5800X / AMD Navi 48 host details on 2026-12-29.
+- Selected Ubuntu 24.04 LTS as the older release to support.
+
+## Decisions and why
+
+- Research clones and mirrors live under `.research/`, which is gitignored so large offline sources do not pollute the project commit.
+- No Docker, Node/npm runtime, install script, or data deletion has been used in Phase 0. One approved sudo Clang/LLD installation was attempted but failed because the container has `no new privileges` enabled.
+- Phase 0 will stop for user approval before architecture, mockups, or application code.
+
+## Known gaps
+
+- Blood was not initially on `PATH`; the checksum-verified manual archive install avoided an install script. No installer-script approval is currently pending.
+- No GPU is visible to this execution environment, so hardware validation remains pending.
+- `libargon2` is not installed system-wide or visible through `pkg-config`; locally extracted Ubuntu packages passed the corrected native hash/verify probe. Target-host packaging remains a release gate.
+- System Clang 16+ and `wasm-ld` are absent. The approved `sudo apt-get update && sudo apt-get install -y clang lld` command failed with `sudo: The "no new privileges" flag is set, which prevents sudo from running as root.` Research-local Clang/LLD 22.1.8 enabled the Wasm and native probes; the target toolchain still needs to be pinned.
+- AMD's cited matrices do not list Ubuntu 26.10 for Radiance's documented ROCm versions. Ubuntu 24.04.5 + HWE 7.0 + exact ROCm 10.1.0 is the preferred conditional baseline; hardware validation is still required.
+- Blood recommendation: conditional GO for a time-boxed spike; production NO-GO until matching toolchain, portability, and application/browser gates pass. Native backup and streaming probes passed with documented qualifications.
+- GitHub push access is not verified: `git ls-remote --heads origin` failed with `fatal: could not read Username for 'https://github.com': No such device or address`, and the public repository URL returned HTTP 404. The remote is configured, but no push has been attempted.
+- The application has no `Makefile` or `make verify` target yet; formal phase exit and promotion remain pending the Phase 1 workspace/test skeleton.
