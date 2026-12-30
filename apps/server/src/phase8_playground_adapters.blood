@@ -15,6 +15,12 @@ priv struct PlaygroundWireCompletion {
     stream: bool
 }
 
+/// Replies are not streamed, so response headers may not arrive until generation finishes.
+/// Allow ten minutes for that, but still fail quickly when the engine is unreachable.
+pub fn playground_timeout() -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: 10_000u64, headers_ms: 600_000u64, total_ms: 600_000u64, idle_ms: 60_000u64 }
+}
+
 pub fn playground_payload(model: str, prompt: str, streaming: bool) -> str {
     std.json.encode(PlaygroundWireCompletion {
         model: model.clone()
@@ -99,7 +105,7 @@ pub layer ChatGateway: radyard.gateway.api.v1.ApiKeyHashService, radyard.gateway
         let response = http.Client.post(
             radiance_url("/v1/chat/completions", ""),
             http.ClientBody.Json { data: playground_payload(model, chat.messages[0].content, false) },
-            http.RequestOptions { max_response_bytes: .Some(4_194_304u64), timeout: .Some(http.ClientTimeout.default()) },
+            http.RequestOptions { max_response_bytes: .Some(4_194_304u64), timeout: .Some(playground_timeout()) },
         ) catch { _ => fail radyard.gateway.api.v1.GatewayError.Transport }
         let body = std.bytes.to_str(response.body) ?? fail radyard.gateway.api.v1.GatewayError.Transport
         radyard.gateway.api.v1.ProxyResponse {
