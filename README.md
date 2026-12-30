@@ -2,6 +2,33 @@
 
 Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server. This repository contains an integrated pre-release checkpoint on `next`; it is not a production release or an approved production deployment.
 
+## Screenshots
+
+These screenshots show the Radyard interface with simulated Radiance telemetry and a demo account.
+
+![Radyard Overview with VRAM, utilization, and temperature bars on each GPU card](docs/screenshots/overview.png)
+
+<details>
+<summary>Model monitor, live sessions, preset editor, and engine logs</summary>
+
+### Model monitor
+
+![Model monitor with KV and per-GPU memory, generation history, and expert placement](docs/screenshots/model-monitor.png)
+
+### Live sessions
+
+![Live sessions with active slots, queued requests, token counts, and KV usage](docs/screenshots/live-sessions.png)
+
+### Preset editor
+
+![Preset editor with GPU selection, tensor parallelism, and a per-GPU VRAM estimate](docs/screenshots/preset-editor.png)
+
+### Engine logs
+
+![Engine logs with search, severity filters, and copy controls](docs/screenshots/engine-logs.png)
+
+</details>
+
 ## Approved direction
 
 - Backend and tooling: Blood, with server-rendered HTML, native forms and embedded CSS as the default web approach. Blood `ui.web` remains optional.
@@ -19,6 +46,7 @@ Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server.
 - [Dependencies](docs/DEPENDENCIES.md)
 - [Installation and production gates](docs/INSTALL.md)
 - [Project state](docs/STATE.md)
+- [Feature audit](docs/FEATURE-AUDIT.md)
 
 ## Quick install
 
@@ -30,16 +58,16 @@ All phase work, commits, and pushes belong on `next`. `main` is production-ready
 
 ## What works on next
 
-Use a private, persistent directory for `RADYARD_DATA_DIR`. The first administrator, local users, roles and scoped permissions survive restarts in `accounts.json`. Sessions, audit entries, throttling counters, gateway keys and usage stay in memory.
+Use a private, persistent directory for `RADYARD_DATA_DIR`. Accounts, role grants, saved presets and gateway key hashes survive restarts. Web sessions and gateway usage counters stay in memory.
 
-1. Set `RADIANCE_URL` to your local Radiance server (default `http://127.0.0.1:8000`). Start Radyard using the installer’s printed commands.
-2. Open the loopback workspace on port 8080 and complete first-run setup. Overview requests health and fleet data. Load and unload use a single Radiance model ID.
-3. In **Settings → API keys & usage**, create a key limited to the model you want to use. Copy it once and note the revocation ID.
-4. Open **Playground**, enter that key and model, and send a message. The server accepts single-turn, non-streaming chat and forwards the message to Radiance. A standalone client-facing OpenAI API is still pending.
+1. Set `RADIANCE_URL` to your Radiance server. The default is `http://127.0.0.1:8000`. Start Radyard using the installer’s printed commands.
+2. Open the loopback workspace on port 8080 and complete first-run setup.
+3. Choose a configured model in **Overview**, or use **Load a saved preset** to review and apply a managed configuration on a host with the optional integration.
+4. Open **Playground**, choose the model, and send a message. Your signed-in account can use its allowed models. An API key is optional for chat and required for **Benchmarks**. The Playground supports single-turn, non-streaming chat.
 
 ## Workspace
 
-- **Overview** shows GPU memory and model activity. Enable the refresh control to poll every five seconds. Accounts with metrics permission can inspect reported context, KV cache, expert tiers and request slots. A slot is a scheduler position. Multiple requests can belong to one person.
+- **Overview** updates automatically while visible and shows VRAM, utilization, temperature and model activity. Pause updates under **Diagnostics**. Use **Model monitor** and **Live sessions** for KV usage, context, expert tiers and request slots when Radiance reports them. A slot represents an engine request.
 - **Models** searches public Hugging Face repositories. The optional host worker queues pinned RAD and GGUF files, verifies size and SHA-256 and adds verified files to the library. Set `HF_HUB_OFFLINE=1` to disable Hub access.
 - **Models → Presets** saves versions to `presets.json` under `RADYARD_DATA_DIR`. Choose GPUs by PCI address, split one model or make independent TP1 copies. Reserve starts at 256 MiB per GPU and accepts 96 MiB. Memory estimates require measured inputs for the model. Extra flags accept `tp-wire`, `max-num-batched-tokens` and `prefix-cache-mib`, one key=value per line.
 - **Models → Benchmarks** measures the served model through a scoped gateway key. Admins can select multiple saved presets on a dedicated managed fleet. The final activated configuration stays active. Label the active configuration, choose warm-up, batch count and parallel requests, then confirm. Results compare browser-observed end-to-end latency and aggregate output tokens per second when usage is reported. Enable the concurrency comparison to run powers of two up to the chosen maximum, including the exact maximum. Save results as JSON before leaving the page. The export omits the prompt and key. Advanced BetterBench jobs need host adapters.
