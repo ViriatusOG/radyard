@@ -32,7 +32,7 @@ priv fn inventory_page(req: http.Request, check: bool) -> http.Response needs { 
     if check && !report.is_empty() { return redirect("/settings/system") }
     let inventory = std.json.decode<SystemInventory>(report) catch { _ => SystemInventory { } }
     let b = html.Buffer.with_capacity(4096)
-    b.raw_trusted("<section><h1>System inventory</h1><div class='panel'><div class='bar'><h2>Software</h2>")
+    b.raw_trusted("<section><h1>Versions and hardware</h1><div class='panel'><div class='bar'><h2>Software</h2>")
     if !inventory.software.is_empty() && radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUpdates, .None).allowed {
         b.raw_trusted("<form method='post' action='/settings/system'>")
         push_hidden_csrf(mut b, context.csrf_token)
@@ -81,5 +81,5 @@ priv fn inventory_page(req: http.Request, check: bool) -> http.Response needs { 
         b.raw_trusted("</tbody></table></div>")
     } else { b.raw_trusted("<p>Radiance has reported no GPU inventory.</p>") }
     b.raw_trusted("</div></section>")
-    render_page(if check { 503u16 } else { 200u16 }, context, "/settings/system", "System inventory", b.finish())
+    render_page(if check { 503u16 } else { 200u16 }, context, "/settings/system", "Versions and hardware", b.finish())
 }

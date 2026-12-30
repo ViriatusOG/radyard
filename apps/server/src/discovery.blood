@@ -10,7 +10,10 @@ priv struct HubRepo {
     tags: Vec<str> = [],
     siblings: Vec<HubFile> = [],
     private: bool = false,
-    access_required: bool = false,
+    downloads: u64 = 0u64,
+    lastModified: str = "",
+    // Hugging Face sends false, "auto" or "manual".
+    @std.Json(raw) gated: str = "",
 }
 
 priv fn query_component(value: str) -> str {
@@ -21,9 +24,6 @@ priv fn query_component(value: str) -> str {
     }
     out.to_str() ?? "".clone()
 }
-
-@derive(std.Json)
-priv struct HubGate { gated: bool }
 
 priv fn repo_component(value: str) -> bool {
     if value.is_empty() || value == "." || value == ".." { return false }
@@ -48,22 +48,35 @@ priv fn public_search(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.m
         collect_hub_results(mut results, hub_search(url, true)?, query)
         return results
     }
-    let base = "https://huggingface.co/api/models?search=${query_component(query.query)}&full=true&gated=false"
-    if query.rad_only {
+    let sort: str = if query.recent_first { "lastModified" } else { "downloads" }
+    let base = "https://huggingface.co/api/models?search=${query_component(query.query)}&full=true&sort=${sort}&direction=-1"
+    if query.rad_only || query.runnable_only {
         // Tagged repositories get priority. Check the actual files because tags are optional.
-        for tag in ["radiance", "rad"] {
+        // The server answers one page at a time, so a search makes three requests at most.
+        let tags: Vec<str> = if query.rad_only { ["radiance", "rad"] } else { ["rad", "gguf"] }
+        let answered = false
+        for tag in tags {
             let tagged: Result<Vec<HubRepo>, radyard.models.api.v1.ModelsError> =
                 try hub_search("${base}&filter=${tag}&limit=100", false)
-            if tagged is .Ok(entries) { collect_hub_results(mut results, entries, query) }
-            if results.len() == query.limit { return results }
+            if tagged is .Ok(entries) { answered = true; collect_hub_results(mut results, entries, query) }
         }
         let broad: Result<Vec<HubRepo>, radyard.models.api.v1.ModelsError> = try hub_search("${base}&limit=100", false)
         if broad is .Ok(entries) { collect_hub_results(mut results, entries, query) }
-        else if results.is_empty() { fail radyard.models.api.v1.ModelsError.HttpFailed }
+        else if !answered { fail radyard.models.api.v1.ModelsError.HttpFailed }
+        order_hub_results(mut results, query)
         return results
     }
     collect_hub_results(mut results, hub_search("${base}&limit=${query.limit}", false)?, query)
+    order_hub_results(mut results, query)
     results
+}
+
+/// Tagged and broad searches overlap, so the merged list is put in order again.
+priv fn order_hub_results(mut results: Vec<radyard.models.api.v1.ModelSearchResult>, query: radyard.models.api.v1.SearchQuery) {
+    if query.recent_first { results.sort_by_key({ result => result.updated.clone() }) }
+    else { results.sort_by_key({ result => result.downloads }) }
+    results.reverse()
+    results.truncate(query.limit)
 }
 
 priv fn hub_search(url: str, exact: bool) -> Vec<HubRepo>
@@ -78,25 +91,24 @@ priv fn hub_search(url: str, exact: bool) -> Vec<HubRepo>
         return std.json.decode_bytes(response.body) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
     }
     let repo: HubRepo = std.json.decode_bytes(response.body) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
-    let data = std.bytes.to_str(response.body) ?? fail radyard.models.api.v1.ModelsError.HttpFailed
     if repo.private { return [] }
-    let gated: HubGate = std.json.decode<HubGate>(data) ?? HubGate { gated: true }
-    repo.access_required = gated.gated
+    // Treat a model as gated unless Hugging Face says it is open.
+    if repo.gated.is_empty() { repo.gated = "true" }
     [repo]
 }
 
 priv fn collect_hub_results(mut results: Vec<radyard.models.api.v1.ModelSearchResult>, entries: Vec<HubRepo>, query: radyard.models.api.v1.SearchQuery) {
     for entry in entries {
-        if results.len() >= query.limit { break }
         if entry.private { continue }
         let duplicate = false
         for result in results { if result.repo_id == entry.id { duplicate = true; break } }
         if duplicate { continue }
         let licence: str = "Unknown".clone()
         for tag in entry.tags {
-            if tag.starts_with("license:") { licence = tag.clone() }
+            if tag.starts_with("license:") { licence = tag[8u64..tag.len()].clone() }
         }
         let format: radyard.models.api.v1.ModelFormat = .Unknown
+        let runnable = false
         let files: Vec<radyard.models.api.v1.ModelFile> = []
         for file in entry.siblings {
             let path = file.rfilename
@@ -105,16 +117,20 @@ priv fn collect_hub_results(mut results: Vec<radyard.models.api.v1.ModelSearchRe
                 else if path.ends_with(".safetensors") { .CheckpointDirectory }
                 else { .Unknown }
             if kind is .Unknown { continue }
-            if format is .Unknown || kind is .Rad { format = kind }
+            if kind is .Rad || kind is .Gguf { runnable = true }
+            if format is .Unknown || kind is .Rad || (kind is .Gguf && format is .CheckpointDirectory) { format = kind }
             files.push(radyard.models.api.v1.ModelFile {
                 path: path.clone(), size_bytes: file.size ?? 0u64, format: kind,
                 checksum: .None, checksum_algorithm: .None,
             })
         }
         if query.rad_only && !(format is .Rad) { continue }
+        if query.runnable_only && !runnable { continue }
         results.push(radyard.models.api.v1.ModelSearchResult {
             repo_id: entry.id.clone(), commit: entry.sha.clone(), licence, format,
-            architecture: .None, files, size_bytes: 0u64, gated: entry.access_required,
+            architecture: .None, files, size_bytes: 0u64,
+            gated: !entry.gated.is_empty() && entry.gated != "false" && entry.gated != "null",
+            downloads: entry.downloads, updated: entry.lastModified.clone(),
         })
     }
 }

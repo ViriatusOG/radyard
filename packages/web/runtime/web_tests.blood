@@ -143,7 +143,7 @@ test "model and preset mutations preserve CSRF permissions and honest labels" {
         assert !body_text(models_page).contains("<summary>Diagnostics</summary>")
         let search = http.call(.Post, "/models/search", admin_headers(), "csrf_token=csrf-probe&query=model&limit=1")
         assert search.status == 200u16
-        assert body_text(search).contains("org/model") && body_text(search).contains("apache-2.0")
+        assert body_text(search).contains("org/model") && body_text(search).contains("Apache 2.0")
         let rejected = http.call(.Post, "/models/search", admin_headers(), "csrf_token=wrong&query=model")
         assert rejected.status == 403u16
         let download_body = "csrf_token=csrf-probe&repo_id=org/model&commit=0123456789abcdef0123456789abcdef01234567&file_path=model.rad&expected_size_bytes=10&expected_checksum=fake&checksum_algorithm=blake3&token_scope=server"
@@ -152,7 +152,7 @@ test "model and preset mutations preserve CSRF permissions and honest labels" {
         assert body_text(download).contains("Model download queued") && body_text(download).contains("Queued") && body_text(download).contains("Volatile")
         let create_body = "csrf_token=csrf-probe&model=/models/fake.rad&name=main&context_length=4096&tensor_parallel_width=1&cards=0000:01:00.0"
         let created = http.call(.Post, "/presets/create", admin_headers(), create_body)
-        assert created.status == 200u16 && body_text(created).contains("Preset created") && body_text(created).contains("Volatile")
+        assert created.status == 200u16 && body_text(created).contains("Preset created") && body_text(created).contains("Radyard will forget this preset when it restarts.")
         let update_body = "csrf_token=csrf-probe&model=/models/fake.rad&name=main&expected_version=1&expected_raw_yaml=models:%20%7B%7D&context_length=4096&tensor_parallel_width=1&cards=0000:01:00.0"
         let updated = http.call(.Post, "/presets/update", admin_headers(), update_body)
         assert updated.status == 200u16 && body_text(updated).contains("Preset updated")
@@ -209,7 +209,7 @@ test "Phase 7 routes preserve CSRF permissions and honest labels" {
         assert http.call(.Get, "/settings/logs/data", viewer_headers()).status == 403u16
         assert http.call(.Post, "/settings/logs", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
         assert http.call(.Post, "/settings/logs", admin_headers(), "csrf_token=wrong").status == 403u16
-        assert body_text(http.call(.Get, "/settings/logs", admin_headers())).contains("Preview support report")
+        assert body_text(http.call(.Get, "/settings/logs", admin_headers())).contains("Copy for support")
 
         let harnesses = http.call(.Get, "/harnesses", admin_headers())
         assert harnesses.status == 200u16
@@ -313,7 +313,35 @@ test "settings and candidate previews require access and CSRF" {
         assert http.call(.Post, "/presets/preview", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
         assert http.call(.Post, "/presets/preview", admin_headers(), "csrf_token=wrong").status == 403u16
         let page = body_text(http.call(.Get, "/presets", admin_headers()))
-        assert page.contains("Reserve per GPU") && page.contains("Concurrent slots")
-        assert page.contains("One replica per GPU")
+        assert page.contains("Memory kept spare per GPU") && page.contains("Requests at once")
+        assert page.contains("Put a full copy on each GPU")
     }
+}
+
+test "file fit uses the group of GPUs that leaves the most room" {
+    let gib = 1_073_741_824u64
+    let cards: Vec<u64> = [16u64 * gib, 32u64 * gib, 32u64 * gib]
+    // Two 32 GiB cards leave more room than all three, because the 16 GiB card would be the limit.
+    assert file_fit(30u64 * gib, cards) is .Fits(left, 2u64) && left == 17u64 * gib - 268_435_456u64
+    assert file_fit(8u64 * gib, [16u64 * gib]) is .Fits(_, 1u64)
+    assert file_fit(15u64 * gib, [16u64 * gib]) is .Tight(_, 1u64)
+    assert file_fit(100u64 * gib, cards) is .TooLarge
+    assert file_fit(0u64, cards) is .Unknown
+    assert file_fit(gib, []) is .Unknown
+}
+
+test "search accepts names, repository IDs and Hugging Face links" {
+    assert hub_query("qwen") == "qwen"
+    assert hub_query("org/model") == "org/model"
+    assert hub_query("https://huggingface.co/org/model") == "org/model"
+    assert hub_query("https://huggingface.co/org/model/tree/main") == "org/model"
+    assert hub_query("https://huggingface.co/org/model?library=gguf") == "org/model"
+    assert hub_query("https://huggingface.co/") == ""
+}
+
+test "search labels are readable" {
+    assert date_label("2026-12-06T09:00:00.000Z") == "6 Dec 2026" && date_label("soon") == ""
+    assert count_label(48_200u64) == "48,200" && count_label(1_002_003u64) == "1,002,003" && count_label(7u64) == "7"
+    assert licence_label("apache-2.0") == "Apache 2.0" && licence_label("Unknown") == "Not stated"
+    assert is_file_part("q8/model-00001-of-00003.gguf") && !is_file_part("model-q8.gguf")
 }

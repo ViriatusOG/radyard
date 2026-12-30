@@ -10,45 +10,48 @@ priv fn settings_page(req: http.Request) -> http.Response needs { radyard.app.ap
     if mode == "basic" || mode == "advanced" {
         return add_cookie(redirect("/settings"), "radyard_mode", mode, .None)
     }
-    let advanced = request_cookie(req, "radyard_mode") == "advanced"
     let b = html.Buffer.with_capacity(2048)
-    b.raw_trusted(r#"<section><h1>Settings</h1><div class="split"><div class="panel"><h2>Account &amp; access</h2><p>"#)
-    b.text("${context.username} · ${context.role}")
-    b.raw_trusted("</p>")
-    if context.role == "Admin" {
-        settings_link(mut b, "/settings/users", "Users, roles & workspaces", "Manage accounts, model permissions and workspace folders.")
-    }
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUsers, .None).allowed {
-        settings_link(mut b, "/connect", "API keys & usage", "Create and revoke keys for Playground and Benchmarks.")
-    }
-    b.raw_trusted("</div><div class='panel'><h2>Settings mode</h2>")
-    if advanced { b.raw_trusted("<p>Advanced · Show additional configuration.</p><a class='button' href='/settings?mode=basic'>Switch to Basic</a>") }
-    else { b.raw_trusted("<p>Basic · Show everyday controls.</p><a class='button' href='/settings?mode=advanced'>Switch to Advanced</a>") }
-    b.raw_trusted("</div>")
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .UseHarnesses, .None).allowed {
-        b.raw_trusted("<div class='panel'><h2>Integrations</h2>")
-        settings_link(mut b, "/harnesses", "Harnesses", "Install DeepSeek Harness or microPi and run tasks inside your workspace.")
+    b.raw_trusted("<section><h1>Settings</h1><div class='split'>")
+    let manage_users = may(context, .ManageUsers)
+    if context.role == "Admin" || manage_users {
+        b.raw_trusted("<div class='panel'><h2>Access</h2>")
+        if context.role == "Admin" { settings_link(mut b, "/settings/users", "Users and workspaces", "Accounts, roles, model permissions and project folders") }
+        if manage_users { settings_link(mut b, "/connect", "API keys", "For Playground and Benchmarks in Radyard. Other apps can’t connect yet.") }
         b.raw_trusted("</div>")
     }
-    b.raw_trusted("<div class='panel'><h2>System</h2>")
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ReadMetrics, .None).allowed {
-        settings_link(mut b, "/settings/system", "System inventory", "See installed versions, available updates and server hardware.")
+    b.raw_trusted("<div class='panel'><h2>Server</h2>")
+    if may(context, .ReadMetrics) { settings_link(mut b, "/settings/system", "Versions and hardware", "Installed software, available updates, CPU, memory and GPU addresses") }
+    if may(context, .ViewEngineLogs) { settings_link(mut b, "/settings/logs", "Engine logs", "Search recent output and copy it for support") }
+    if may(context, .UseHarnesses) { settings_link(mut b, "/harnesses", "Harnesses", "Install coding tools and run tasks in your workspace") }
+    // List a page only where it works. Name the rest once instead of linking to a dead end.
+    let missing: Vec<str> = []
+    if may(context, .ManagePlugins) {
+        if feature_works(radyard.app.api.v1.AppApi.plugins_view()) { settings_link(mut b, "/plugins", "Plugins", "Engine plugins and their compatibility") }
+        else { missing.push("Plugin installation") }
     }
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
-        settings_link(mut b, "/settings/logs", "Engine logs", "Filter output, copy errors and prepare a support report.")
+    if may(context, .ManageRestores) {
+        if feature_works(radyard.app.api.v1.AppApi.restore_view()) { settings_link(mut b, "/restore", "Restore points", "Go back to earlier settings") }
+        else { missing.push("restore points") }
+        if feature_works(radyard.app.api.v1.AppApi.backups_view()) { settings_link(mut b, "/backups", "Backups", "Export or import a backup") }
+        else { missing.push("backups") }
     }
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePlugins, .None).allowed {
-        settings_link(mut b, "/plugins", "Plugins", "Review engine compatibility and plugin status.")
+    b.raw_trusted("</div></div>")
+    if !missing.is_empty() {
+        b.raw_trusted("<h2>Not available on this server</h2><p>")
+        b.text("${std.text.join(missing, ", ")}.")
+        if missing.contains("backups") { b.text(" Back up your data folder by hand until backups work here.") }
+        b.raw_trusted("</p>")
     }
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUpdates, .None).allowed {
-        settings_link(mut b, "/updates", "Updates", "Review release and update information.")
-    }
-    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageRestores, .None).allowed {
-        settings_link(mut b, "/restore", "Restore points", "Check available restore points.")
-        settings_link(mut b, "/backups", "Backups", "Check backup import and export availability.")
-    }
-    b.raw_trusted("</div></div></section>")
+    b.raw_trusted("</section>")
     render_page(200, context, "/settings", "Settings", b.finish())
+}
+
+priv fn may(context: PageContext, permission: radyard.app.api.v1.Permission) -> bool needs { radyard.app.api.v1.AppApi } {
+    radyard.app.api.v1.AppApi.authorize(context.session_token, permission, .None).allowed
+}
+
+priv fn feature_works(view: radyard.app.api.v1.ViewModel) -> bool {
+    !(view.status is .Unsupported) && !(view.status is .Unimplemented)
 }
 
 priv fn settings_link(mut b: html.Buffer, href: str, title: str, detail: str) {
@@ -146,7 +149,7 @@ priv fn access_page(req: http.Request, post: bool) -> http.Response needs { rady
         e => return render_message(403, context, "Access unavailable", std.text.show(e)),
     }
     let b = html.Buffer.with_capacity(4096)
-    b.raw_trusted(r#"<section><h1>Users &amp; roles</h1><details class="panel"><summary>Add user</summary>"#)
+    b.raw_trusted(r#"<section><h1>Users and workspaces</h1><details class="panel"><summary>Add user</summary>"#)
     member_form(mut b, context, 0u64)
     b.raw_trusted(r#"<label class="field">Username<input name="username" required></label><label class="field">Password<input type="password" autocomplete="new-password" name="password" minlength="12" required></label>"#)
     roles(mut b, "Viewer")
@@ -199,7 +202,7 @@ priv fn access_page(req: http.Request, post: bool) -> http.Response needs { rady
         b.raw_trusted("</div>")
     }
     b.raw_trusted("</details></section>")
-    render_page(200, context, "/settings/users", "Users & roles", b.finish())
+    render_page(200, context, "/settings/users", "Users and workspaces", b.finish())
 }
 
 priv fn settings_result(status: u16, context: PageContext, title: str, detail: str, back: str) -> http.Response {

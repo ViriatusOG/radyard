@@ -40,7 +40,8 @@ if "$host" queue local/model "$REV" ../bad.rad 2>/dev/null;then exit 1;fi
 "$host" queue local/model "$REV" model.rad
 PAYLOAD=other "$host" work 2>/dev/null
 test ! -f "host/models/$HASH.rad"
-"$host" library|jq -e '.[0].status|startswith("Failed")'
+"$host" library|jq -e '.[0] | (.status|startswith("Failed · The file did not match")) and .repo=="local/model" and .file=="model.rad"'
+[[ $("$host" space) =~ ^[1-9][0-9]*$ ]]
 "$host" queue local/model "$REV" model.rad
 "$host" work
 "$host" library|jq -e '.[0].status=="Verified"'

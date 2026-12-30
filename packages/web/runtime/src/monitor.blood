@@ -1,21 +1,17 @@
 namespace radyard.web.runtime
 
-priv fn monitor_url(model: str, sessions: bool) -> str {
+priv fn monitor_url(model: str) -> str {
     let value = std.bytes.Bytes.new()
     for byte in std.bytes.of_str(model) {
         value.push_byte('%')
         value.push_hex(byte.to_u64(), 2, .Upper)
     }
     let encoded = value.to_str() ?? "".clone()
-    if sessions { "/monitor?view=sessions&model=${encoded}" } else { "/monitor?model=${encoded}" }
+    "/monitor?model=${encoded}"
 }
 
-priv fn monitor_link(mut b: html.Buffer, model: str, sessions: bool) {
-    b.raw_trusted("<a class='button'")
-    let _ = b.attr("href", monitor_url(model, sessions))
-    b.raw_trusted(">")
-    b.text(if sessions { "Live sessions" } else { "Model monitor" })
-    b.raw_trusted("</a>")
+priv fn live_controls(mut b: html.Buffer) {
+    b.raw_trusted("<span id='telemetry-status' class='muted' role='status'>Live</span><button type='button' id='telemetry-pause'>Pause</button>")
 }
 
 priv fn model_monitor(req: http.Request) -> http.Response needs { radyard.app.api.v1.AppApi } {
@@ -25,32 +21,37 @@ priv fn model_monitor(req: http.Request) -> http.Response needs { radyard.app.ap
     }
     let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
     let model = form_value(query,"model")
-    let sessions = form_value(query,"view") == "sessions"
-    let b = html.Buffer.with_capacity(4096)
-    b.raw_trusted("<section><a class='back-link' href='/'>← Overview</a><div class='bar'><h1>")
-    b.text(model)
-    b.raw_trusted("</h1><span id='telemetry-status' class='badge'>Live</span></div><nav class='subnav' aria-label='Model activity views'>")
-    let active = monitor_url(model, sessions)
-    push_nav_link(mut b, active, monitor_url(model,false), "Monitor")
-    push_nav_link(mut b, active, monitor_url(model,true), "Sessions")
-    b.raw_trusted("</nav><div class='actions'><button type='button' id='telemetry-pause'>Pause live updates</button></div><div id='model-telemetry'>")
     if radyard.app.api.v1.AppApi.fleet() is .Some(fleet) {
         for item in fleet.activity {
             if item.model != model { continue }
-            if item.status == "Loaded" {
-                if radyard.app.api.v1.AppApi.activity_stats(model) is .Some(stats) {
-                    monitor_snapshot(mut b, context, fleet, item, stats, sessions)
-                } else { b.raw_trusted("<p class='panel'>Radiance has not returned a sample for this model.</p>") }
-            } else {
-                b.raw_trusted("<p class='panel'>Model is ")
-                b.text(item.status)
-                b.raw_trusted(". Live request and memory counters appear once it is loaded.</p>")
+            let target: Option<str> = .Some(model.clone())
+            let b = html.Buffer.with_capacity(4096)
+            b.raw_trusted("<section><a class='back-link' href='/'>Back to Overview</a><div class='page-head'><div><h1>")
+            b.text(model)
+            b.raw_trusted("</h1><p>")
+            b.text(model_place(item, fleet.devices))
+            b.raw_trusted("</p></div><div class='row-actions'>")
+            live_controls(mut b)
+            if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, .None).allowed {
+                b.raw_trusted("<a class='button' href='/presets'")
+                let _ = b.attr("data-select", model)
+                b.raw_trusted(">Edit preset</a>")
             }
+            if item.status == "Loaded" || item.status == "Parked" {
+                if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageModels, target).allowed { model_command(mut b, context, model, "/models/unload", "Unload") }
+                if radyard.app.api.v1.AppApi.authorize(context.session_token, .UseModels, target).allowed { chat_link(mut b, model, true) }
+            }
+            b.raw_trusted("</div></div><div id='model-telemetry'>")
+            if item.status != "Loaded" {
+                b.raw_trusted("<p class='panel'>Requests and memory appear here once the model is loaded.</p>")
+            } else if radyard.app.api.v1.AppApi.activity_stats(model) is .Some(stats) {
+                monitor_snapshot(mut b, item, stats)
+            } else { b.raw_trusted("<p class='panel'>Radiance has not sent any figures for this model yet.</p>") }
             b.raw_trusted("</div></section>")
-            return render_page(200,context,"/monitor","Model activity",b.finish()).with_header("Cache-Control","private, no-store")
+            return render_page(200,context,"/monitor",model,b.finish()).with_header("Cache-Control","private, no-store")
         }
     }
-    render_message(404,context,"Model unavailable","Return to Overview to select a configured model.").with_header("Cache-Control","private, no-store")
+    render_message(404,context,"Model unavailable","Return to Overview to choose a model.").with_header("Cache-Control","private, no-store")
 }
 
 priv fn stat_tile(mut b: html.Buffer, label: str, value: str) {
@@ -72,102 +73,117 @@ priv fn active_slot(state: str) -> bool {
 
 priv fn request_state(state: str) -> str {
     match state {
-        "decode" => "Generating", "prefill" => "Reading prompt", "waiting" => "Waiting",
+        "decode" => "Writing reply", "prefill" => "Reading prompt", "waiting" => "Waiting",
         "queued" => "Queued", "done" => "Complete", _ => state.clone(),
     }
 }
 
-priv fn session_rows(mut b: html.Buffer, stats: radyard.app.api.v1.ModelStats) {
-    b.raw_trusted("<section class='panel'><h2>Requests</h2>")
-    if stats.requests.is_empty() {
-        b.raw_trusted("<p>No requests in this sample. Start a generation in Playground to see slots and KV use change.</p></section>")
+priv fn request_rows(mut b: html.Buffer, stats: radyard.app.api.v1.ModelStats) {
+    b.raw_trusted("<h2>Requests</h2>")
+    let active = 0u64
+    for row in stats.requests { if active_slot(row.state) { active += 1u64 } }
+    if active == 0u64 {
+        b.raw_trusted("<p>Nothing is running right now.</p>")
         return
     }
-    b.raw_trusted("<div class='table-wrap'><table class='live-requests'><thead><tr><th scope='col'>Slot</th><th scope='col'>State</th><th scope='col'>Context</th><th scope='col'>KV tokens</th><th scope='col'>Output</th><th scope='col'>tok/s</th></tr></thead><tbody>")
+    b.raw_trusted("<div class='panel table-wrap'><table class='list live-requests'><thead><tr><th scope='col'>Slot</th><th scope='col'>Doing</th><th scope='col' class='num'>Prompt tokens</th><th scope='col' class='num'>Reply tokens</th><th scope='col' class='num'>Tokens/s</th></tr></thead><tbody>")
     for row in stats.requests {
-        let slot = if row.slot < 0i64 { "—".clone() } else { std.text.show(row.slot + 1i64) }
-        b.raw_trusted("<tr><td>")
-        b.text(slot)
-        b.raw_trusted("</td><td><span class='badge'>")
+        if !active_slot(row.state) { continue }
+        b.raw_trusted("<tr><th scope='row'>")
+        b.text(if row.slot < 0i64 { "–".clone() } else { std.text.show(row.slot + 1i64) })
+        b.raw_trusted("</th><td>")
         b.text(request_state(row.state))
-        b.raw_trusted("</span></td><td>")
-        b.text(std.text.show(row.ctx))
-        b.raw_trusted("<small>")
-        if row.prompt is .Some(prompt) { b.text("${prompt} prompt · ${row.output} reply") }
-        b.raw_trusted("</small></td><td>")
-        b.text(std.text.show(row.kv_tokens))
-        if row.kv_blocks is .Some(blocks) { b.raw_trusted("<small>")
-            b.text("${blocks} blocks")
-            b.raw_trusted("</small>") }
-        b.raw_trusted("</td><td>")
-        b.text(std.text.show(row.output))
-        b.raw_trusted("</td><td>")
-        b.text(rate_label(row.tps))
+        b.raw_trusted("</td><td class='num'>")
+        // Context is the prompt plus the reply so far.
+        let prompt = row.prompt ?? (if row.ctx > row.output { row.ctx - row.output } else { row.ctx })
+        b.text(count_label(prompt))
+        b.raw_trusted("</td><td class='num'>")
+        b.text(if row.output == 0u64 { "–".clone() } else { count_label(row.output) })
+        b.raw_trusted("</td><td class='num'>")
+        b.text(if row.tps > 0.0 { rate_label(row.tps) } else { "–".clone() })
         b.raw_trusted("</td></tr>")
     }
-    b.raw_trusted("</tbody></table></div><p class='muted'>Slots identify engine requests. Radiance does not report Radyard user names or exact KV bytes per request and GPU.</p></section>")
+    b.raw_trusted("</tbody></table></div>")
 }
 
-priv fn monitor_snapshot(mut b: html.Buffer, context: PageContext, fleet: radyard.app.api.v1.Fleet, item: radyard.app.api.v1.Activity, stats: radyard.app.api.v1.ModelStats, sessions: bool) needs { radyard.app.api.v1.AppApi } {
-    let busy = 0u64
-    let output = 0.0
-    for row in stats.requests {
-        if active_slot(row.state) && row.slot >= 0i64 {
-            busy += 1u64
-            output += row.tps
-        }
+priv fn tier_label(name: str) -> str {
+    match name {
+        "VRAM" | "vram" | "GPU" | "gpu" => "GPU",
+        "HOST" | "Host" | "host" | "RAM" | "ram" => "System RAM",
+        "DRIVE" | "Drive" | "drive" | "DISK" | "Disk" | "disk" | "SSD" | "ssd" => "Disk", _ => name.clone(),
     }
-    let slots = if stats.max_num_seqs is .Some(limit) { "${busy} / ${limit}" } else { std.text.show(busy) }
-    let waiting = if stats.waiting is .Some(n) { std.text.show(n) } else if item.waiting is .Some(n) { std.text.show(n) } else { "—".clone() }
-    let kv_used = if stats.kv_bytes_used is .Some(n) { bytes_label(n.to_u64()) } else { "—".clone() }
-    let kv_capacity = if stats.kv_bytes_total is .Some(n) { bytes_label(n.to_u64()) } else { "—".clone() }
+}
+
+priv fn storage_row(mut b: html.Buffer, label: str, memory: str, note: str, stats: radyard.app.api.v1.ModelStats) {
+    b.raw_trusted("<tr><th scope='row'><strong>")
+    b.text(label)
+    b.raw_trusted("</strong></th><td>")
+    b.text(memory)
+    if !note.is_empty() {
+        b.raw_trusted(" <span class='muted'>")
+        b.text(note)
+        b.raw_trusted("</span>")
+    }
+    if label == "Disk" { b.raw_trusted(" <span class='muted' id='telemetry-disk-rate'></span>") }
+    b.raw_trusted("</td>")
+    if stats.experts is .Some(experts) {
+        b.raw_trusted("<td>")
+        for tier in experts.tiers {
+            if tier_label(tier.name) != label { continue }
+            b.raw_trusted("<div class='gpu-memory'><span>")
+            b.text(count_label(tier.units))
+            b.raw_trusted("</span><progress")
+            let _ = b.attr("aria-label", "Experts in ${label}")
+            let _ = b.attr("value", std.text.show(tier.units))
+            let _ = b.attr("max", std.text.show(experts.n_units))
+            b.raw_trusted("></progress></div>")
+        }
+        b.raw_trusted("</td>")
+    }
+    b.raw_trusted("</tr>")
+}
+
+priv fn monitor_snapshot(mut b: html.Buffer, item: radyard.app.api.v1.Activity, stats: radyard.app.api.v1.ModelStats) {
+    let work = model_work(item, .Some(stats.clone()))
     b.raw_trusted("<div id='model-sample'")
     if stats.kv_bytes_used is .Some(n) { let _ = b.attr("data-kv",std.text.show(n.to_u64())) }
-    let _ = b.attr("data-output",rate_label(output))
+    let _ = b.attr("data-output",rate_label(work.output))
     if stats.now_ms is .Some(t) { let _ = b.attr("data-sample-time",std.text.show(t)) }
     if stats.link is .Some(link) && link.ssd_read_bytes is .Some(bytes) { let _ = b.attr("data-disk",std.text.show(bytes)) }
     b.raw_trusted("><div class='panel telemetry-totals'>")
-    stat_tile(mut b,"Active slots",slots)
-    stat_tile(mut b,"Waiting",waiting)
-    stat_tile(mut b,"Combined output","${rate_label(output)} tok/s")
-    stat_tile(mut b,"KV used / capacity","${kv_used} / ${kv_capacity}")
-    b.raw_trusted("</div><div id='telemetry-spark' class='telemetry-spark' role='img' aria-label='Recent generation rate samples' hidden></div><div class='bar'><small>Peak KV seen in this tab <strong id='telemetry-peak'>—</strong></small><a class='button'")
-    let _ = b.attr("href", "/playground")
-    let _ = b.attr("data-select", item.model)
-    b.raw_trusted(">Open Playground</a></div>")
-    if sessions { session_rows(mut b,stats) }
-    else {
-        b.raw_trusted("<section class='panel'><div class='bar'><h2>VRAM and context</h2><a class='button' href='/presets'>Plan context in Presets</a></div>")
-        if stats.kv_tokens_used is .Some(used) && stats.kv_tokens_total is .Some(total) { meter(mut b,"KV token pool",used,total,false) }
-        if stats.kv_bytes_used is .Some(used) && stats.kv_bytes_total is .Some(total) { meter(mut b,"KV memory pool",used.to_u64(),total.to_u64(),true) }
-        b.raw_trusted("<h3>Per GPU</h3>")
-        for gpu in fleet.devices {
-            if !item.cards.contains(gpu.pci) { continue }
-            if gpu.used is .Some(used) { meter(mut b,"GPU ${gpu.index} · ${gpu.name}",used,gpu.capacity,true) }
-        }
-        b.raw_trusted("<p class='muted'>GPU totals include other GPU work. The KV pool is reported for the model as a whole.</p></section><div class='split'><section class='panel'><h2>Memory placement and activity</h2><div class='telemetry-totals'>")
-        stat_tile(mut b,"Model VRAM per GPU",if item.bytes_per_card > 0u64 { bytes_label(item.bytes_per_card) } else { "—".clone() })
-        stat_tile(mut b,"System RAM",if item.host is .Some(n) { bytes_label(n) } else { "—".clone() })
-        stat_tile(mut b,"Pinned RAM",if item.pinned is .Some(n) { bytes_label(n) } else { "—".clone() })
-        stat_tile(mut b,"Disk offload",if item.drive is .Some(n) { bytes_label(n) } else { "—".clone() })
-        b.raw_trusted("</div><p>Disk read rate <strong id='telemetry-disk-rate'>—</strong></p>")
-        let cpu = radyard.app.api.v1.AppApi.host_cpu(context.session_token) catch { _ => "".clone() }
-        if !cpu.is_empty() { b.raw_trusted("<p>")
-            b.text(cpu)
-            b.raw_trusted("</p>") }
-        b.raw_trusted("</section><section class='panel'><h2>Expert placement</h2>")
-        if stats.experts is .Some(experts) {
-            for tier in experts.tiers {
-                meter(mut b,"${tier.name} · ${bytes_label(tier.bytes)}",tier.units,experts.n_units,false)
-            }
-            if experts.layer_units.len() == experts.layer_resident.len() && !experts.layer_units.is_empty() {
-                b.raw_trusted("<details id='expert-layers'><summary>Resident experts by layer</summary>")
-                for i in 0u64..experts.layer_units.len() { meter(mut b,"Layer ${i + 1u64}",experts.layer_resident[i],experts.layer_units[i],false) }
-                b.raw_trusted("</details>")
-            }
-            b.raw_trusted("<p class='muted'>Radiance reports tiers and layer totals. Individual expert routes are unavailable.</p>")
-        } else { b.raw_trusted("<p class='muted'>No expert telemetry for this model. Dense models have no experts.</p>") }
-        b.raw_trusted("</section></div>")
-    }
+    stat_tile(mut b,"Running now",if work.limit is .Some(limit) { "${work.busy} of ${limit}" } else { std.text.show(work.busy) })
+    stat_tile(mut b,"Waiting",std.text.show(work.waiting))
+    stat_tile(mut b,"Output, all requests","${rate_label(work.output)} tok/s")
+    b.raw_trusted("<div><small>Context cache</small><strong>")
+    if stats.kv_bytes_used is .Some(used) && stats.kv_bytes_total is .Some(total) && total > 0.0 {
+        b.text("${bytes_label(used.to_u64())} of ${bytes_label(total.to_u64())}")
+        b.raw_trusted("</strong><progress aria-label='Context cache in use'")
+        let _ = b.attr("value", std.text.show(used.to_u64()))
+        let _ = b.attr("max", std.text.show(total.to_u64()))
+        b.raw_trusted("></progress></div>")
+    } else { b.raw_trusted("Unavailable</strong></div>") }
     b.raw_trusted("</div>")
+    request_rows(mut b, stats)
+    b.raw_trusted("<div class='page-head'><h2>Output speed</h2><small>Tokens per second while this page is open</small></div><div class='panel'><div id='telemetry-chart' class='speed-chart' role='img' aria-label='Output speed'></div></div>")
+    b.raw_trusted("<h2>Where the model is stored</h2><div class='panel table-wrap'><table class='list'><thead><tr><th>Location</th><th>Memory used by this model</th>")
+    if stats.experts is .Some(experts) {
+        b.raw_trusted("<th>")
+        b.text("Experts, ${count_label(experts.n_units)} in total")
+        b.raw_trusted("</th>")
+    }
+    b.raw_trusted("</tr></thead><tbody>")
+    storage_row(mut b, "GPU", if item.bytes_per_card == 0u64 { "Not reported".clone() }
+        else if item.cards.len() > 1u64 { "${bytes_label(item.bytes_per_card)} on each of ${item.cards.len()} GPUs" }
+        else { bytes_label(item.bytes_per_card) }, "", stats)
+    if item.host is .Some(bytes) && bytes > 0u64 {
+        storage_row(mut b, "System RAM", bytes_label(bytes), if item.pinned is .Some(pinned) && pinned > 0u64 { "${bytes_label(pinned)} of it pinned" } else { "".clone() }, stats)
+    }
+    if item.drive is .Some(bytes) && bytes > 0u64 { storage_row(mut b, "Disk", bytes_label(bytes), "", stats) }
+    b.raw_trusted("</tbody></table>")
+    if stats.experts is .Some(experts) && experts.layer_units.len() == experts.layer_resident.len() && !experts.layer_units.is_empty() {
+        b.raw_trusted("<details id='expert-layers'><summary>Experts in GPU memory by layer</summary>")
+        for i in 0u64..experts.layer_units.len() { meter(mut b,"Layer ${i + 1u64}",experts.layer_resident[i],experts.layer_units[i],false) }
+        b.raw_trusted("</details>")
+    }
+    b.raw_trusted("</div></div>")
 }

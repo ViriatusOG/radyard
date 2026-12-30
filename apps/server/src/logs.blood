@@ -97,6 +97,20 @@ priv layer FileLogs(dir: str): LogStore needs { std.sys.Fs, std.sys.Clock } {
     }
 }
 
+/// Radiance writes lines such as "I loader: loading demo". Its own component beats a guess.
+priv fn prefixed_line(raw: str) -> Option<(str, str)> {
+    if raw.len() < 4u64 || !(raw.starts_with("I ") || raw.starts_with("W ") || raw.starts_with("E ") || raw.starts_with("F ") || raw.starts_with("D ")) { return .None }
+    let text = raw[2u64..raw.len()].clone()
+    let at = 0u64
+    for c in std.bytes.of_str(text) {
+        if c == ':' { break }
+        if !(c >= 'a' && c <= 'z') && c != '_' && c != '-' { return .None }
+        at += 1u64
+    }
+    if at == 0u64 || at > 24u64 || at + 1u64 >= text.len() { return .None }
+    .Some((text[0u64..at].clone(), text[at + 1u64..text.len()].trim().clone()))
+}
+
 priv fn log_row(raw: str, ms: u64) -> radyard.app.api.v1.EngineLine {
     let lower = std.bytes.Bytes.new()
     for c in std.bytes.of_str(raw) {
@@ -112,6 +126,7 @@ priv fn log_row(raw: str, ms: u64) -> radyard.app.api.v1.EngineLine {
         else if s.contains("load") { "loader" } else if s.contains("sched") || s.contains("slot") { "scheduler" }
         else if s.contains("http") || s.contains("gateway") { "gateway" } else { "engine" }
     let message = raw.trim()
+    if prefixed_line(raw) is .Some((name, rest)) { component = name; message = rest }
     for marker in ["authorization:", "authorization=", "\"authorization\"", "bearer ", "api-key:", "api-key=", "api_key=",
         "\"api_key\"", "api key:", "password:", "password=", "\"password\"", "passwd=", "token=", "token:",
         "\"access_token\"", "refresh_token=", "cookie:", "set-cookie:", "\"prompt\"", "prompt:", "\"messages\"",

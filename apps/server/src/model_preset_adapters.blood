@@ -197,11 +197,16 @@ pub fn app_model_search_result(
         files,
         size_bytes: result.size_bytes,
         gated: result.gated,
+        downloads: result.downloads,
+        updated: result.updated.clone(),
     }
 }
 
 pub fn domain_search_query(query: radyard.app.api.v1.SearchQuery) -> radyard.models.api.v1.SearchQuery {
-    radyard.models.api.v1.SearchQuery { query: query.query.clone(), limit: query.limit, rad_only: query.rad_only }
+    radyard.models.api.v1.SearchQuery {
+        query: query.query.clone(), limit: query.limit, rad_only: query.rad_only,
+        runnable_only: query.runnable_only, recent_first: query.recent_first,
+    }
 }
 
 pub fn domain_engine_inventory(
@@ -240,6 +245,8 @@ pub fn domain_model_search_result(
         files,
         size_bytes: result.size_bytes,
         gated: result.gated,
+        downloads: result.downloads,
+        updated: result.updated.clone(),
     }
 }
 

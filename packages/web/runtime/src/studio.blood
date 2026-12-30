@@ -6,74 +6,34 @@ priv fn bytes_label(n: u64) -> str {
     "${tenths / 10u64}.${tenths % 10u64} GiB"
 }
 
-priv fn devices(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>, picker: bool) {
+priv fn gpu_picker(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>) {
     let .Some(snapshot) = fleet else {
-        b.raw_trusted("<p class='muted'>Radiance inventory unavailable. Check the engine connection and PCI mapping.</p>")
+        b.raw_trusted("<p class='muted'>Radyard can’t read the GPUs from Radiance. Check that the engine is running.</p>")
         return
     }
-    if snapshot.devices.is_empty() { b.raw_trusted("<p>No GPUs reported.</p>") }
-    b.raw_trusted("<div class='devices'>")
+    if snapshot.devices.is_empty() { b.raw_trusted("<p>Radiance has not reported any GPUs.</p>"); return }
+    b.raw_trusted("<div class='table-wrap'><table class='list' id='gpu-table'><thead><tr><th>Use</th><th>Memory once this preset is loaded</th><th>Left over</th></tr></thead><tbody>")
     for gpu in snapshot.devices {
-        b.raw_trusted("<label class='device'>")
-        if picker {
-            b.raw_trusted("<input type='checkbox' data-device")
-            let _ = b.attr("value", gpu.pci)
-            let _ = b.attr("data-total", std.text.show(gpu.capacity))
-            let _ = b.attr("data-index", std.text.show(gpu.index))
-            if gpu.used is .Some(used) { let _ = b.attr("data-used", std.text.show(used)) }
-            // Activating a preset replaces every managed model, so the estimate can reuse this memory.
-            let held: u64 = 0u64
-            for item in snapshot.activity {
-                for pci in item.cards { if pci == gpu.pci { held += item.bytes_per_card } }
-            }
-            let _ = b.attr("data-held", std.text.show(held))
-            if gpu.status != "Healthy" { b.raw_trusted(" disabled") }
-            b.raw_trusted(">")
+        b.raw_trusted("<tr><th scope='row'><label class='gpu-choice'><input type='checkbox' data-device")
+        let _ = b.attr("value", gpu.pci)
+        let _ = b.attr("data-total", std.text.show(gpu.capacity))
+        let _ = b.attr("data-index", std.text.show(gpu.index))
+        if gpu.used is .Some(used) { let _ = b.attr("data-used", std.text.show(used)) }
+        // Activating a preset replaces every managed model, so the estimate can reuse this memory.
+        let held: u64 = 0u64
+        for item in snapshot.activity {
+            for pci in item.cards { if pci == gpu.pci { held += item.bytes_per_card } }
         }
-        b.raw_trusted("<strong>")
-        b.text("GPU ${gpu.index} · ${gpu.name}")
+        let _ = b.attr("data-held", std.text.show(held))
+        if gpu.status != "Healthy" { b.raw_trusted(" disabled") }
+        b.raw_trusted("><span><strong>")
+        b.text("GPU ${gpu.index}")
         b.raw_trusted("</strong><small>")
-        b.text(if picker { gpu.status.clone() } else { "${gpu.pci} · ${gpu.status}" })
-        b.raw_trusted("</small>")
-        b.raw_trusted("<div class='device-metrics'>")
-        if gpu.used is .Some(used) && gpu.capacity > 0u64 {
-            device_meter(mut b, "vram", "VRAM", "${bytes_label(used)} / ${bytes_label(gpu.capacity)}",
-                .Some(used.to_f64()), gpu.capacity.to_f64())
-        } else { device_meter(mut b, "vram", "VRAM", "Unavailable", .None, 1.0) }
-        if gpu.utilization is .Some(busy) {
-            device_meter(mut b, "utilization", "Utilization", "${rate_label(busy)}%", .Some(busy), 100.0)
-        } else { device_meter(mut b, "utilization", "Utilization", "Unavailable", .None, 100.0) }
-        if gpu.temperature is .Some(temp) {
-            let display = if temp < 0.0 { "-${rate_label(0.0 - temp)} °C" } else { "${rate_label(temp)} °C" }
-            device_meter(mut b, "temperature", "Temperature", display, .Some(temp), 110.0)
-        } else { device_meter(mut b, "temperature", "Temperature", "Unavailable", .None, 110.0) }
-        b.raw_trusted("</div>")
-        b.raw_trusted("</label>")
+        b.text(if gpu.capacity > 0u64 { "${gpu.name}, ${bytes_label(gpu.capacity)}" } else { gpu.name.clone() })
+        if gpu.status != "Healthy" { b.text(" (${gpu.status})") }
+        b.raw_trusted("</small></span></label></th><td><div class='vram-bar'></div></td><td data-left></td></tr>")
     }
-    b.raw_trusted("</div>")
-}
-
-priv fn device_meter(mut b: html.Buffer, kind: str, label: str, display: str, reading: Option<f64>, scale: f64) {
-    b.raw_trusted("<div")
-    let _ = b.attr("class", "device-metric device-${kind}")
-    b.raw_trusted("><div class='device-metric-label'><span>")
-    b.text(label)
-    b.raw_trusted("</span><strong>")
-    b.text(display)
-    b.raw_trusted("</strong></div>")
-    if reading is .Some(value) {
-        let clamped = if value < 0.0 { 0.0 } else if value > scale { scale } else { value }
-        b.raw_trusted("<meter")
-        let _ = b.attr("aria-label", label)
-        let _ = b.attr("aria-valuetext", display)
-        let _ = b.attr("max", std.text.show(scale))
-        let _ = b.attr("value", std.text.show(clamped))
-        if kind == "temperature" { let _ = b.attr("title", "Display scale from 0 to 110 °C") }
-        b.raw_trusted("></meter>")
-    } else {
-        b.raw_trusted("<span class='device-meter-missing' aria-hidden='true'></span>")
-    }
-    b.raw_trusted("</div>")
+    b.raw_trusted("</tbody></table></div>")
 }
 
 priv fn meter(mut b: html.Buffer, label: str, used: u64, total: u64, bytes: bool) {
@@ -93,115 +53,169 @@ priv fn meter(mut b: html.Buffer, label: str, used: u64, total: u64, bytes: bool
     b.raw_trusted("</div>")
 }
 
-priv fn memory_panel(mut b: html.Buffer, stats: radyard.app.api.v1.ModelStats) {
-    if stats.kv_bytes_used is .Some(used) && stats.kv_bytes_total is .Some(total) {
-        meter(mut b, "KV cache", used.to_u64(), total.to_u64(), true)
+/// "0, 1 and 2" for the GPUs that hold a model, falling back to addresses for unknown ones.
+priv fn gpu_names(cards: Vec<str>, devices: Vec<radyard.app.api.v1.Device>) -> str {
+    let names: Vec<str> = []
+    for card in cards {
+        let name = card.clone()
+        for gpu in devices { if gpu.pci == card { name = std.text.show(gpu.index) } }
+        names.push(name)
     }
-    if stats.kv_tokens_used is .Some(used) && stats.kv_tokens_total is .Some(total) {
-        meter(mut b, "KV tokens", used, total, false)
-    }
-    if stats.experts is .Some(experts) {
-        b.raw_trusted("<h3>Expert placement</h3>")
-        for tier in experts.tiers {
-            meter(mut b, "${tier.name} · ${bytes_label(tier.bytes)}", tier.units, experts.n_units, false)
-        }
-        if !experts.layer_units.is_empty() && experts.layer_units.len() == experts.layer_resident.len() {
-            b.raw_trusted("<details><summary>Resident experts by layer</summary>")
-            for i in 0u64..experts.layer_units.len() {
-                meter(mut b, "Layer ${i}", experts.layer_resident[i], experts.layer_units[i], false)
-            }
-            b.raw_trusted("</details>")
-        }
-    }
-    if stats.max_num_seqs is .Some(limit) {
-        b.raw_trusted("<h3>")
-        b.text("${limit} concurrent slots")
-        b.raw_trusted("</h3><div class='slots'>")
-        for i in 0u64..limit {
-            if i >= 64u64 { break }
-            let busy = false
-            for request in stats.requests { if request.slot >= 0i64 && request.slot.to_u64() == i && request.state != "done" && request.state != "cancelled" && request.state != "failed" { busy = true } }
-            if busy { b.raw_trusted("<span class='busy'>● ") } else { b.raw_trusted("<span>") }
-            b.text(std.text.show(i))
-            b.raw_trusted("</span>")
-        }
-        b.raw_trusted("</div>")
-    }
-    if !stats.requests.is_empty() {
-        b.raw_trusted("<div class='table-wrap'><table><thead><tr><th>Slot</th><th>State</th><th>Context</th><th>KV tokens</th><th>Output</th><th>tok/s</th></tr></thead><tbody>")
-        for request in stats.requests {
-            b.raw_trusted("<tr><td>")
-            if request.slot < 0i64 { b.text("—") } else { b.text(std.text.show(request.slot)) }
-            b.raw_trusted("</td><td>")
-            b.text(request.state)
-            b.raw_trusted("</td><td>")
-            b.text(std.text.show(request.ctx))
-            b.raw_trusted("</td><td>")
-            b.text(std.text.show(request.kv_tokens))
-            b.raw_trusted("</td><td>")
-            b.text(std.text.show(request.output))
-            b.raw_trusted("</td><td>")
-            let rate = (request.tps * 10.0 + 0.5).to_u64()
-            b.text("${rate / 10u64}.${rate % 10u64}")
-            b.raw_trusted("</td></tr>")
-        }
-        b.raw_trusted("</tbody></table></div>")
+    if names.is_empty() { return "".clone() }
+    let last = names[names.len() - 1u64].clone()
+    names.truncate(names.len() - 1u64)
+    if names.is_empty() { "GPU ${last}" } else { "GPU ${std.text.join(names, ", ")} and ${last}" }
+}
+
+priv fn model_place(item: radyard.app.api.v1.Activity, devices: Vec<radyard.app.api.v1.Device>) -> str {
+    let place = gpu_names(item.cards, devices)
+    match item.status {
+        "Loaded" => if place.is_empty() { "Loaded" } else if item.cards.len() > 1u64 { "Loaded across ${place}" } else { "Loaded on ${place}" },
+        "Unloaded" => "Not loaded",
+        "Parked" => "Idle. Moved out of GPU memory until it is needed",
+        "Loading" => if item.progress > 0u64 && item.progress <= 100u64 { "Loading, ${item.progress}%" } else { "Loading" },
+        _ => item.status.clone(),
     }
 }
 
-priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.v1.Fleet>, metrics: bool) needs { radyard.app.api.v1.AppApi } {
-    b.raw_trusted("<div id='fleet'><div class='panel'><h3>GPU activity</h3>")
-    devices(mut b, fleet, false)
-    if metrics {
-        let cpu = radyard.app.api.v1.AppApi.host_cpu(token) catch { _ => "".clone() }
-        if !cpu.is_empty() { b.raw_trusted("<p>")
-            b.text(cpu)
-            b.raw_trusted("</p>") }
+priv struct Work { busy: u64, limit: Option<u64>, waiting: u64, output: f64 }
+
+priv fn model_work(item: radyard.app.api.v1.Activity, stats: Option<radyard.app.api.v1.ModelStats>) -> Work {
+    let work = Work { busy: item.requests, limit: .None, waiting: item.waiting ?? 0u64, output: 0.0 }
+    if stats is .Some(data) {
+        work.busy = 0u64
+        for row in data.requests {
+            if active_slot(row.state) && row.slot >= 0i64 { work.busy += 1u64; work.output += row.tps }
+        }
+        work.limit = data.max_num_seqs
+        if data.waiting is .Some(count) { work.waiting = count }
     }
-    b.raw_trusted("</div>")
-    if fleet is .Some(snapshot) {
+    work
+}
+
+priv fn model_command(mut b: html.Buffer, context: PageContext, model: str, action: str, label: str) {
+    b.raw_trusted("<form method='post'")
+    let _ = b.attr("action", action)
+    b.raw_trusted(">")
+    push_hidden_csrf(mut b, context.csrf_token)
+    host_input(mut b, "model", model)
+    b.raw_trusted("<button")
+    let _ = b.attr("aria-label", "${label} ${model}")
+    b.raw_trusted(">")
+    b.text(label)
+    b.raw_trusted("</button></form>")
+}
+
+priv fn chat_link(mut b: html.Buffer, model: str, primary: bool) {
+    b.raw_trusted(if primary { "<a class='button primary' href='/playground'" } else { "<a class='button' href='/playground'" })
+    let _ = b.attr("data-select", model)
+    let _ = b.attr("aria-label", "Chat with ${model}")
+    b.raw_trusted(">Chat</a>")
+}
+
+priv fn inspector(mut b: html.Buffer, context: PageContext, fleet: Option<radyard.app.api.v1.Fleet>, health: str, metrics: bool) needs { radyard.app.api.v1.AppApi } {
+    b.raw_trusted("<div id='fleet'><p class='engine-status'><strong>Engine</strong> ")
+    b.text(health)
+    if metrics {
+        let usage = radyard.app.api.v1.AppApi.host_cpu(context.session_token) catch { _ => "".clone() }
+        if !usage.is_empty() {
+            b.raw_trusted(" <span class='muted'>")
+            b.text(usage)
+            b.raw_trusted("</span>")
+        }
+    }
+    b.raw_trusted("</p>")
+    let .Some(snapshot) = fleet else {
+        b.raw_trusted("<p class='notice'>Radyard can’t read models or GPUs from Radiance. Check that the engine is running.</p></div>")
+        return
+    }
+    b.raw_trusted("<h2>Models</h2>")
+    if snapshot.activity.is_empty() {
+        b.raw_trusted("<p>Radiance has no models set up yet. <a class='link' href='/models'>Find a model</a></p>")
+    } else {
+        b.raw_trusted("<div class='panel table-wrap'><table class='list' id='fleet-models'><thead><tr><th>Model</th><th>Requests</th><th>Output</th><th>GPU memory</th><th></th></tr></thead><tbody>")
         for item in snapshot.activity {
-            b.raw_trusted("<article class='panel'><div class='bar'><h3>")
-            b.text(item.model)
-            b.raw_trusted("</h3><span class='badge'>")
-            b.text(item.status)
-            b.raw_trusted("</span></div><p>")
-            if item.bytes_per_card > 0u64 { b.text("${bytes_label(item.bytes_per_card)} per GPU · ") }
-            b.text(std.text.join(item.cards, " + "))
-            b.raw_trusted("</p><strong>")
-            b.text("${item.requests} in flight")
-            b.raw_trusted("</strong>")
-            let stats: Option<radyard.app.api.v1.ModelStats> = if metrics && item.status == "Loaded" {
+            let loaded = item.status == "Loaded"
+            let stats: Option<radyard.app.api.v1.ModelStats> = if metrics && loaded {
                 radyard.app.api.v1.AppApi.activity_stats(item.model.clone())
             } else { .None }
-            let waiting = item.waiting
-            if stats is .Some(data) && data.waiting.is_some() { waiting = data.waiting }
-            if waiting is .Some(n) { b.text(" · ${n} queued") }
-            b.raw_trusted("<div class='resource-grid'><div><small>VRAM per GPU</small><strong>")
-            b.text(if item.bytes_per_card > 0u64 || item.status == "Loaded" { bytes_label(item.bytes_per_card) } else { "—".clone() })
-            b.raw_trusted("</strong></div><div><small>System RAM</small><strong>")
-            b.text(if item.host is .Some(n) { bytes_label(n) } else { "—".clone() })
-            b.raw_trusted("</strong>")
-            if item.pinned is .Some(n) { b.raw_trusted("<small>")
-                b.text("Pinned RAM ${bytes_label(n)}")
-                b.raw_trusted("</small>") }
-            b.raw_trusted("</div><div><small>Disk offload</small><strong>")
-            b.text(if item.drive is .Some(n) { bytes_label(n) } else { "—".clone() })
-            b.raw_trusted("</strong></div><div><small>CPU</small><strong>Shared engine</strong></div></div>")
-            if item.status == "Parked" { b.raw_trusted("<p class='muted'>Idle. Radiance moved model data out of GPU memory and can bring it back when needed.</p>") }
-            if stats is .Some(data) { memory_panel(mut b, data) }
-            else if item.status == "Loaded" { b.raw_trusted("<p class='muted'>No detailed statistics available.</p>") }
-            b.raw_trusted("<div class='actions'><a class='button' href='/presets' data-model")
-            let _ = b.attr("data-select", item.model)
-            b.raw_trusted(">Configure preset</a><a class='button' href='/playground' data-model")
-            let _ = b.attr("data-select", item.model)
-            b.raw_trusted(">Open playground</a>")
-            if metrics {
-                monitor_link(mut b,item.model,false)
-                monitor_link(mut b,item.model,true)
+            b.raw_trusted("<tr><th scope='row'>")
+            if metrics && loaded {
+                b.raw_trusted("<a class='link'")
+                let _ = b.attr("href", monitor_url(item.model))
+                b.raw_trusted(">")
+                b.text(item.model)
+                b.raw_trusted("</a>")
+            } else {
+                b.raw_trusted("<strong>")
+                b.text(item.model)
+                b.raw_trusted("</strong>")
             }
-            b.raw_trusted("</div></article>")
+            b.raw_trusted("<small>")
+            b.text(model_place(item, snapshot.devices))
+            b.raw_trusted("</small></th><td>")
+            if loaded {
+                let work = model_work(item, stats)
+                b.raw_trusted("<strong>")
+                b.text("${work.busy} running")
+                b.raw_trusted("</strong>")
+                if work.waiting > 0u64 { b.text(", ${work.waiting} waiting") }
+                if work.limit is .Some(limit) {
+                    b.raw_trusted("<small>")
+                    b.text("${limit} can run at once")
+                    b.raw_trusted("</small>")
+                }
+                b.raw_trusted("</td><td>")
+                if stats.is_some() { b.text("${rate_label(work.output)} tok/s") }
+                b.raw_trusted("</td><td>")
+                if item.bytes_per_card > 0u64 { b.text(if item.cards.len() > 1u64 { "${bytes_label(item.bytes_per_card)} per GPU" } else { bytes_label(item.bytes_per_card) }) }
+                b.raw_trusted("</td>")
+            } else { b.raw_trusted("</td><td></td><td></td>") }
+            b.raw_trusted("<td><div class='row-actions'>")
+            let target: Option<str> = .Some(item.model.clone())
+            if loaded || item.status == "Parked" {
+                if radyard.app.api.v1.AppApi.authorize(context.session_token, .UseModels, target).allowed { chat_link(mut b, item.model, false) }
+                if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageModels, target).allowed { model_command(mut b, context, item.model, "/models/unload", "Unload") }
+            } else if item.status != "Loading" && radyard.app.api.v1.AppApi.authorize(context.session_token, .LoadModels, target).allowed {
+                model_command(mut b, context, item.model, "/models/load", "Load")
+            }
+            b.raw_trusted("</div></td></tr>")
         }
+        b.raw_trusted("</tbody></table></div>")
+    }
+    b.raw_trusted("<h2>GPUs</h2>")
+    if snapshot.devices.is_empty() { b.raw_trusted("<p>Radiance has not reported any GPUs.</p>") }
+    else {
+        b.raw_trusted("<div class='panel table-wrap'><table class='list' id='fleet-gpus'><thead><tr><th>Card</th><th>Memory in use</th><th>Busy</th><th>Temp.</th></tr></thead><tbody>")
+        for gpu in snapshot.devices {
+            b.raw_trusted("<tr><th scope='row'><strong>")
+            b.text("GPU ${gpu.index}")
+            b.raw_trusted("</strong> <span class='muted'>")
+            b.text(gpu.name)
+            b.raw_trusted("</span>")
+            // The address helps only when a card needs attention.
+            if gpu.status != "Healthy" {
+                b.raw_trusted("<small class='fit-warn'>")
+                b.text("${gpu.status} (${gpu.pci})")
+                b.raw_trusted("</small>")
+            }
+            b.raw_trusted("</th><td>")
+            if gpu.used is .Some(used) && gpu.capacity > 0u64 {
+                b.raw_trusted("<div class='gpu-memory'><progress")
+                let _ = b.attr("aria-label", "GPU ${gpu.index} memory in use")
+                let _ = b.attr("value", std.text.show(used))
+                let _ = b.attr("max", std.text.show(gpu.capacity))
+                b.raw_trusted("></progress><span>")
+                b.text("${bytes_label(used)} of ${bytes_label(gpu.capacity)}")
+                b.raw_trusted("</span></div>")
+            } else { b.text("Unavailable") }
+            b.raw_trusted("</td><td>")
+            b.text(if gpu.utilization is .Some(busy) { "${(busy + 0.5).to_u64()}%" } else { "Unavailable".clone() })
+            b.raw_trusted("</td><td>")
+            b.text(if gpu.temperature is .Some(temp) { if temp < 0.0 { "-${rate_label(0.0 - temp)} °C" } else { "${(temp + 0.5).to_u64()} °C" } } else { "Unavailable".clone() })
+            b.raw_trusted("</td></tr>")
+        }
+        b.raw_trusted("</tbody></table></div>")
     }
     b.raw_trusted("</div>")
 }
@@ -209,17 +223,11 @@ priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.
 priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
     let presets = radyard.app.api.v1.AppApi.list_presets("".clone())
     if presets.is_empty() { return }
-    b.raw_trusted("<div class='panel'><h3>Saved presets</h3><div class='library-grid'>")
+    b.raw_trusted("<div class='preset-bar'><label>Editing <select id='preset-picker'><option value=''>New preset</option>")
     for preset in presets {
         let s = preset.settings
-        b.raw_trusted("<article class='library-entry'><strong>")
-        b.text("${preset.name} · v${preset.version}")
-        b.raw_trusted("</strong><small>")
-        let placement = if s.replicas { "${s.cards.len()} independent copies" } else { "TP ${s.tensor_parallel_width}" }
-        b.text("${placement} · ${s.slots} slots · ${s.kv_dtype} KV")
-        b.raw_trusted("</small><small>")
-        b.text("${s.context_length} tokens per slot · ${s.vram_headroom_bytes / 1_048_576u64} MiB reserve per GPU")
-        b.raw_trusted("</small><button type='button' data-load")
+        b.raw_trusted("<option")
+        let _ = b.attr("value", preset.name)
         let _ = b.attr("data-model", preset.model)
         let _ = b.attr("data-name", preset.name)
         let _ = b.attr("data-expected_version", std.text.show(preset.version))
@@ -256,9 +264,11 @@ priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
             else { flags.push("${flag.key}=${value}") }
         }
         let _ = b.attr("data-flags", std.text.join(flags, "\n"))
-        b.raw_trusted(">Edit preset</button></article>")
+        b.raw_trusted(">")
+        b.text("${preset.name}, version ${preset.version}")
+        b.raw_trusted("</option>")
     }
-    b.raw_trusted("</div></div>")
+    b.raw_trusted("</select></label><a class='button' id='preset-load' href='/' hidden>Load this preset</a></div>")
 }
 
 priv fn preset_model_option(mut b: html.Buffer, value: str, label: str, bytes: u64) {
@@ -302,59 +312,56 @@ priv fn preset_models(mut b: html.Buffer, context: PageContext, fleet: Option<ra
 }
 
 priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
-    host_options(mut b, context, false)
     saved_choices(mut b)
-    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid preset-identity">"#)
+    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="panel"><div class="field-grid preset-identity">"#)
     let fleet = radyard.app.api.v1.AppApi.fleet()
     preset_models(mut b, context, fleet)
-    b.raw_trusted(r#"<label class="field">Preset name<input name="name" placeholder="Team coding" required><small id="preset-name-note">Spaces become hyphens in the model ID.</small></label></div></div>
-<div class="panel"><h3>GPU placement</h3>"#)
-    push_hidden_csrf(mut b, context.csrf_token)
-    devices(mut b, fleet, true)
-    b.raw_trusted(r#"<div class="field-grid">
-
-<label class="field">Deployment<select name="placement"><option value="split">One instance across selected GPUs</option><option value="copies">One replica per GPU</option></select></label>
-<label class="field">Tensor parallelism<select name="tensor_parallel_width"><option value="auto">Auto from selection</option><option value="1">TP 1</option><option value="2">TP 2</option><option value="3">TP 3</option><option value="4">TP 4</option><option value="8">TP 8</option></select></label>
-</div><p id="placement-help" class="muted"></p>
-<details id="gpu-order"><summary>Advanced GPU order</summary><p>GPU selection fills this field automatically. Edit the order here only if you need to control which GPU is first.</p><label class="field">PCI addresses in placement order<input name="cards" placeholder="0000:01:00.0, 0000:03:00.0"></label></details></div>
-<div class="panel"><h3>Context &amp; concurrency</h3><div class="field-grid">
-<label class="field">Context per session<input type="number" min="1" name="context_length" value="8192" required></label>
-<label class="field">Concurrent slots per instance<input type="number" min="1" name="slots" value="8" required></label>
-<label class="field">KV cache precision<select name="kv"><option>bf16</option><option selected>i8</option><option>i6r</option><option>i4r</option><option>fp8</option></select></label>
-<label class="field">Reserve per GPU (MiB)<input type="number" min="96" name="reserve_mib" required value="256" inputmode="numeric"></label>
+    b.raw_trusted(r#"<label class="field">Preset name<input name="name" placeholder="Team coding" required><small id="preset-name-note"></small></label></div></div>
+<div class="panel"><h2>Context and requests</h2><div class="field-grid three">
+<label class="field">Context per request, in tokens<input type="number" min="1" name="context_length" value="8192" required></label>
+<label class="field">Requests at once<input type="number" min="1" name="slots" value="8" required></label>
+<label class="field">Cache precision<select name="kv"><option>bf16</option><option selected>i8</option><option>i6r</option><option>i4r</option><option>fp8</option></select><small>Lower precision uses less memory.</small></label>
 </div></div>
-<details class="panel"><summary>Sampling &amp; lifecycle</summary><div class="field-grid">
+<div class="panel vram-panel"><div class="page-head"><h2>GPUs and memory</h2><strong id="budget-status" role="status">Choose GPUs</strong></div>"#)
+    push_hidden_csrf(mut b, context.csrf_token)
+    gpu_picker(mut b, fleet)
+    b.raw_trusted(r#"<div class="vram-legend"><span class="used">Other programs</span><span class="weights">Model</span><span class="kv">Context cache <strong id="budget-kv"></strong></span><span class="runtime">Runtime</span><span class="reserve">Kept spare</span></div>
+<p id="budget-note" class="muted"></p>
+<label class="field">When you tick several GPUs<select name="placement"><option value="split">Split one copy across these GPUs</option><option value="copies">Put a full copy on each GPU</option></select></label>
+<input type="hidden" name="tensor_parallel_width" value="auto"></div>
+<details class="panel" id="advanced-settings"><summary>Advanced settings</summary>
+<details><summary>Memory estimate</summary><p>Radyard takes the model’s size from its file. Add the other figures if you know them, and the estimate covers everything. Models loaded now are left out, because loading a preset replaces them.</p><div class="field-grid">
+<label class="field">Model size, if not the file size (GiB)<input type="number" min="0" step="any" id="weights"></label>
+<label class="field">Context cache per token (KiB)<input type="number" min="0" step="any" id="cost"></label>
+<label class="field">Engine overhead per GPU (MiB)<input type="number" min="0" step="any" id="runtime"></label>
+<label class="field">Memory kept spare per GPU (MiB)<input type="number" min="96" name="reserve_mib" required value="256" inputmode="numeric"></label></div></details>
+<details><summary>Reply style</summary><div class="field-grid">
 <label class="field">Temperature<input type="number" min="0" step="any" name="temp" value="0.7" required></label>
 <label class="field">Top P<input type="number" min="0" max="1" step="any" name="top_p" value="0.95" required></label>
 <label class="field">Top K<input type="number" min="0" step="1" name="top_k" value="64" inputmode="numeric"><small>Leave blank for the model default. Radiance uses its full candidate pool at 0.</small></label>
 <label class="field">Min P<input type="number" min="0" max="1" step="any" name="min_p" placeholder="Model default"></label>
-<input type="hidden" name="max_tokens"><small>Reply limits are set per request.</small>
+<input type="hidden" name="max_tokens"></div></details>
+<details><summary>Loading and unloading</summary><div class="field-grid">
 <label class="field">Unload after idle seconds<input type="number" min="1" name="idle" value="900"></label>
-<label><input type="checkbox" name="preload"> Load at startup</label><label><input type="checkbox" name="pin"> Keep pinned</label>
+<label><input type="checkbox" name="preload"> Load at startup</label><label><input type="checkbox" name="pin"> Never unload</label></div></details>
+<details><summary>Draft model</summary><p>A small model can guess ahead to speed up replies.</p><div class="field-grid">
 <label><input type="checkbox" name="embedded_drafter"> Use the drafter built into the model</label>
 <label class="field">Draft model<input name="drafter" placeholder="Optional separate draft model"></label>
 <label class="field">Speculative tokens<input type="number" name="speculative" min="1" value="4"></label>
 <label class="field">Draft window<select name="draft_window"><option>fixed</option><option>adaptive</option></select></label>
 <label><input type="checkbox" name="draft_coupling"> Enable draft coupling</label></div></details>
-<details class="panel"><summary>Extra engine flags</summary>
-<label class="field">Host weight pool (MiB)<input type="number" name="host_pool_mib" min="0" step="1" placeholder="Engine default"><small>Total pinned RAM for weights. Radiance divides it across the ranks.</small></label>
+<details><summary>Engine flags</summary>
+<label class="field">System RAM for model weights (MiB)<input type="number" name="host_pool_mib" min="0" step="1" placeholder="Engine default"></label>
 <label class="field">Flags<textarea name="flags" placeholder="placement=expert_tiered&#10;prefix-cache-mib=8192"></textarea></label>
 <p class="muted">Use key=value lines, or paste Radiance flags and select Import flags to fill matching preset fields.</p>
 <div class="actions"><button id="import-flags" type="button">Import flags</button><span id="import-flags-status" role="status"></span></div></details>
-</div><aside><div class="panel"><p class="eyebrow">Placement plan</p><h3 id="layout">Choose GPUs</h3><div class="slots" id="slots"></div><p id="capacity"></p></div><div class="panel vram-panel">
-<div class="bar"><h3>VRAM at full context</h3><span id="budget-status" class="badge">Choose GPUs</span></div>
-<div class="vram-totals"><div><small>Estimated load / selected VRAM</small><strong id="budget-total">—</strong></div><div><small>KV cache across selected GPUs</small><strong id="budget-kv">—</strong></div></div>
-<div class="vram-legend"><span class="weights">Weights</span><span class="kv">KV cache</span><span class="runtime">Runtime</span><span class="used">Other use</span><span class="reserve">Reserve</span><span class="free">Free</span></div>
-<div id="budget" aria-live="polite"></div><p id="budget-note" class="notice">Select GPUs to see their available memory.</p>
-<details><summary>Estimation assumptions</summary><p>For a verified model, the file size is a starting estimate for weights. Enter measured weights to override it. KV and runtime costs depend on model architecture, cache precision, and engine settings. This estimate assumes an even TP split and full context in every slot. Memory held by loaded models counts as available, because activating a preset replaces them.</p><label class="field">Measured weights per instance (GiB)<input type="number" min="0" step="any" id="weights"></label><label class="field">KV per token at selected precision (KiB)<input type="number" min="0" step="any" id="cost"></label><label class="field">Runtime per GPU (MiB)<input type="number" min="0" step="any" id="runtime"></label></details>
-</div><div class="panel">
-<div class="actions"><button formaction="/presets/preview">Preview YAML</button>"#)
+<details id="gpu-order"><summary>GPU order</summary><p>Ticking GPUs fills this in. Edit it only to choose which GPU comes first.</p><label class="field">PCI addresses in order<input name="cards" placeholder="0000:01:00.0, 0000:03:00.0"></label></details></details>
+<input type="hidden" name="expected_version" value="1"><textarea name="expected_raw_yaml" hidden></textarea>
+<div class="actions"><button class="primary" id="preset-save" formaction="/presets/update" hidden disabled>Save changes</button><button class="primary" id="preset-create">Create preset</button>"#)
     if context.role == "Admin" {
-        b.raw_trusted(r#"<button formaction="/presets/check" title="Test this preset as a standalone configuration without applying it">Check with Radiance</button>"#)
+        b.raw_trusted(r#"<button formaction="/presets/check" title="Test this preset without loading it">Check with Radiance</button>"#)
     }
-    b.raw_trusted(r#"<button class="primary">Create preset</button></div>
-<small>Saved presets keep PCI addresses. Preview uses numeric card IDs when every selected GPU is available. Verify model compatibility before loading.</small><pre id="preview" hidden></pre></div>
-<details class="panel"><summary>Update saved version</summary><label class="field">Expected version<input name="expected_version" value="1" type="number" min="1"></label><label class="field">Expected raw YAML<textarea name="expected_raw_yaml"></textarea></label><div class="actions"><button formaction="/presets/update">Update preset</button></div></details></aside></div></form>"#)
+    b.raw_trusted(r#"<button formaction="/presets/preview">Preview YAML</button></div><pre id="preview" hidden></pre></form>"#)
 }
 
 priv fn saved_preset(context: PageContext, preset: radyard.app.api.v1.Preset, title: str) -> http.Response
@@ -364,12 +371,16 @@ priv fn saved_preset(context: PageContext, preset: radyard.app.api.v1.Preset, ti
     b.raw_trusted("<section><h1>")
     b.text(title)
     b.raw_trusted("</h1><div class='panel'><h3>")
-    b.text("${preset.name} · v${preset.version}")
-    b.raw_trusted("</h3><p>")
-    b.text("${preset.model} · ${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}")
-    b.raw_trusted("</p><pre>")
+    b.text("${preset.name}, version ${preset.version}")
+    b.raw_trusted("</h3>")
+    if !(radyard.app.api.v1.AppApi.preset_persistence() is .Durable) {
+        b.raw_trusted("<p class='notice'>Radyard will forget this preset when it restarts.</p>")
+    }
+    b.raw_trusted("<details><summary>Radiance YAML</summary><pre>")
     b.text(preset.raw_yaml)
-    b.raw_trusted("</pre><div class='actions'><a class='button' href='/presets'>Preset editor</a>")
+    b.raw_trusted("</pre></details><div class='actions'><a class='button primary'")
+    let _ = b.attr("href", "/#preset=${preset.name}")
+    b.raw_trusted(">Load this preset</a><a class='button' href='/presets'>Back to preset editor</a>")
     if !preset.settings.replicas {
         b.raw_trusted("<a class='button' href='/benchmarks'")
         let _ = b.attr("data-bench", preset.model)

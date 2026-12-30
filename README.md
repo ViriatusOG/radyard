@@ -6,26 +6,26 @@ Radyard is a self-hosted web frontend for the Radiance AMD GPU inference server.
 
 These screenshots show the Radyard interface with simulated Radiance telemetry and a demo account.
 
-![Radyard Overview with VRAM, utilization, and temperature bars on each GPU card](docs/screenshots/overview.png)
+![Radyard Overview with one table of models and one table of GPUs](docs/screenshots/overview.png)
 
 <details>
-<summary>Model monitor, live sessions, preset editor, and engine logs</summary>
+<summary>Model page, model search, preset editor, and engine logs</summary>
 
-### Model monitor
+### Model page
 
-![Model monitor with KV and per-GPU memory, generation history, and expert placement](docs/screenshots/model-monitor.png)
+![Model page with running requests, output speed, and where the model is stored](docs/screenshots/model-page.png)
 
-### Live sessions
+### Model search
 
-![Live sessions with active slots, queued requests, token counts, and KV usage](docs/screenshots/live-sessions.png)
+![Hugging Face search listing repositories with files Radiance can load](docs/screenshots/discover.png)
 
 ### Preset editor
 
-![Preset editor with GPU selection, tensor parallelism, and a per-GPU VRAM estimate](docs/screenshots/preset-editor.png)
+![Preset editor with GPU selection and a memory estimate for each GPU](docs/screenshots/preset-editor.png)
 
 ### Engine logs
 
-![Engine logs with search, severity filters, and copy controls](docs/screenshots/engine-logs.png)
+![Engine logs with search, error and warning filters, and copy controls](docs/screenshots/engine-logs.png)
 
 </details>
 

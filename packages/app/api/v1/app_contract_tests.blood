@@ -248,6 +248,7 @@ layer ContractProbe: AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { AuthError } { "{}".clone() }
     fn host_cpu(token: str) -> str fails { AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { AuthError } { fail .Forbidden }
+    fn host_space(token: str) -> Option<u64> { .None }
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError } { fail .Forbidden }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { AuthError } { fail .Forbidden }
     fn check_candidate(token: str, yaml: str) -> str fails { AuthError } { fail .Forbidden }

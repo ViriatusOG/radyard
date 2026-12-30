@@ -63,9 +63,9 @@ Open the model card on Hugging Face, sign in, and request access. Once approved,
 
 In Radyard, paste the exact Hugging Face repository ID or URL. The model card and revision-specific files link to the author's configuration examples. Radyard administrators can queue gated RAD and GGUF files using the server token. Downloaded files enter the shared server library, so review the model terms before adding a gated model to a shared server.
 
-## System inventory
+## Versions and hardware
 
-Open **Settings → System inventory** for the server’s software and hardware. **Check for updates** checks the Radiance stable releases and the harness upstreams. The selected harness versions remain pinned by their adapters. Linux packages and driver updates are managed by the host distribution. For project-local builds, record the Git commit used to build the deployed server in `bin/server.revision` alongside the binary to show the deployed build in the inventory.
+Open **Settings → Versions and hardware** for the server’s software and hardware. **Check for updates** checks the Radiance stable releases and the harness upstreams. The selected harness versions remain pinned by their adapters. Linux packages and driver updates are managed by the host distribution. For project-local builds, record the Git commit used to build the deployed server in `bin/server.revision` alongside the binary to show the deployed build in the inventory.
 
 ## Workspaces and harnesses
 
