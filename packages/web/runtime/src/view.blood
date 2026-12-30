@@ -32,6 +32,11 @@ a { color: inherit; text-decoration: none; }
 button, input, select, textarea { font: inherit; }
 button, .button { display: inline-block; border: 1px solid var(--line); border-radius: 999px; padding: 9px 16px; background: var(--panel); color: var(--text); cursor: pointer; }
 button:hover, .button:hover { border-color: var(--accent); color: var(--accent); }
+#preset-review { width: min(640px, calc(100% - 32px)); max-height: calc(100% - 32px); padding: 24px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); color: var(--text); }
+#preset-review::backdrop { background: rgb(16 13 23 / 58%); }
+#preset-review h2 { margin-top: 0; }
+#preset-review-diff { max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-2); }
+#preset-review .actions { justify-content: flex-end; margin-bottom: 0; }
 .skip { position: absolute; left: -9999px; }
 .skip:focus { left: 16px; top: 16px; z-index: 5; background: var(--panel); padding: 8px; }
 .page { max-width: 1220px; margin: 0 auto; padding: 0 28px 48px; }
@@ -222,7 +227,7 @@ progress { width:100%;accent-color:var(--accent) }
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-Szy6I+LKB64kNVEOti9JgZqgOxzpSa9KsI4cxOAEuR8='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-hHIcGO2oF0DktLuGt0FCfsyrbD0zvJh/zfhEgXThMN4='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -425,19 +430,15 @@ pub fn render_setup(status: u16, context: PageContext, setup_token: str, csrf_to
     render_form_page(status, context, "/setup", csrf_token, FormCopy { title: "Create the first administrator", description: "First-run setup uses a one-time token and never creates a default password." }, fields.finish(), error)
 }
 
-priv fn push_rows_table(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel) {
-    b.raw_trusted("<div class=\"table-wrap\"><table><thead><tr><th>Item</th><th>Value</th></tr></thead><tbody>")
+priv fn push_snapshot_rows(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel) {
     for row in model.rows {
-        b.raw_trusted("<tr><td>")
+        if !row.label.starts_with("Snapshot ") { continue }
+        b.raw_trusted("<article class='panel'><h3>")
         b.text(row.label)
-        b.raw_trusted("</td><td>")
+        b.raw_trusted("</h3><p>")
         b.text(row.value)
-        b.raw_trusted("</td></tr>")
+        b.raw_trusted("</p></article>")
     }
-    if model.rows.is_empty() {
-        b.raw_trusted("<tr><td colspan=\"2\">No runtime rows are available; the domain operation is explicitly unimplemented.</td></tr>")
-    }
-    b.raw_trusted("</tbody></table></div>")
 }
 
 priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: PageContext, model: radyard.app.api.v1.ViewModel) needs { radyard.app.api.v1.AppApi } {
@@ -462,7 +463,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
         },
         .Models => {
             let manage = radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageModels, .None).allowed
-            if manage && context.model_tab.is_empty() { search_box(mut b, context, "", "") }
+            if manage && context.model_tab.is_empty() { search_box(mut b, context, "", "", 10u64) }
             if context.model_tab == "library" || context.model_tab == "downloads" {
                 library(mut b, context)
                 return
@@ -540,6 +541,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 return
             }
             if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageRestores, .None).allowed { return }
+            push_snapshot_rows(mut b, model)
             b.raw_trusted("<div class=\"panel\"><h3>Create a restore point</h3><p class=\"muted\">The application façade reports simulated, volatile, and durable status explicitly. Empty optional references are not fabricated.</p><form method=\"post\" action=\"/restore/create\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">App version<input name=\"app_version\" required></label><label class=\"field\">Engine commit<input name=\"engine_commit\" required></label><label class=\"field wide\">Engine build directory<input name=\"engine_build_dir\" required></label><label class=\"field\">ROCm version<input name=\"rocm_version\" required></label><label class=\"field\">Compiler version<input name=\"compiler_version\" required></label><label class=\"field\">Kernel version<input name=\"kernel_version\" required></label><label class=\"field wide\">Database path<input name=\"database_path\" required></label></div><div class=\"actions\"><button type=\"submit\">Create snapshot</button></div></form></div>")
@@ -555,7 +557,8 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 return
             }
             if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageRestores, .None).allowed { return }
-            b.raw_trusted("<div class=\"panel\"><h3>Export a portable backup</h3><p class=\"muted\">Export creates a versioned JSON archive with BLAKE3 checksums. The server requires ManageRestores and CSRF; volatile or simulated state is labeled above.</p><form method=\"post\" action=\"/backups/export\">")
+            push_snapshot_rows(mut b, model)
+            b.raw_trusted("<div class=\"panel\"><h3>Export a portable backup</h3><p class=\"muted\">Export creates a versioned JSON archive with BLAKE3 checksums. Choose the snapshot you want to export.</p><form method=\"post\" action=\"/backups/export\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Download backup</button></div></form></div>")
             b.raw_trusted("<div class=\"panel\"><h3>Inspect an archive</h3><p class=\"muted\">Paste the archive as padded standard Base64. Inspection validates format, paths, entry checksums, metadata, and the 128 MiB cap without importing it.</p><form method=\"post\" action=\"/backups/inspect\">")
@@ -634,6 +637,15 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("</details>")
         },
         .Harnesses => {
+            let workspace = radyard.app.api.v1.AppApi.workspace_root(context.session_token, context.user_id) catch { _ => "".clone() }
+            let models: Vec<str> = []
+            if !workspace.is_empty() && radyard.app.api.v1.AppApi.fleet() is .Some(fleet) {
+                for item in fleet.activity {
+                    if (item.status == "Loaded" || item.status == "Parked") && radyard.app.api.v1.AppApi.authorize(context.session_token, .UseModels, .Some(item.model.clone())).allowed {
+                        models.push(item.model.clone())
+                    }
+                }
+            }
             b.raw_trusted("<div class='split'>")
             for adapter in radyard.app.api.v1.AppApi.harness_adapters() {
                 b.raw_trusted("<article class='panel'><div class='bar'><h3>")
@@ -660,15 +672,34 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                             b.raw_trusted("<button name='remove' value='true' data-confirm='Uninstall this harness for everyone? Its files will be archived and your workspace will remain.'>Uninstall</button></form></div>")
                             b.raw_trusted("<p class='muted'>Radyard installs tested versions. A newer release needs a verified adapter update.</p>")
                         }
-                        let workspace = radyard.app.api.v1.AppApi.workspace_root(context.session_token, context.user_id) catch { _ => "".clone() }
                         if workspace.is_empty() {
-                            b.raw_trusted("<p>Assign a workspace to this account before starting a task.</p></article>")
+                            b.raw_trusted("<p>A workspace assignment is required to run tasks.</p>")
+                            if context.role == "Admin" {
+                                b.raw_trusted("<a class='button'")
+                                let _ = b.attr("href", "/settings/users?workspace=${context.user_id}#workspace-${context.user_id}")
+                                b.raw_trusted(">Assign my workspace</a>")
+                            } else {
+                                b.raw_trusted("<p>Ask an administrator to assign a project folder to your account.</p>")
+                            }
+                            b.raw_trusted("</article>")
                             continue
                         }
-                        b.raw_trusted("<form method='post' action='/harnesses/start'>")
+                        if models.is_empty() {
+                            b.raw_trusted("<p>A loaded model you can use is required to start a task.</p><a class='button' href='/'>View models on Overview</a></article>")
+                            continue
+                        }
+                        b.raw_trusted("<form method='post' action='/harnesses/start'><h4>Run a task</h4>")
                         push_hidden_csrf(mut b, context.csrf_token)
                         host_input(mut b, "adapter", id)
-                        b.raw_trusted("<p>One isolated run can read and edit your assigned workspace. Check the results before using the files.</p><label class='field'>Served model ID<input required name='model'></label><label class='field'>Task<textarea required name='prompt' maxlength='8192'></textarea></label><button>Run in workspace</button></form></article>")
+                        b.raw_trusted("<p>The harness can read and edit your assigned project during this run.</p><label class='field'>Model<select required name='model'><option value=''>Choose a model</option>")
+                        for name in models {
+                            b.raw_trusted("<option")
+                            let _ = b.attr("value", name)
+                            b.raw_trusted(">")
+                            b.text(name)
+                            b.raw_trusted("</option>")
+                        }
+                        b.raw_trusted("</select></label><label class='field'>Task<textarea required name='prompt' maxlength='8192' rows='3' placeholder='Summarize the files in this project'></textarea></label><button class='primary'>Run in workspace</button></form></article>")
                         continue
                     }
                     if context.role == "Admin" {
@@ -786,27 +817,24 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
         b.raw_trusted("<div class='panel'><p class='eyebrow'>Workspace boundary</p><h3>")
         for row in model.rows { if row.label == "Assigned workspace" { b.text(row.value) } }
         b.raw_trusted("</h3><p>Runs require an assigned directory and the Linux workspace bridge. Each task receives access to this project only.</p>")
-        if context.role == "Admin" { b.raw_trusted("<a href='/settings/users'>Manage assignments →</a>") }
+        if context.role == "Admin" {
+            b.raw_trusted("<a")
+            let _ = b.attr("href", "/settings/users?workspace=${context.user_id}#workspace-${context.user_id}")
+            b.raw_trusted(">Manage my workspace →</a>")
+        }
         b.raw_trusted("</div>")
     }
     push_workspace_forms(mut b, page, context, model)
+    if page is .Harnesses && context.role == "Admin" {
+        b.raw_trusted("<details class='panel'><summary>Add a harness</summary><p>Use Install on a supported harness. Each adapter is tested with a specific release and runs tasks in the assigned workspace.</p><p>Adding a different harness requires a Radyard adapter for that CLI and release. The adapter controls installation, model access and filesystem isolation.</p><a href='https://github.com/ViriatusOG/radyard/blob/next/docs/HOST.md#workspaces-and-harnesses' target='_blank' rel='noopener noreferrer'>Read the harness setup guide</a></details>")
+    }
     if page is .Dashboard { b.raw_trusted("</div></div>") }
-    if page is .Dashboard || context.advanced || model.status is .Simulated {
-        b.raw_trusted("<details class='panel'><summary>Diagnostics</summary>")
-        if page is .Dashboard {
-            b.raw_trusted("<div class='actions'><label><input id='refresh' type='checkbox' checked> Update live activity automatically</label>")
-            if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
-                b.raw_trusted("<a class='button' href='/settings/logs'>Engine logs</a>")
-            }
-            b.raw_trusted("</div><p class='muted'>Refresh updates GPU usage, request slots and KV cache while this tab is visible. Turn it off to freeze the display.</p>")
+    if page is .Dashboard {
+        b.raw_trusted("<details class='panel'><summary>Live activity controls</summary><div class='actions'><label><input id='refresh' type='checkbox' checked> Update live activity automatically</label>")
+        if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
+            b.raw_trusted("<a class='button' href='/settings/logs'>Engine logs</a>")
         }
-    b.raw_trusted("<p>")
-    b.text(status_text(model.status))
-    b.raw_trusted(" · ")
-    b.text(model.description)
-    b.raw_trusted("</p>")
-    push_rows_table(mut b, model)
-        b.raw_trusted("</details>")
+        b.raw_trusted("</div><p class='muted'>Refresh updates GPU usage, request slots and KV cache while this tab is visible.</p></details>")
     }
     b.raw_trusted("</section>")
     let active: str = if page is .Presets { "/presets" } else if page is .Restore { "/restore" } else if page is .Backups { "/backups" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else if page is .Playground { "/playground" } else { "/connect" }

@@ -60,13 +60,27 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
   const validator = path.join(dir,'radiance')
   await writeFile(config, '# radyard-managed-fleet\nmemory:\n  gpu-headroom-mib: 256\nmodels: {}\n')
   await writeFile(validator, '#!/bin/sh\ntest "$1" = --config && test -f "$2" && test "$3" = --check\n',{mode:0o700})
+  const hostHelper = path.join(dir, 'host-helper')
+  const inventory = JSON.stringify({
+    hardware: [{name: 'CPU', value: 'Test processor'}],
+    software: [{name: 'Radiance (stable)', installed: 'v2.14.0', latest: 'v2.14.0', status: 'Current'}],
+    checked: '2026-12-30 12:00:00 UTC'
+  })
+  await writeFile(hostHelper, `#!/bin/sh
+case "$1" in
+  inventory) printf '%s\n' '${inventory}' ;;
+  dsh-version) printf '%s\n' dsh-v0.4.1-alpha.1 ;;
+  *) exec "$RADYARD_TEST_REAL_HOST" "$@" ;;
+esac
+`, {mode: 0o700})
   let child
   async function start() {
     child = spawn(binary, [], {
       stdio: 'inherit',
       env: {
         PATH: process.env.PATH,
-        RADYARD_HOST_BIN: path.resolve(__dirname,'../../../tools/radyard-host'),
+        RADYARD_HOST_BIN: hostHelper,
+        RADYARD_TEST_REAL_HOST: path.resolve(__dirname, '../../../tools/radyard-host'),
         RADYARD_MANAGED_CONFIG: config,
         RADYARD_RADIANCE_BIN: validator,
         RADYARD_PORT: String(port),
@@ -153,8 +167,15 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await page.getByText('reviewer · Viewer · Active').click()
     await page.locator('details[open] input[name=root]').fill('/srv/projects/reviewer')
     await page.locator('details[open] button[value=root]').click()
-    await page.getByText('reviewer · Viewer · Active').click()
     await expect(page.locator('details[open] input[name=root]')).toHaveValue('/srv/projects/reviewer')
+    await page.goto('/settings')
+    await page.getByRole('link', { name: /System inventory/ }).click()
+    await expect(page.getByRole('heading', { name: 'System inventory' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Hardware' })).toBeVisible()
+    await expect(page.getByRole('row', {name: /Radiance.*v2.14.0.*Current/})).toBeVisible()
+    await expect(page.getByText('Test processor')).toBeVisible()
+    await page.getByRole('button', {name: 'Check for updates'}).click()
+    await expect(page.getByText('Last checked 2026-12-30 12:00:00 UTC')).toBeVisible()
     await page.goto('/models')
     await expect(page.getByLabel('Search Hugging Face')).toBeVisible()
     await page.getByRole('link',{name:'Library',exact:true}).click()
@@ -165,6 +186,10 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await expect(page.locator('#library')).toHaveCount(0)
     await page.goto('/harnesses')
     await expect(page.locator('#install')).toHaveCount(0)
+    await page.getByRole('article').filter({hasText: 'DeepSeek Harness'}).getByRole('link', {name: 'Assign my workspace'}).click()
+    await expect(page.locator('details[open] input[name=root]')).toBeVisible()
+    await expect(page.locator('details[open] summary')).toContainText('admin')
+    await page.getByRole('link', {name: 'Return to harnesses'}).filter({visible: true}).click()
     await page.goto('/settings?mode=advanced')
     await page.goto('/harnesses')
     await page.getByRole('article').filter({hasText:'microPi'}).getByText('Set up harness').click()
@@ -189,11 +214,14 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
 
     await page.getByLabel('Reserve per GPU').fill('96')
     await expect(page.locator('#layout')).toContainText('TP 2')
+    await page.getByText('Sampling & lifecycle').click()
+    await page.getByLabel('Top K').fill('40')
     await page.getByText('Extra engine flags').click()
     await page.locator('[name=flags]').fill('tp-wire=exact')
     await page.getByText('Preview YAML').click()
     await expect(page.locator('#preview')).toContainText('gpu-headroom-mib: 96')
     await expect(page.locator('#preview')).toContainText('max-num-seqs: 8')
+    await expect(page.locator('#preview')).toContainText('top-k: 40')
     await expect(page.locator('#preview')).toContainText('cards: [0, 2]')
     await page.getByText('Check with Radiance').click()
     await expect(page.locator('#preview')).toContainText('Radiance accepted the candidate for team-coding')
@@ -216,17 +244,32 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await page.goto('/presets')
     await page.getByText('Edit preset').click()
     await expect(page.getByLabel('Reserve per GPU')).toHaveValue('96')
+    await expect(page.locator('[name=top_k]')).toHaveValue('40')
     await expect(page.locator('[name=flags]')).toHaveValue('tp-wire=exact')
     await page.getByLabel('Reserve per GPU').fill('128')
     await page.getByText('Update preset', {exact:true}).click()
     await expect(page.getByRole('heading', {name:'Preset updated'})).toBeVisible()
     await page.goto('/')
     await page.getByLabel('Saved preset').selectOption('team-coding')
-    page.once('dialog', dialog => dialog.accept())
-    await page.getByRole('button',{name:'Review and load preset'}).click()
+    const loadPreset = page.getByRole('button', {name: 'Load preset', exact: true})
+    const reviewPreset = page.getByRole('dialog', {name: 'Apply configuration changes?'})
+    await loadPreset.click()
+    await expect(reviewPreset).toBeVisible()
+    await expect(reviewPreset).toContainText('gpu-headroom-mib: 128')
+    await reviewPreset.getByRole('button', {name: 'Cancel'}).click()
+    await expect(page.locator('#deploy-status')).toContainText('Cancelled before activation.')
+    expect(await readFile(config,'utf8')).toContain('gpu-headroom-mib: 256')
+    await loadPreset.click()
+    await reviewPreset.getByRole('button', {name: 'Apply changes'}).click()
     await expect(page.locator('#deploy-status')).toContainText('Loaded · team-coding v2')
     expect(calls).toContain('/admin/models/team-coding/load?wait=1')
     expect(await readFile(config,'utf8')).toContain('gpu-headroom-mib: 128')
+    expect(await readFile(config+'.previous','utf8')).toContain('gpu-headroom-mib: 256')
+    const reloadCount = calls.filter(call => call === '/admin/reload').length
+    await loadPreset.click()
+    await expect(page.locator('#deploy-status')).toContainText('Loaded · team-coding v2')
+    await expect(reviewPreset).toBeHidden()
+    expect(calls.filter(call => call === '/admin/reload')).toHaveLength(reloadCount)
     expect(await readFile(config+'.previous','utf8')).toContain('gpu-headroom-mib: 256')
     const capture = spawn(binary, [], {
       env: {...process.env, RADYARD_CAPTURE_LOGS:'1', RADYARD_DATA_DIR:dir}
@@ -358,8 +401,8 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await nav.getByText('Models', { exact: true }).click()
     await page.getByLabel('Search Hugging Face').fill('demo')
     await page.getByRole('button', { name: 'Search', exact: true }).click()
-    await expect(page.getByRole('heading', { name: 'Model search failed' })).toBeVisible()
-    await expect(page.getByRole('alert')).toContainText('Unsupported')
+    await expect(page.getByRole('alert')).toContainText('Model search failed')
+    await expect(page.getByLabel('Search Hugging Face')).toHaveValue('demo')
     await page.getByRole('button', { name: 'Log out' }).click()
     await expect(page).toHaveURL(/\/login$/)
   } finally {

@@ -1,7 +1,7 @@
 namespace radyard.web.runtime
 
 @derive(std.Json)
-priv struct HostItem { name: str, path: str, size: u64, status: str, received: u64 = 0u64 }
+priv struct HostItem { id: str = "", name: str, path: str, size: u64, status: str, received: u64 = 0u64 }
 
 priv fn host_input(mut b: html.Buffer, key: str, value: str) {
     b.raw_trusted("<input type='hidden'")
@@ -21,8 +21,9 @@ priv fn host_request(req: http.Request, download: bool) -> http.Response needs {
         return secure_response(http.Response.text(403, "Access denied"))
     }
     if download {
-        let _ = radyard.app.api.v1.AppApi.queue_public(context.session_token, form_value(pairs,"repo"), form_value(pairs,"commit"), form_value(pairs,"file")) catch {
-            _ => return render_message(400, context, "Download unavailable", "Check host setup, Hub connectivity and the public file revision. Only RAD and GGUF files with SHA-256 metadata can be queued."),
+        let _ = radyard.app.api.v1.AppApi.queue_public(context.session_token, form_value(pairs,"repo"), form_value(pairs,"commit"), form_value(pairs,"file"), form_bool(pairs,"authenticated")) catch {
+            radyard.app.api.v1.AuthError.Forbidden => return render_message(403, context, "Download unavailable", "An administrator must queue downloads that require the server’s Hugging Face token."),
+            _ => return render_message(400, context, "Download unavailable", "For gated files, request access on the Hugging Face model card and check that the server token has read access. Downloads require a RAD or GGUF file with SHA-256 metadata."),
         }
         return redirect("/models?tab=downloads")
     }
@@ -30,6 +31,17 @@ priv fn host_request(req: http.Request, download: bool) -> http.Response needs {
         _ => return secure_response(http.Response.text(409, "Could not validate or activate. Check the saved version, GPU mapping, managed configuration and engine logs. Verify fleet state before retrying.")),
     }
     secure_response(http.Response.text(200,result).with_header("Cache-Control", "private, no-store"))
+}
+
+priv fn preset_review_dialog(mut b: html.Buffer) {
+    b.raw_trusted(r#"<dialog id="preset-review" aria-labelledby="preset-review-title" aria-describedby="preset-review-description">
+<h2 id="preset-review-title">Apply configuration changes?</h2>
+<p id="preset-review-description">Review the changes to what Radiance serves. Applying a different configuration can unload currently running models.</p>
+<pre id="preset-review-diff" tabindex="0" aria-label="Configuration changes"></pre>
+<form method="dialog" class="actions">
+<button value="cancel" autofocus>Cancel</button>
+<button value="apply" class="primary">Apply changes</button>
+</form></dialog>"#)
 }
 
 priv fn host_options(mut b: html.Buffer, context: PageContext, bench: bool) needs { radyard.app.api.v1.AppApi } {
@@ -51,6 +63,7 @@ priv fn host_options(mut b: html.Buffer, context: PageContext, bench: bool) need
     if bench { b.raw_trusted("<p>Run selected single-instance presets in order. Your key must allow each preset ID. Leave unchecked to test the current model.</p>") }
     else { b.raw_trusted("<button type='button' id='deploy'>Review and activate</button>") }
     b.raw_trusted("<p id='deploy-status' role='status'></p></details>")
+    preset_review_dialog(mut b)
 }
 
 priv fn dashboard_presets(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
@@ -73,5 +86,6 @@ priv fn dashboard_presets(mut b: html.Buffer, context: PageContext) needs { rady
         b.text("${preset.name} · v${preset.version} · ${preset.settings.cards.len()} GPU(s)")
         b.raw_trusted("</option>")
     }
-    b.raw_trusted("</select></label><p class='muted'>Review the GPU placement and fleet changes before loading. This replaces the active managed configuration.</p><button class='primary' id='deploy' type='button'>Review and load preset</button><p id='deploy-status' role='status'></p></div>")
+    b.raw_trusted("</select></label><p class='muted'>Loads the model with this preset. You’ll review any changes to the running configuration first.</p><button class='primary' id='deploy' type='button'>Load preset</button><p id='deploy-status' role='status'></p></div>")
+    preset_review_dialog(mut b)
 }

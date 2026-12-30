@@ -226,13 +226,18 @@ priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
         let _ = b.attr("data-reserve_mib", std.text.show(s.vram_headroom_bytes / 1_048_576u64))
         let _ = b.attr("data-temp", std.text.show(s.sampling.temperature ?? 1.0))
         let _ = b.attr("data-top_p", std.text.show(s.sampling.top_p ?? 1.0))
+        let _ = b.attr("data-top_k", if s.sampling.top_k is .Some(value) { std.text.show(value) } else { "".clone() })
+        if s.sampling.min_p is .Some(value) { let _ = b.attr("data-min_p", std.text.show(value)) }
         if s.sampling.max_tokens is .Some(limit) { let _ = b.attr("data-max_tokens", std.text.show(limit)) }
         if s.parking.unload_after_idle_seconds is .Some(idle) { let _ = b.attr("data-idle", std.text.show(idle)) }
         if s.parking.keep_pinned { let _ = b.attr("data-pin", "on") }
         if s.parking.load_at_startup { let _ = b.attr("data-preload", "on") }
-        if s.drafter.model is .Some(draft) {
-            let _ = b.attr("data-drafter", draft)
+        if s.drafter.enabled {
             let _ = b.attr("data-speculative", std.text.show(s.drafter.speculative_tokens))
+            let _ = b.attr("data-draft_window", s.drafter.window)
+            if s.drafter.coupling { let _ = b.attr("data-draft_coupling", "on") }
+            if s.drafter.model is .Some(draft) { let _ = b.attr("data-drafter", draft) }
+            else { let _ = b.attr("data-embedded_drafter", "on") }
         }
         let flags: Vec<str> = []
         for flag in s.engine_flags {
@@ -241,7 +246,8 @@ priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
                 .Number(n) => std.text.show(n),
                 .Boolean(x) => std.text.show(x),
             }
-            flags.push("${flag.key}=${value}")
+            if flag.key == "host-pool-mib" { let _ = b.attr("data-host_pool_mib", value) }
+            else { flags.push("${flag.key}=${value}") }
         }
         let _ = b.attr("data-flags", std.text.join(flags, "\n"))
         b.raw_trusted(">Edit preset</button></article>")
@@ -314,11 +320,21 @@ priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api
 <details class="panel"><summary>Sampling &amp; lifecycle</summary><div class="field-grid">
 <label class="field">Temperature<input type="number" min="0" step="any" name="temp" value="0.7" required></label>
 <label class="field">Top P<input type="number" min="0" max="1" step="any" name="top_p" value="0.95" required></label>
+<label class="field">Top K<input type="number" min="0" step="1" name="top_k" value="64" inputmode="numeric"><small>Leave blank for the model default. Radiance uses its full candidate pool at 0.</small></label>
+<label class="field">Min P<input type="number" min="0" max="1" step="any" name="min_p" placeholder="Model default"></label>
 <input type="hidden" name="max_tokens"><small>Reply limits are set per request.</small>
 <label class="field">Unload after idle seconds<input type="number" min="1" name="idle" value="900"></label>
 <label><input type="checkbox" name="preload"> Load at startup</label><label><input type="checkbox" name="pin"> Keep pinned</label>
-<label class="field">Draft model<input name="drafter"></label><label class="field">Speculative tokens<input type="number" name="speculative" min="1" value="4"></label></div></details>
-<details class="panel"><summary>Extra engine flags</summary><p>One option per line. Supported keys are tp-wire, prefix-cache-mib and max-num-batched-tokens.</p><label class="field">Flags<textarea name="flags" placeholder="tp-wire=exact&#10;max-num-batched-tokens=2048"></textarea></label></details>
+<label><input type="checkbox" name="embedded_drafter"> Use the drafter built into the model</label>
+<label class="field">Draft model<input name="drafter" placeholder="Optional separate draft model"></label>
+<label class="field">Speculative tokens<input type="number" name="speculative" min="1" value="4"></label>
+<label class="field">Draft window<select name="draft_window"><option>fixed</option><option>adaptive</option></select></label>
+<label><input type="checkbox" name="draft_coupling"> Enable draft coupling</label></div></details>
+<details class="panel"><summary>Extra engine flags</summary>
+<label class="field">Host weight pool (MiB)<input type="number" name="host_pool_mib" min="0" step="1" placeholder="Engine default"><small>Total pinned RAM for weights. Radiance divides it across the ranks.</small></label>
+<label class="field">Flags<textarea name="flags" placeholder="placement=expert_tiered&#10;prefix-cache-mib=8192"></textarea></label>
+<p class="muted">Use key=value lines, or paste Radiance flags and select Import flags to fill matching preset fields.</p>
+<div class="actions"><button id="import-flags" type="button">Import flags</button><span id="import-flags-status" role="status"></span></div></details>
 </div><aside><div class="panel"><p class="eyebrow">Placement plan</p><h3 id="layout">Choose GPUs</h3><div class="slots" id="slots"></div><p id="capacity"></p></div><div class="panel vram-panel">
 <div class="bar"><h3>VRAM at full context</h3><span id="budget-status" class="badge">Choose GPUs</span></div>
 <div class="vram-totals"><div><small>Estimated load / selected VRAM</small><strong id="budget-total">—</strong></div><div><small>KV cache across selected GPUs</small><strong id="budget-kv">—</strong></div></div>

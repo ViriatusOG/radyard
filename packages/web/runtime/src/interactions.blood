@@ -158,23 +158,82 @@ pub const WORKSPACE_SCRIPT: str = r#"
     updateSample()
     setInterval(pollTelemetry, interval)
   }
-  if (get('download-active')) {
+  if (get('download-rows')) {
     let updating = false
-    const timer = setInterval(async () => {
+    let samples = new Map()
+    const liveStatus = get('download-live-status')
+    function timeRemaining(seconds) {
+      const minutes = Math.ceil(seconds / 60)
+      if (minutes <= 1) return 'Less than 1 min remaining'
+      if (minutes < 60) return 'About ' + minutes + ' min remaining'
+      const hours = Math.floor(minutes / 60)
+      const remainder = minutes % 60
+      return 'About ' + hours + ' hr' + (remainder ? ' ' + remainder + ' min' : '') + ' remaining'
+    }
+    function updateDownloadRows(container) {
+      const current = new Map()
+      const now = performance.now()
+      let active = false
+      for (const row of container.querySelectorAll('[data-download]')) {
+        const {download, status, received, size} = row.dataset
+        const bytes = Number(received)
+        const total = Number(size)
+        const label = row.querySelector('[data-download-rate]')
+        const old = samples.get(download)
+        const stats = []
+        if (total > 0) {
+          const percent = bytes >= total ? 100 : Math.floor(1000 * bytes / total) / 10
+          stats.push(percent.toFixed(1) + '%')
+        }
+        if (status === 'Downloading') {
+          active = true
+          const valid = old && bytes >= old.bytes && now > old.time && now - old.time < 30000
+          const delta = valid ? (bytes - old.bytes) * 1000 / (now - old.time) : 0
+          const rate = delta > 0 && old.rate > 0 ? 0.6 * old.rate + 0.4 * delta : delta
+          current.set(download, {bytes, time:now, rate})
+          if (rate > 0) {
+            stats.push(rate >= 1048576 ? (rate / 1048576).toFixed(1) + ' MiB/s' : (rate / 1024).toFixed(1) + ' KiB/s')
+            if (total > bytes) stats.push(timeRemaining((total - bytes) / rate))
+          } else stats.push(valid ? 'Waiting for more data' : 'Measuring speed…')
+        } else if (status === 'Verifying' || status === 'Queued') {
+          active = true
+          if (status === 'Verifying') stats.push('Checking file integrity')
+        }
+        label.textContent = stats.join(' · ')
+      }
+      samples = current
+      return active
+    }
+    let timer
+    const schedule = active => {
+      clearTimeout(timer)
+      if (!document.hidden) timer = setTimeout(pollDownloads, active ? 2000 : 10000)
+    }
+    async function pollDownloads() {
       if (updating || document.hidden) return
       updating = true
+      let active = true
       try {
         const response = await fetch('/models?tab=downloads', {cache:'no-store',redirect:'error'})
         if (!response.ok) throw Error()
         const doc = new DOMParser().parseFromString(await response.text(),'text/html')
-        const downloads = doc.getElementById('downloads')
-        if (!downloads) throw Error()
-        get('downloads').replaceWith(downloads)
-        if (!doc.getElementById('download-active')) clearInterval(timer)
+        const rows = doc.getElementById('download-rows')
+        if (!rows) throw Error()
+        active = updateDownloadRows(rows)
+        get('download-rows').replaceWith(rows)
+        liveStatus.textContent = ''
       } catch {
-        // Retry transient connection failures on the next poll.
-      } finally { updating = false }
-    }, 4000)
+        liveStatus.textContent = 'Could not refresh downloads. Retrying…'
+      } finally {
+        updating = false
+        schedule(active)
+      }
+    }
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) clearTimeout(timer)
+      else pollDownloads()
+    })
+    schedule(updateDownloadRows(get('download-rows')))
   }
   const filter = get('filter')
   if (filter) {
@@ -218,9 +277,23 @@ pub const WORKSPACE_SCRIPT: str = r#"
       const [from,to] = line.split(' ')
       if (initial && initial !== from) throw Error('Fleet changed. Review again.')
       initial = from
-      steps.push({item,expected:(steps.at(-1)?.to || from)+' '+to,to,diff:diff.join('\n') || 'No changes'})
+      const before = steps.at(-1)?.to || from
+      steps.push({item,expected:before+' '+to,to,changed:before !== to,diff:diff.join('\n')})
     }
-    if (steps.length && !confirm('Replace the managed fleet in this order? The last configuration stays active. Changes compared with the current file:\n\n'+steps.map(step=>step.item.name+' v'+step.item.version+'\n'+step.diff).join('\n\n'))) throw Error('Cancelled before activation.')
+    const changes = steps.filter(step => step.changed)
+    if (changes.length) {
+      const dialog = get('preset-review')
+      get('preset-review-diff').textContent = changes.map(step => {
+        const name = step.item.name+' v'+step.item.version
+        return name+'\n'+(step.diff || 'Restores the configuration active before this plan.')
+      }).join('\n\n')
+      dialog.returnValue = ''
+      const accepted = await new Promise(resolve => {
+        dialog.addEventListener('close', () => resolve(dialog.returnValue === 'apply'), {once:true})
+        dialog.showModal()
+      })
+      if (!accepted) throw Error('Cancelled before activation.')
+    }
     return steps
   }
   async function activate(step, load=false) {
@@ -652,6 +725,61 @@ pub const WORKSPACE_SCRIPT: str = r#"
       update()
       fields.name.focus()
     }
+  }
+  get('import-flags').onclick = () => {
+    const output = get('import-flags-status')
+    const source = fields.flags.value.trim().replace(/^\\(?=--)/, '')
+    if (!source) { output.textContent = 'Paste Radiance options first.'; return }
+    const fieldNames = new Map([
+      ['gpu-headroom-mib','reserve_mib'], ['host-pool-mib','host_pool_mib'],
+      ['temp','temp'], ['top-p','top_p'], ['top-k','top_k'], ['min-p','min_p'],
+      ['draft-window','draft_window'], ['draft-coupling','draft_coupling'],
+      ['num-speculative-tokens','speculative'], ['max-model-len','context_length'],
+      ['max-num-seqs','slots'], ['kv-cache-dtype','kv']
+    ])
+    const advanced = new Set([
+      'placement','ngram-placement','embedding-placement','vision-tower-placement',
+      'draft-depth','draft-verify','checkpoint-slots','prefix-cache-mib','prefix-cache-ttl',
+      'prefix-resume','max-num-batched-tokens','presence-penalty','repetition-penalty','tp-wire'
+    ])
+    const argumentsList = source.startsWith('--') ? source.split(/\s+/) : source.split(/\n/).map(line => line.trim()).filter(Boolean)
+    const parsed = new Map()
+    try {
+      for (let index = 0; index < argumentsList.length; index++) {
+        const item = argumentsList[index].replace(/^--/, '')
+        const equals = item.indexOf('=')
+        const key = (equals >= 0 ? item.slice(0,equals) : item).trim()
+        const value = (equals >= 0 ? item.slice(equals+1) : argumentsList[++index] || '').trim()
+        if (!fieldNames.has(key) && !advanced.has(key)) throw Error('Unsupported flag: '+key)
+        if (!value || value.startsWith('--') || /\s/.test(value)) throw Error('Enter one value for '+key+'.')
+        if (parsed.has(key)) throw Error('Duplicate flag: '+key)
+        const field = fields[fieldNames.get(key)]
+        if (field?.tagName === 'SELECT' && !Array.from(field.options).some(option => option.value === value)) throw Error('Unsupported value for '+key+'.')
+        if (field?.type === 'number') {
+          const validation = field.cloneNode()
+          validation.value = value
+          if (!validation.value || !validation.checkValidity()) throw Error('Invalid value for '+key+'.')
+        }
+        if (field?.type === 'checkbox' && value !== 'on' && value !== 'off') throw Error('Use on or off for '+key+'.')
+        parsed.set(key,value)
+      }
+    } catch (error) {
+      output.textContent = error.message
+      return
+    }
+    const extras = []
+    for (const [key,value] of parsed) {
+      const field = fields[fieldNames.get(key)]
+      if (!field) { extras.push(key+'='+value); continue }
+      if (field.type === 'checkbox') field.checked = value === 'on'
+      else field.value = value
+    }
+    if (['draft-window','draft-coupling','draft-depth','draft-verify','num-speculative-tokens'].some(key => parsed.has(key)) &&
+        !fields.drafter.value) fields.embedded_drafter.checked = true
+    fields.flags.value = extras.join('\n')
+    fields.top_k.closest('details').open = true
+    output.textContent = 'Imported '+parsed.size+' options. Preview YAML to review them.'
+    update()
   }
   fields.kv.addEventListener('input', () => { get('cost').value = '' })
   fields.model.addEventListener('input', () => {

@@ -553,9 +553,10 @@ pub service AppApi {
     fn engine_logs(token: str, before: u64) -> LogPage fails { AuthError }
     fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { AuthError }
     fn check_radiance_release(token: str) -> str fails { AuthError }
+    fn system_inventory(token: str, check: bool) -> str fails { AuthError }
     fn host_cpu(token: str) -> str fails { AuthError }
     fn host_library(token: str) -> str fails { AuthError }
-    fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { AuthError }
+    fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { AuthError }
     fn check_candidate(token: str, yaml: str) -> str fails { AuthError }
     fn save_log_policy(token: str, policy: LogPolicy) fails { AuthError }

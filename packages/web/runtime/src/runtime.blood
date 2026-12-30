@@ -421,7 +421,7 @@ priv fn expected_yaml(pairs: [(str, str)]) -> str {
 
 priv fn preset_settings_from_pairs(
     pairs: [(str, str)],
-) -> radyard.app.api.v1.PresetSettings {
+) -> radyard.app.api.v1.PresetSettings fails { radyard.app.api.v1.PresetError } {
     let settings = radyard.app.api.v1.default_preset_settings()
     settings.context_length = form_u64(pairs, "context_length", settings.context_length)
     settings.tensor_parallel_width = form_u64(
@@ -448,9 +448,29 @@ priv fn preset_settings_from_pairs(
         settings.sampling.max_tokens = form_optional_u64(pairs, "max_tokens")
         settings.sampling.temperature = .Some(std.num.parse_f64(form_value(pairs, "temp")) catch { _ => -1.0 })
         settings.sampling.top_p = .Some(std.num.parse_f64(form_value(pairs, "top_p")) catch { _ => -1.0 })
+        if http.Form.get_cloned(pairs, "top_k") is .Some(input) {
+            let value = input.trim()
+            settings.sampling.top_k = if value.is_empty() { .None }
+                else { .Some(std.num.parse_u64(value) catch { _ => fail radyard.app.api.v1.PresetError.InvalidSettings }) }
+        }
+        let min_p = form_value(pairs, "min_p").trim()
+        if !min_p.is_empty() {
+            settings.sampling.min_p = .Some(std.num.parse_f64(min_p) catch { _ => -1.0 })
+        }
         settings.drafter.model = optional_form_value(pairs, "drafter")
-        settings.drafter.enabled = settings.drafter.model.is_some()
+        settings.drafter.enabled = settings.drafter.model.is_some() || form_bool(pairs, "embedded_drafter")
         settings.drafter.speculative_tokens = form_u64(pairs, "speculative", 0u64)
+        let window = form_value(pairs, "draft_window")
+        if !window.is_empty() {
+            if window != "fixed" && window != "adaptive" { fail .InvalidSettings }
+            settings.drafter.window = window.clone()
+        }
+        settings.drafter.coupling = form_bool(pairs, "draft_coupling")
+        let host_pool = form_value(pairs, "host_pool_mib").trim()
+        if !host_pool.is_empty() {
+            let size = std.num.parse_u64(host_pool) catch { _ => fail radyard.app.api.v1.PresetError.InvalidSettings }
+            settings.engine_flags.push(radyard.app.api.v1.PluginOption { key: "host-pool-mib".clone(), value: .Number(size) })
+        }
         for line in form_value(pairs, "flags").split("\n") {
             if line.trim().is_empty() { continue }
             let parts = line.trim().split("=")
@@ -514,20 +534,18 @@ priv fn handle_model_search(req: http.Request) -> http.Response
     }
     let input = form_value(pairs, "query").trim()
     let model_query = if input.starts_with("https://huggingface.co/") { input[23u64..input.len()].clone() } else { input.clone() }
+    let format = form_value(pairs, "format")
+    let limit = form_u64(pairs, "limit", 10u64)
     let query = radyard.app.api.v1.SearchQuery {
         query: model_query,
-        limit: form_u64(pairs, "limit", 10u64),
+        limit,
+        rad_only: format == "RAD",
     }
     let outcome: Result<Vec<radyard.app.api.v1.ModelSearchResult>, radyard.app.api.v1.ModelsError> =
         try radyard.app.api.v1.AppApi.search_models(query)
     match outcome {
-        .Ok(results) => discovery(context, input, form_value(pairs, "format"), results),
-        .Err(error) => render_message(
-            models_error_status(error),
-            context,
-            "Model search failed",
-            std.text.show(error),
-        ),
+        .Ok(results) => discovery(context, input, format, limit, results, 200u16),
+        .Err(error) => discovery(context, input, format, limit, [], models_error_status(error)),
     }
 }
 
@@ -597,7 +615,14 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
     let words: Vec<str> = []
     for word in name.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
     let name = std.text.join(words, "-")
-    let settings = preset_settings_from_pairs(pairs)
+    let settings = preset_settings_from_pairs(pairs) catch {
+        _ => {
+            if operation == "preview" || operation == "check" {
+                return secure_response(http.Response.text(400, "Check Top K, host weight pool and draft window."))
+            }
+            return render_message(400, context, "Invalid preset settings", "Check Top K, host weight pool and draft window.")
+        },
+    }
     if operation == "preview" || operation == "check" {
         let yaml = radyard.app.api.v1.AppApi.preview(model, name, settings) catch {
             _ => return secure_response(http.Response.text(400, "Check the TP width, unique cards, reserve, sampling and extra flags.")),
@@ -801,7 +826,7 @@ priv fn plugin_install_request_from_pairs(
 priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
     let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
     let path = form_value(query, "return")
-    let valid_paths: Vec<str> = ["/", "/models", "/models?tab=library", "/models?tab=downloads", "/presets", "/benchmarks", "/playground", "/settings", "/settings/users", "/settings/logs", "/connect", "/updates", "/plugins", "/backups", "/restore", "/harnesses", "/monitor"]
+    let valid_paths: Vec<str> = ["/", "/models", "/models?tab=library", "/models?tab=downloads", "/presets", "/benchmarks", "/playground", "/settings", "/settings/users", "/settings/logs", "/settings/system", "/connect", "/updates", "/plugins", "/backups", "/restore", "/harnesses", "/monitor"]
     let response = if valid_paths.contains(path) { redirect(path) }
         else { redirect("/settings") }
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
@@ -1849,6 +1874,8 @@ priv fn dispatch(req: http.Request) -> http.Response
         80u32 => host_request(req, true),
         81u32 => host_request(req, false),
         82u32 => model_monitor(req),
+        83u32 => inventory_page(req, false),
+        84u32 => inventory_page(req, true),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -1951,6 +1978,8 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("POST", "/models/public", .ManageModels),
         protected_route("POST", "/presets/managed", .ManagePresets),
         protected_route("GET", "/monitor", .ReadMetrics),
+        protected_route("GET", "/settings/system", .ReadMetrics),
+        protected_route("POST", "/settings/system", .ManageUpdates),
     ]
 }
 

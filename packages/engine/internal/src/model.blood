@@ -150,7 +150,7 @@ pub fn fleet_from_wire(
         card.vram_used_bytes = source.vram_used_bytes
         card.temperature_c = source.temperature_c
         card.power_watts = source.power_watts
-        card.utilisation_percent = source.utilisation_percent
+        if card.utilisation_percent is .None { card.utilisation_percent = source.utilisation_percent }
         if source.suspended { card.status = .Failed }
         cards.push(card)
     }

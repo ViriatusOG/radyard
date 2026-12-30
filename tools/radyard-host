@@ -12,15 +12,38 @@ hub() {
   [[ ${HF_HUB_OFFLINE:-0} != 1 ]] || die 'Hub offline'
   curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 "$@"
 }
+# Read only a private token file. Feed the header on stdin to keep it out of argv.
+hub_authenticated() {
+  local original_url=$1 token_file="$base/hf-token" token='' permissions
+  shift
+  [[ ${HF_HUB_OFFLINE:-0} != 1 && $original_url == https://huggingface.co/* ]] || die 'Hub offline or invalid host'
+  [[ -f $token_file && ! -L $token_file && -O $token_file ]] || die 'Private Hugging Face token file required'
+  permissions=$(stat -c %a -- "$token_file")
+  [[ $permissions == 600 || $permissions == 400 ]] || die 'Token file must have mode 600 or 400'
+  IFS= read -r token < "$token_file" || [[ -n $token ]] || die 'Missing token'
+  [[ $token =~ ^hf_[a-zA-Z0-9]{10,256}$ ]] || die 'Invalid Hugging Face token'
+  curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 \
+    --header @- "$@" "$original_url" <<< "Authorization: Bearer $token"
+}
 # All names are data. Local names are hashes, never repository paths.
 queue() {
-  local repo=$1 commit=$2 file=$3 meta size hash key job
+  local repo=$1 commit=$2 file=$3 mode=${4:-public} meta size hash key job metadata
+  [[ $mode == public || $mode == authenticated ]] || die 'Invalid download mode'
   [[ $repo =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ && $commit =~ ^[a-f0-9]{40}$ ]] || die 'Invalid repository or commit'
   [[ $file =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_./-]*\.(rad|gguf)$ && $file != *..* && $file != *//* && $file != */./* ]] || die 'Invalid file'
-  meta=$(hub --max-time 25 --max-filesize 8388608 "https://huggingface.co/api/models/$repo/revision/$commit?blobs=true" |
-    jq -ce --arg rev "$commit" --arg file "$file" --arg repo "$repo" '
-      select(.sha==$rev and .id==$repo and .gated==false and .private==false)
-      | .siblings[] | select(.rfilename==$file and .size==.lfs.size) | .lfs')
+  local metadata_url="https://huggingface.co/api/models/$repo/revision/$commit?blobs=true"
+  if [[ $mode == authenticated ]]; then
+    metadata=$(hub_authenticated "$metadata_url" --location --max-time 25 --max-filesize 8388608)
+  else
+    metadata=$(hub --max-time 25 --max-filesize 8388608 "$metadata_url")
+  fi
+  meta=$(jq -ce --arg rev "$commit" --arg file "$file" --arg repo "$repo" --arg mode "$mode" '
+    select(.sha==$rev and .id==$repo and .private==false and
+      ((.gated==false and $mode=="public") or ((.gated==true or .gated=="auto" or .gated=="manual") and $mode=="authenticated")))
+    | .siblings[] | select(.rfilename==$file and .size==.lfs.size) | .lfs' <<< "$metadata")
+  if [[ $mode == authenticated ]]; then
+    hub_authenticated "https://huggingface.co/$repo/resolve/$commit/$file" --head --max-time 15 --output /dev/null
+  fi
   size=$(jq -er .size <<< "$meta")
   hash=$(jq -er .sha256 <<< "$meta")
   [[ $hash =~ ^[0-9a-f]{64}$ && $size =~ ^[1-9][0-9]{0,14}$ ]] || die 'Missing valid metadata'
@@ -29,14 +52,14 @@ queue() {
   [[ ! -f $base/models/$key ]] || die 'Already downloaded'
   local tmp
   tmp=$(mktemp "$base/jobs/.queue.XXXXXXXX")
-  jq -n --arg repo "$repo" --arg commit "$commit" --arg file "$file" --arg hash "$hash" --argjson size "$size" \
-    '{repo:$repo,commit:$commit,file:$file,sha256:$hash,size:$size}' > "$tmp"
+  jq -n --arg repo "$repo" --arg commit "$commit" --arg file "$file" --arg hash "$hash" --arg mode "$mode" --argjson size "$size" \
+    '{repo:$repo,commit:$commit,file:$file,sha256:$hash,size:$size,mode:$mode}' > "$tmp"
   mv "$tmp" "$job.json"
   printf 'Queued\n' > "$job.status"
   printf 'Queued %s bytes · SHA-256 %s\n' "$size" "$hash"
 }
 transfer() {
-  local job=$1 key=${1##*/} repo file commit size available part="$1.part"
+  local job=$1 key=${1##*/} repo file commit size available mode part="$1.part"
   repo=$(jq -er .repo "$job.json")
   commit=$(jq -er .commit "$job.json")
   file=$(jq -er .file "$job.json")
@@ -47,7 +70,12 @@ transfer() {
   have=$(wc -c < "$part")
   (( available * 1024 > size - have + 67108864 )) || die 'Insufficient space'
   if (( have < size )); then
-    hub --max-filesize "$size" --continue-at - -o "$part" "https://huggingface.co/$repo/resolve/$commit/$file"
+    mode=$(jq -er '.mode // "public"' "$job.json")
+    if [[ $mode == authenticated ]]; then
+      hub_authenticated "https://huggingface.co/$repo/resolve/$commit/$file" --location --max-filesize "$size" --continue-at - -o "$part"
+    else
+      hub --max-filesize "$size" --continue-at - -o "$part" "https://huggingface.co/$repo/resolve/$commit/$file"
+    fi
   fi
   [[ $(wc -c < "$part") -eq $size ]] || die 'Incomplete download'
   if [[ $(sha "$part") != "${key%.*}" ]]; then
@@ -72,15 +100,17 @@ library() {
     job=${job%.json}
     file="$base/models/${job##*/}"
     status=$(cat "$job.status" 2>/dev/null || :)
-    local received=0
+    local received
+    received=$(stat -c %s -- "$job.part" 2>/dev/null) || received=0
     if [[ -f $file ]]; then
       status=Verified
       received=$(jq -er .size "$job.json")
     else
       file=''
-      if [[ -f $job.part ]]; then received=$(wc -c < "$job.part"); fi
     fi
-    jq -cr --arg status "$status" --arg path "$file" --argjson received "$received" '{name:(.repo+" / "+.file),size,status:$status,path:$path,received:$received}' "$job.json"
+    jq -cr --arg id "${job##*/}" --arg status "$status" --arg path "$file" --argjson received "$received" '
+      {id:$id,name:(.repo+" / "+.file),size,path:$path,received:$received,
+       status:(if $status=="Downloading" and $received >= .size then "Verifying" else $status end)}' "$job.json"
   done | jq -sc .
 }
 
@@ -143,7 +173,14 @@ activate() {
     diff -U0 "$stage/before" "$stage/after" | sed '1,2d' || [[ ${PIPESTATUS[0]} == 1 ]]
     return
   fi
-  [[ "$current $next" == "$expected" ]] || die 'Configuration changed'
+  [[ "$current $next" == "$expected" && $(sha "$config") == "$current" ]] || die 'Configuration changed'
+  if [[ $current == "$next" ]]; then
+    if [[ $mode == activate-load ]]; then
+      load_models "$candidate_models" "$url" || die 'Model load failed'
+    fi
+    printf '%s\n' "$next"
+    return
+  fi
   cp -p "$config" "$stage/before"
   [[ $(sha "$stage/before") == "$current" ]] || die 'Configuration changed'
   mv "$stage/before" "$config.previous"
@@ -207,6 +244,7 @@ upi_install() {
   mv "$tmp" "$upi"
 }
 dsh_version=dsh-v0.4.1-alpha.1
+dsh_node_version=v24.22.3
 dsh="$base/harnesses/deepseek-harness/$dsh_version"
 dsh_check() {
   [[ -f "$dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" && -x "$dsh/node/bin/node" &&
@@ -221,7 +259,7 @@ dsh_install() {
   cp "$(dirname "$0")/deepseek/package-lock.json" "$stage/"
   [[ $(sha "$stage/package-lock.json") == d9a7c2efd1a97e2f8dd16562e496450e9e6d5471dfbcefecee9fc149ebf581bc ]] || die 'Missing pinned manifest'
   jq '.packages[""]' "$stage/package-lock.json" > "$stage/package.json"
-  hub --max-time 180 --max-filesize 67108864 -o "$stage/node.tar.xz" https://nodejs.org/dist/v24.22.3/node-v24.22.3-linux-x64.tar.xz
+  hub --max-time 180 --max-filesize 67108864 -o "$stage/node.tar.xz" "https://nodejs.org/dist/$dsh_node_version/node-$dsh_node_version-linux-x64.tar.xz"
   [[ $(sha "$stage/node.tar.xz") == 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ]] || die 'Unexpected Node digest'
   mkdir "$stage/node"
   tar -xJf "$stage/node.tar.xz" --strip-components=1 -C "$stage/node"
@@ -239,10 +277,14 @@ archive_harness() {
   mv -- "$installed" "$archive/version"
   printf 'Uninstalled. The version was archived, and project files are still in the assigned workspace.\n'
 }
+radiance_latest() {
+  local refs
+  refs=$(timeout "${1:-15}" git ls-remote --tags --refs https://git.stilldeadco.de/radiance/radiance-ro.git) || return
+  awk '{sub(/^refs\/tags\//,"",$2); if($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2}' <<< "$refs" | sort -V | tail -1
+}
 engine_release() {
-  local refs latest
-  refs=$(timeout 15 git ls-remote --tags --refs https://git.stilldeadco.de/radiance/radiance-ro.git)
-  latest=$(awk '{sub(/^refs\/tags\//,"",$2); if($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2}' <<< "$refs" | sort -V | tail -1)
+  local latest
+  latest=$(radiance_latest)
   [[ -n $latest ]] || die 'No stable releases returned'
   local running="${1:-}" checked
   checked=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
@@ -260,7 +302,98 @@ engine_release() {
     printf 'Running version could not be confirmed as a stable release.\n'
   fi
 }
+github_release() {
+  curl -q -fsS --max-time 5 --max-filesize 1048576 --proto '=https' "$1" | jq -r "$2"
+}
+inventory_updates() (
+  local cache=$1 tmp release dsh_tag upi_tag
+  release=$(radiance_latest 5 2>/dev/null) || release=
+  dsh_tag=$(github_release 'https://api.github.com/repos/deepseek-ai/deepseek-harness/tags?per_page=25' '
+    [.[] | .name | select(test("^dsh-v[0-9]+\\.[0-9]+\\.[0-9]+([.-][a-zA-Z0-9.]+)?$"))] | first // empty' 2>/dev/null) || dsh_tag=
+  upi_tag=$(github_release 'https://api.github.com/repos/Code000-211/microPi/releases/latest' '
+    .tag_name | select(type == "string" and test("^upi-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null) || upi_tag=
+  tmp=$(mktemp "$cache.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  jq -n --arg checked "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" --arg radiance "$release" \
+    --arg deepseek "$dsh_tag" --arg micropi "$upi_tag" \
+    '{checked:$checked,radiance:$radiance,deepseek:$deepseek,micropi:$micropi}' > "$tmp"
+  mv -fT -- "$tmp" "$cache"
+)
+inventory_row() {
+  local name=$1 installed=$2 latest=$3 channel=$4 status
+  if [[ $installed == 'Not installed' || $installed == 'Unverified installation' ]]; then
+    status=$installed
+  elif [[ $channel == none ]]; then
+    status='No upstream check'
+  elif [[ -z $inventory_checked ]]; then
+    status='Awaiting update check'
+  elif [[ -z $latest ]]; then
+    status='Upstream unavailable'
+  elif [[ -z $installed ]]; then
+    status='Installed version unknown'
+  elif [[ $installed == "$latest" ]]; then
+    status='Current'
+  elif [[ $channel == prerelease ]]; then
+    status='Upstream differs'
+  elif [[ $installed =~ ^(upi-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if [[ $(printf '%s\n' "$installed" "$latest" | sort -V | tail -1) == "$latest" ]]; then
+      status='Update available'
+    else
+      status='Newer than upstream stable'
+    fi
+  else
+    status='Installed version cannot be compared'
+  fi
+  jq -nc --arg name "$name" --arg installed "$installed" --arg latest "$latest" --arg status "$status" \
+    '{name:$name,installed:$installed,latest:$latest,status:$status}'
+}
+inventory() {
+  local running=$1 mode=$2 cache="$base/inventory-updates.json" updates='{}'
+  if [[ $mode == check ]]; then inventory_updates "$cache"; fi
+  if [[ -f $cache ]]; then updates=$(jq -ce 'select(type == "object")' "$cache" 2>/dev/null) || updates='{}'; fi
+  local inventory_checked revision os rocm hip dsh_installed='Not installed' upi_installed='Not installed' node cpu ram disk
+  inventory_checked=$(jq -r '.checked // ""' <<< "$updates")
+  revision=${RADYARD_BUILD_REVISION:-}
+  [[ $revision =~ ^[0-9a-f]{40}$ ]] || revision=
+  os=$(awk -F= '/^PRETTY_NAME=/ {sub(/^PRETTY_NAME=/,""); gsub(/^"|"$/,""); print; exit}' /etc/os-release 2>/dev/null) || os=
+  rocm=$(head -n 1 /opt/rocm/.info/version 2>/dev/null) || rocm=
+  hip=
+  if command -v hipconfig >/dev/null; then hip=$(timeout 2 hipconfig --version 2>/dev/null | head -n 1) || hip=; fi
+  node=
+  if [[ -e $dsh ]]; then
+    dsh_installed='Unverified installation'
+    if dsh_check; then dsh_installed=$dsh_version; node=$dsh_node_version; fi
+  fi
+  if [[ -e ${upi%/*} ]]; then
+    upi_installed='Unverified installation'
+    if (upi_digest && [[ -x $upi && $(sha "$upi") == "$digest" ]]); then upi_installed=$upi_version; fi
+  fi
+  if [[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running="v$running"; fi
+  cpu=$(awk -F': ' '/^model name[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)
+  ram=$(awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {available=$2}
+    END {if (total) printf "%.1f GiB total · %.1f GiB available", total/1048576, available/1048576}' /proc/meminfo)
+  disk=$(df -Pk "$RADYARD_DATA_DIR" | awk 'END {if (NF >= 6) printf "%.1f GiB total · %.1f GiB available", $2/1048576, $4/1048576}')
+  local software
+  software=$(
+    inventory_row 'Radyard build' "${revision:0:12}" '' none
+    inventory_row 'Radiance (stable)' "$running" "$(jq -r '.radiance // ""' <<< "$updates")" stable
+    inventory_row 'DeepSeek Harness (release tags)' "$dsh_installed" "$(jq -r '.deepseek // ""' <<< "$updates")" prerelease
+    inventory_row 'microPi (stable)' "$upi_installed" "$(jq -r '.micropi // ""' <<< "$updates")" stable
+    inventory_row 'Node.js (DeepSeek runtime)' "$node" '' none
+    inventory_row 'Linux distribution' "$os" '' none
+    inventory_row 'Linux kernel' "$(uname -r)" '' none
+    inventory_row 'ROCm' "$rocm" '' none
+    inventory_row 'HIP runtime' "$hip" '' none
+    inventory_row 'Bubblewrap' "$(bwrap --version 2>/dev/null || true)" '' none
+  )
+  jq -n --arg checked "$inventory_checked" --argjson software "$(jq -sc . <<< "$software")" \
+    --arg platform "$(uname -m)" --arg cpu "$cpu" --arg threads "$(getconf _NPROCESSORS_ONLN)" --arg ram "$ram" --arg disk "$disk" \
+    '{checked:$checked,software:$software,hardware:[
+      {name:"Architecture",value:$platform},{name:"CPU",value:$cpu},{name:"Logical CPUs",value:$threads},
+      {name:"System RAM",value:$ram},{name:"Radyard storage volume",value:$disk}] | map(select(.value != ""))}'
+}
 case $1 in
+  inventory) inventory "${2:-}" "${3:-read}" ;;
   engine-release) engine_release "${2:-}" ;;
   dsh-remove) lock dsh; archive_harness "$dsh" ;;
   upi-remove) lock upi; archive_harness "${upi%/*}" ;;
@@ -276,7 +409,7 @@ case $1 in
     upi_digest
     [[ -x $upi && $(sha "$upi") == "$digest" && ${RADYARD_WORKSPACE_BRIDGE:-} == /* ]] || die 'Isolation unavailable'
     exec "$RADYARD_WORKSPACE_BRIDGE" "$2" "$3" "$upi" "$4" ;;
-  queue) queue "$2" "$3" "$4" ;;
+  queue) queue "$2" "$3" "$4" "${5:-public}" ;;
   work) lock downloads; worker ;;
   transfer) transfer "$2" ;;
   library) library ;;

@@ -201,7 +201,7 @@ pub fn app_model_search_result(
 }
 
 pub fn domain_search_query(query: radyard.app.api.v1.SearchQuery) -> radyard.models.api.v1.SearchQuery {
-    radyard.models.api.v1.SearchQuery { query: query.query.clone(), limit: query.limit }
+    radyard.models.api.v1.SearchQuery { query: query.query.clone(), limit: query.limit, rad_only: query.rad_only }
 }
 
 pub fn domain_engine_inventory(

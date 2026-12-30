@@ -57,11 +57,25 @@ The helper runs `radiance --check` and `/admin/reload/check` before a managed ch
 
 In **Benchmarks**, select saved single-instance configurations to switch between tests. The key must allow every selected preset name. The last activated configuration stays in place even if a later benchmark fails. Pausing or closing the browser does not undo activation. Run comparisons on an idle server. Export before leaving the page.
 
+## Gated Hugging Face models
+
+Open the model card on Hugging Face, sign in, and request access. Once approved, create a fine-grained read token scoped to the model. Save the token on the server as `data/host/hf-token`, owned by the Radyard service account with mode `600` or `400`. Keep the token out of the repository and browser. The web server and download worker read the file when needed.
+
+In Radyard, paste the exact Hugging Face repository ID or URL. The model card and revision-specific files link to the author's configuration examples. Radyard administrators can queue gated RAD and GGUF files using the server token. Downloaded files enter the shared server library, so review the model terms before adding a gated model to a shared server.
+
+## System inventory
+
+Open **Settings → System inventory** for the server’s software and hardware. **Check for updates** checks the Radiance stable releases and the harness upstreams. The selected harness versions remain pinned by their adapters. Linux packages and driver updates are managed by the host distribution. For project-local builds, record the Git commit used to build the deployed server in `bin/server.revision` alongside the binary to show the deployed build in the inventory.
+
 ## Workspaces and harnesses
 
 Under **Settings → Users**, assign an existing absolute directory directly under `workspaces`, such as `/path/to/root/workspaces/main`. Keep the parent private and controlled by the administrator. Provision a clean directory per account. Do not place bind mounts, hard links to private files or service sockets in a workspace. Assigning the same path to two users shares the files.
 
 Install the versioned adapters from **Settings → Harnesses**. microPi uses a pinned static release. DeepSeek uses the separate pinned Node distribution and lockfile, with lifecycle scripts disabled. Each one-shot job checks user permissions for the selected model and obtains the user’s workspace from the account store. Bubblewrap creates private namespaces and a temporary home. The only writable project mount is the assigned directory at `/workspace`. CLI binaries and required libraries are read-only. The adapter bridge permits text chat for one model over a private socket. It does not expose the host network, a shell service, other workspaces or Radyard’s credential store. Tasks may edit files inside the workspace. Keep secrets out of tasks and workspaces. Task text currently passes through local process arguments. The integration is intended for a trusted host and has no per-user cgroup quotas.
+
+To run a task, open **Settings → Harnesses**, choose DeepSeek Harness or microPi, select a model your account can use, and enter the task. If the card shows **Assign my workspace**, follow that link to your account, save the project directory, and return to Harnesses. The same folder assignment applies to both harnesses.
+
+A different harness requires a versioned Radyard adapter that installs a pinned artifact, invokes its task interface through the isolated workspace bridge, and restricts model access to the selected model. The advanced plugin controls apply to registered adapters.
 
 By default the bridge calls loopback Radiance. An operator can instead configure a compatible loopback `RADYARD_HARNESS_URL` with `RADYARD_HARNESS_KEY`. This path does not meter usage against Radyard’s Playground keys. Long-running web sessions, extension lifecycle, automatic harness updates and full restore remain separate work.
 

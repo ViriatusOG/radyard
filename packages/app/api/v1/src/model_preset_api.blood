@@ -69,6 +69,7 @@ pub struct ModelSearchResult {
 pub struct SearchQuery {
     pub query: str
     pub limit: u64
+    pub rad_only: bool = false
 }
 
 @derive(Eq, Show)

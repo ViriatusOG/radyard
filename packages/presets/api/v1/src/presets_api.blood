@@ -230,6 +230,38 @@ priv fn valid_probability(value: f64) -> bool {
     value >= 0.0 && value <= 1.0
 }
 
+priv fn valid_engine_option(flag: PluginOption) -> bool {
+    match flag.value {
+        .Number(n) => match flag.key {
+            "host-pool-mib" | "prefix-cache-mib" | "prefix-cache-ttl" | "checkpoint-slots" => true,
+            "max-num-batched-tokens" => n > 0u64,
+            "presence-penalty" => n <= 2u64,
+            "repetition-penalty" => n > 0u64,
+            _ => false,
+        },
+        .Text(value) => match flag.key {
+            "tp-wire" => value == "exact" || value == "wht6",
+            "placement" => value == "all_vram" || value == "layer_offload" || value == "expert_tiered" || value == "auto",
+            "embedding-placement" => value == "ram" || value == "vram",
+            "vision-tower-placement" => value == "ram" || value == "vram" || value == "disk",
+            "ngram-placement" => value == "ram" || value == "vram" || value == "disk" || value == "auto",
+            "draft-depth" => value == "fixed" || value == "adaptive",
+            "draft-verify" => value == "token" || value == "rowwise" || value == "block" || value == "traversal",
+            "prefix-resume" => value == "exact" || value == "nearest",
+            "presence-penalty" => {
+                let number = std.num.parse_f64(value) catch { _ => return false }
+                number >= -2.0 && number <= 2.0
+            },
+            "repetition-penalty" => {
+                let number = std.num.parse_f64(value) catch { _ => return false }
+                number > 0.0 && number - number == 0.0
+            },
+            _ => false,
+        },
+        _ => false,
+    }
+}
+
 /// Local typed validation is deliberately separate from Radiance's injected checks.
 pub fn validate_settings(settings: PresetSettings) -> Result<(), PresetError> {
     if settings.context_length == 0u64 { return .Err(PresetError.InvalidSettings) }
@@ -252,12 +284,7 @@ pub fn validate_settings(settings: PresetSettings) -> Result<(), PresetError> {
     }
     for i in 0u64..settings.engine_flags.len() {
         let flag = settings.engine_flags[i]
-        let valid = match flag.value {
-            .Number(n) => flag.key == "prefix-cache-mib" || (flag.key == "max-num-batched-tokens" && n > 0u64),
-            .Text(t) => flag.key == "tp-wire" && (t == "exact" || t == "wht6"),
-            _ => false,
-        }
-        if !valid { return .Err(PresetError.InvalidSettings) }
+        if !valid_engine_option(flag) { return .Err(PresetError.InvalidSettings) }
         for j in 0u64..i {
             if flag.key == settings.engine_flags[j].key { return .Err(PresetError.InvalidSettings) }
         }
@@ -278,7 +305,6 @@ pub fn validate_settings(settings: PresetSettings) -> Result<(), PresetError> {
     if settings.sampling.min_p is .Some(value) && !valid_probability(value) {
         return .Err(PresetError.InvalidSettings)
     }
-    if settings.sampling.top_k is .Some(value) && value == 0u64 { return .Err(PresetError.InvalidSettings) }
     if settings.sampling.max_tokens is .Some(value) && value == 0u64 { return .Err(PresetError.InvalidSettings) }
     if settings.drafter.enabled && settings.drafter.speculative_tokens == 0u64 {
         return .Err(PresetError.InvalidSettings)

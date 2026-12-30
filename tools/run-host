@@ -14,6 +14,9 @@ export RADIANCE_HOME="$root/engine/radiance_home" RADYARD_RADIANCE_BIN="$root/en
 export RADIANCE_URL=${RADIANCE_URL:-http://127.0.0.1:18481}
 export RADYARD_HARNESS_URL=${RADYARD_HARNESS_URL:-$RADIANCE_URL}
 mkdir -p "$HOME" "$TMPDIR" "$RADYARD_DATA_DIR" "$RADYARD_WORKSPACES"
+if [[ -f bin/server.revision ]]; then
+  export RADYARD_BUILD_REVISION="$(cat bin/server.revision)"
+fi
 if [[ -f data/pci-order ]]; then export RADYARD_GPU_PCI="$(cat data/pci-order)"; fi
 case ${1:-} in
   engine)

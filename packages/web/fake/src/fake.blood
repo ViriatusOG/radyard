@@ -512,9 +512,10 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn engine_logs(token: str, before: u64) -> radyard.app.api.v1.LogPage fails { radyard.app.api.v1.AuthError } { radyard.app.api.v1.LogPage { policy: radyard.app.api.v1.LogPolicy {} } }
     fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn check_radiance_release(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn system_inventory(token: str, check: bool) -> str fails { radyard.app.api.v1.AuthError } { "{}".clone() }
     fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
-    fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn save_log_policy(token: str, policy: radyard.app.api.v1.LogPolicy) fails { radyard.app.api.v1.AuthError } { fail .Forbidden }

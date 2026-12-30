@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 83u64
+        assert routes.len() == 85u64
         assert routes[73].permission == .Some(.ManageUsers)
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
@@ -61,7 +61,7 @@ test "first run setup is gated and uses a one-time token" {
     }
 }
 
-test "login sets secure cookies and dashboard escapes untrusted values" {
+test "login sets secure cookies and dashboard omits runtime diagnostics" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let csrf: str = new_token()?
         let login = http.call(.Post, "/login", "Cookie: radyard_login_csrf=${csrf}\r\n", "csrf_token=${csrf}&username=admin&password=password")
@@ -72,7 +72,7 @@ test "login sets secure cookies and dashboard escapes untrusted values" {
         let dashboard = http.call(.Get, "/", "Cookie: radyard_session=session-probe; radyard_csrf=csrf-probe; radyard_mode=advanced\r\n")
         assert dashboard.status == 200u16
         let body = body_text(dashboard)
-        assert body.contains("Overview") && body.contains("&lt;unsafe&gt; &amp; unavailable")
+        assert body.contains("Overview") && !body.contains("<summary>Diagnostics</summary>")
         assert !body.contains("<unsafe>")
         assert body.contains("data-theme=\"light\"")
     }
@@ -117,7 +117,7 @@ test "restore routes preserve CSRF permissions and simulated persistence" {
         let page = http.call(.Get, "/restore", admin_headers())
         assert page.status == 200u16
         let page_body = body_text(page)
-        assert page_body.contains("Simulated") && page_body.contains("Volatile")
+        assert !page_body.contains("<summary>Diagnostics</summary>")
         assert page_body.contains("Snapshot 1") && page_body.contains("last_known_good=true")
 
         let create_body = "csrf_token=csrf-probe&app_version=probe&engine_commit=one&engine_build_dir=/build&rocm_version=rocm&compiler_version=cc&kernel_version=kernel&database_path=/tmp/db"
@@ -140,7 +140,7 @@ test "model and preset mutations preserve CSRF permissions and honest labels" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let models_page = http.call(.Get, "/models", admin_headers())
         assert models_page.status == 200u16
-        assert body_text(models_page).contains("Simulated") && body_text(models_page).contains("Volatile")
+        assert !body_text(models_page).contains("<summary>Diagnostics</summary>")
         let search = http.call(.Post, "/models/search", admin_headers(), "csrf_token=csrf-probe&query=model&limit=1")
         assert search.status == 200u16
         assert body_text(search).contains("org/model") && body_text(search).contains("apache-2.0")
@@ -175,7 +175,7 @@ test "Phase 6 routes preserve CSRF permissions and simulated labels" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let plugins = http.call(.Get, "/plugins", admin_headers())
         assert plugins.status == 200u16
-        assert body_text(plugins).contains("Simulated") && body_text(plugins).contains("Volatile")
+        assert !body_text(plugins).contains("<summary>Diagnostics</summary>")
         let rejected = http.call(.Post, "/plugins/sources", admin_headers(), "csrf_token=wrong")
         assert rejected.status == 403u16
         let source_body = "csrf_token=csrf-probe&source_id=radiance-ktq&name=radiance-ktq&url=https://git.stilldeadco.de/ktquant/radiance-ktq.git&kind=forgejo&revision=ktq-2.14.0-r0.7.16"
@@ -195,11 +195,15 @@ test "Phase 7 routes preserve CSRF permissions and honest labels" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let benchmarks = http.call(.Get, "/benchmarks", admin_headers())
         assert benchmarks.status == 200u16
-        assert body_text(benchmarks).contains("Benchmarks") && body_text(benchmarks).contains("Simulated") && body_text(benchmarks).contains("Volatile")
+        assert body_text(benchmarks).contains("Benchmarks") && !body_text(benchmarks).contains("<summary>Diagnostics</summary>")
         assert http.call(.Get, "/benchmarks", viewer_headers()).status == 403u16
         assert http.call(.Post, "/benchmarks/runs", admin_headers(), "csrf_token=wrong").status == 403u16
         let benchmark_mutation = http.call(.Post, "/benchmarks/runs", admin_headers(), "csrf_token=csrf-probe")
         assert benchmark_mutation.status == 503u16 && body_text(benchmark_mutation).contains("Unsupported")
+
+        assert body_text(http.call(.Get, "/settings/system", admin_headers())).contains("GPUs detected by Radiance")
+        assert http.call(.Post, "/settings/system", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+        assert http.call(.Post, "/settings/system", admin_headers(), "csrf_token=wrong").status == 403u16
 
         assert http.call(.Get, "/settings/logs", viewer_headers()).status == 403u16
         assert http.call(.Get, "/settings/logs/data", viewer_headers()).status == 403u16
@@ -209,7 +213,7 @@ test "Phase 7 routes preserve CSRF permissions and honest labels" {
 
         let harnesses = http.call(.Get, "/harnesses", admin_headers())
         assert harnesses.status == 200u16
-        assert body_text(harnesses).contains("Harnesses") && body_text(harnesses).contains("Simulated") && body_text(harnesses).contains("Volatile")
+        assert body_text(harnesses).contains("Harnesses") && !body_text(harnesses).contains("<summary>Diagnostics</summary>")
         assert http.call(.Get, "/harnesses", viewer_headers()).status == 403u16
         assert http.call(.Post, "/harnesses/start", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
         assert http.call(.Post, "/harnesses/start", admin_headers(), "csrf_token=wrong").status == 403u16
@@ -224,7 +228,7 @@ test "Phase 8 playground routes preserve permissions CSRF and honest labels" {
         let page = http.call(.Get, "/playground", admin_headers())
         assert page.status == 200u16
         let page_body = body_text(page)
-        assert page_body.contains("Chat playground") && page_body.contains("Simulated") && page_body.contains("Volatile")
+        assert page_body.contains("Chat playground") && !page_body.contains("<summary>Diagnostics</summary>")
         assert http.call(.Get, "/playground", viewer_headers()).status == 200u16
 
         let chat_body = "csrf_token=csrf-probe&api_key=rd_probe&model=model-a&prompt=hello&streaming=true"
@@ -251,7 +255,7 @@ test "Phase 8 backup routes preserve CSRF permissions escaping and security head
         let page = http.call(.Get, "/backups", admin_headers())
         assert page.status == 200u16
         let page_body = body_text(page)
-        assert page_body.contains("Backup export / import") && page_body.contains("Simulated") && page_body.contains("Volatile")
+        assert page_body.contains("Backup export / import") && !page_body.contains("<summary>Diagnostics</summary>")
         assert page_body.contains("&lt;unsafe&gt;") && page_body.contains("&amp;.db")
         assert !page_body.contains("<unsafe>")
         assert page.headers.contains("X-Frame-Options: DENY")
