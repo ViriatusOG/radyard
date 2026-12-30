@@ -2,7 +2,7 @@ namespace radyard.auth.argon2
 
 /// The only libargon2 C boundary in the auth module. Parameters are fixed to Argon2id
 /// with 19 MiB of memory and two iterations; production callers can replace this layer with their pinned policy.
-pub extern service Argon2C {
+pub shareable extern service Argon2C {
     fn hash_encoded(
         t_cost: u32,
         m_cost: u32,
@@ -53,12 +53,13 @@ pub fn verify_password(encoded: str, password: str) -> bool
     rc == 0
 }
 
-/// Live password service used by the composition root. `std.mem.Arena` is scoped by the root.
-pub layer Live: radyard.auth.api.v1.PasswordService needs { std.mem.Arena, Argon2C } {
+/// Live password service used by the composition root. Each call scopes its own arena, so
+/// requests on different workers never share one.
+pub layer Live: radyard.auth.api.v1.PasswordService needs { Argon2C } {
     fn hash(password: str, salt: str) -> str fails { radyard.auth.api.v1.AuthError } {
-        hash_password(password, salt)?
+        provide { std.mem.Arena } { hash_password(password, salt)? }
     }
     fn verify(encoded: str, password: str) -> bool fails { radyard.auth.api.v1.AuthError } {
-        verify_password(encoded, password)?
+        provide { std.mem.Arena } { verify_password(encoded, password)? }
     }
 }

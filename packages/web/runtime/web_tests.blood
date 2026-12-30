@@ -345,3 +345,22 @@ test "search labels are readable" {
     assert licence_label("apache-2.0") == "Apache 2.0" && licence_label("Unknown") == "Not stated"
     assert is_file_part("q8/model-00001-of-00003.gguf") && !is_file_part("model-q8.gguf")
 }
+
+test "slow work leaves workers free for pages and signing in" {
+    let definitions = route_definitions()
+    for i in 0..definitions.len() {
+        let path = definitions[i].path.clone()
+        let local = path == "/setup" || path == "/login" || path == "/logout"
+        assert slow_route(i.to_u32()) == (definitions[i].method == "POST" && !local)
+    }
+    assert SLOW_WORKERS < WORKERS && WORKERS < MAX_REQUESTS
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, LimitedSlowLane(2u64) } {
+        assert SlowLane.enter(1u64)
+        // A refused batch must not use up places it never had.
+        assert !SlowLane.enter(2u64)
+        assert SlowLane.enter(1u64)
+        assert !SlowLane.enter(1u64)
+        SlowLane.leave(1u64)
+        assert SlowLane.enter(1u64)
+    }
+}

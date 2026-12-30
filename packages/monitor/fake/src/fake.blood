@@ -1,7 +1,7 @@
 namespace radyard.monitor.fake
 
 /// Test-only controls for the fake layer. Each provide gets fresh state.
-pub service FakeControl {
+pub shareable service FakeControl {
     fn load_count(count: u64) fails { radyard.monitor.api.v1.MonitorError }
 }
 

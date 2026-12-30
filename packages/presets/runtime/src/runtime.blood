@@ -34,7 +34,7 @@ priv fn validate_with_adapter(candidate_yaml: str) -> radyard.presets.api.v1.Val
 
 /// Volatile domain runtime. The adapter is injected at the composition root; this layer does
 /// not claim a live `radiance --check`, HTTP reload, restart, or durable database operation.
-pub service PresetStore {
+pub shareable service PresetStore {
     fn read_state() -> Option<str>
     fn persistence() -> radyard.presets.api.v1.PersistenceStatus
     fn save_state(data: str) -> bool

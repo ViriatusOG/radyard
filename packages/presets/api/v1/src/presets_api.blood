@@ -553,7 +553,7 @@ pub fn preset_schema() -> PresetSchema {
 
 /// Narrow injected boundary for `radiance --check`, `/admin/reload/check`, hot reload, and restart.
 /// No method in this service is implemented by the domain runtime itself.
-pub service RadiancePresetAdapter {
+pub shareable service RadiancePresetAdapter {
     fn check_command(candidate_yaml: str) -> RadianceCheckResult fails { PresetError }
     fn check_reload(candidate_yaml: str) -> RadianceCheckResult fails { PresetError }
     fn reload(candidate_yaml: str) -> ApplyResult fails { PresetError }
@@ -562,7 +562,7 @@ pub service RadiancePresetAdapter {
 
 /// Version 1 public presets contract. Implementations must report volatile or unsupported
 /// persistence and unsupported engine operations instead of silently claiming success.
-pub service PresetService {
+pub shareable service PresetService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn migrate() fails { PresetError }

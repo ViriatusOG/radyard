@@ -90,12 +90,12 @@ pub struct RadianceResponse {
     pub body: str,
 }
 
-pub service RadianceTransport {
+pub shareable service RadianceTransport {
     fn send(request: RadianceRequest) -> RadianceResponse fails { EngineError }
 }
 
 /// Stable PCI inventory is separate from Radiance's numeric, process-local card IDs.
-pub service PciInventory {
+pub shareable service PciInventory {
     fn cards() -> Vec<GpuCard> fails { EngineError }
 }
 
@@ -181,7 +181,7 @@ pub struct TextReport {
 }
 
 /// Version 1 engine contract. Build, systemd, and persistence capabilities are explicit.
-pub service EngineService {
+pub shareable service EngineService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn build_status() -> OperationStatus

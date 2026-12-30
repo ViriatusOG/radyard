@@ -13,7 +13,7 @@ priv struct JournalEnvelope {
 
 /// Internal persistence boundary. The versioned RestoreService/BackupService contracts do not
 /// change; durable runtimes opt into this service explicitly.
-pub service RestoreJournal {
+pub shareable service RestoreJournal {
     fn migrate() fails { radyard.restore.api.v1.RestoreError }
     fn load() -> RestoreState fails { radyard.restore.api.v1.RestoreError }
     fn save(state: RestoreState) fails { radyard.restore.api.v1.RestoreError }

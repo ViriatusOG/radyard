@@ -205,7 +205,7 @@ pub struct DeleteResult {
 }
 
 /// Narrow HTTP seam. Live adapters can use Blood http.Client without leaking it into the API.
-pub service ModelTransport {
+pub shareable service ModelTransport {
     fn search(query: SearchQuery) -> Vec<ModelSearchResult> fails { ModelsError }
     fn resolve(repo_id: str, revision: str) -> ModelSearchResult fails { ModelsError }
     fn download(
@@ -219,7 +219,7 @@ pub service ModelTransport {
 }
 
 /// Filesystem seam; paths are always validated relative paths before reaching an adapter.
-pub service ModelFileSystem {
+pub shareable service ModelFileSystem {
     fn read(path: str) -> Vec<u8> fails { ModelsError }
     fn write(path: str, data: [u8]) fails { ModelsError }
     fn append(path: str, data: [u8]) fails { ModelsError }
@@ -227,17 +227,17 @@ pub service ModelFileSystem {
     fn size(path: str) -> u64 fails { ModelsError }
 }
 
-pub service ChecksumService {
+pub shareable service ChecksumService {
     fn digest(algorithm: ChecksumAlgorithm, data: [u8]) -> str fails { ModelsError }
 }
 
 /// Encryption is injected so no unaudited cryptography is silently claimed.
-pub service TokenCipher {
+pub shareable service TokenCipher {
     fn encrypt(token: str) -> str fails { ModelsError }
     fn decrypt(ciphertext: str) -> str fails { ModelsError }
 }
 
-pub service ModelService {
+pub shareable service ModelService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn network() -> OperationStatus
@@ -246,7 +246,7 @@ pub service ModelService {
     fn estimate(result: ModelSearchResult, inventory: EngineInventory) -> FitEstimate
 }
 
-pub service ModelDownloadService {
+pub shareable service ModelDownloadService {
     fn queue(request: DownloadRequest) -> ModelDownload fails { ModelsError }
     fn get_download(download_id: u64) -> ModelDownload fails { ModelsError }
     fn list_downloads() -> Vec<ModelDownload>
@@ -257,14 +257,14 @@ pub service ModelDownloadService {
     fn cancel_download(download_id: u64) -> ModelDownload fails { ModelsError }
 }
 
-pub service ModelTokenService {
+pub shareable service ModelTokenService {
     fn set_token(selector: TokenSelector, token: str) -> TokenStatus fails { ModelsError }
     fn token_status(selector: TokenSelector) -> TokenStatus
     fn clear_token(selector: TokenSelector) -> TokenStatus fails { ModelsError }
     fn token_audit() -> Vec<TokenAuditEntry>
 }
 
-pub service ModelLibrary {
+pub shareable service ModelLibrary {
     fn list_library() -> Vec<LibraryModel> fails { ModelsError }
     fn register_preset(repo_id: str, commit: str, file_path: str, preset_id: str) fails { ModelsError }
     fn unregister_preset(repo_id: str, commit: str, file_path: str, preset_id: str) fails { ModelsError }

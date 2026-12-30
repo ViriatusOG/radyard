@@ -43,35 +43,77 @@ priv fn verify_file(path: str) needs { std.sys.Fs, std.sys.Clock } fails { sql.E
     }
 }
 
-/// Native backup adapter. Export and restore never raw-copy a live WAL main file and do not
-/// implement SQLite's online backup API.
-pub layer SqliteOnlineBackup: radyard.restore.api.v1.DatabaseBackup
-    needs { sql.sqlite.Sqlite, std.sys.Clock, std.sys.Fs } {
-    fn export_image() -> Vec<u8> fails { radyard.restore.api.v1.BackupError } {
-        loop (attempt: u64 = 0u64) {
-            let result: Result<Vec<u8>, sql.Error> = try sql.sqlite.Sqlite.export_bytes()
-            match result {
-                .Ok(image) => {
-                    if image.len() > radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES {
-                        fail radyard.restore.api.v1.BackupError.TooLarge
-                    }
-                    if image.len() == 0u64 { fail radyard.restore.api.v1.BackupError.VerificationFailed }
-                    break image
-                },
-                .Err(error) => {
-                    match error {
-                        .Busy | .Timeout => {
-                            if attempt + 1u64 >= EXPORT_ATTEMPTS { fail sql_backup_error(error) }
-                            std.sys.Clock.sleep(std.time.nanos(backoff_ns(attempt)))
-                            continue(attempt + 1u64)
-                        },
-                        .Transaction => fail radyard.restore.api.v1.BackupError.ActiveTransaction,
-                        .Internal => fail radyard.restore.api.v1.BackupError.TooLarge,
-                        _ => fail sql_backup_error(error),
-                    }
-                },
-            }
+/// Exports the composed database, retrying a busy writer.
+pub fn export_database() -> Vec<u8>
+    needs { sql.sqlite.Sqlite, std.sys.Clock } fails { radyard.restore.api.v1.BackupError }
+{
+    loop (attempt: u64 = 0u64) {
+        let result: Result<Vec<u8>, sql.Error> = try sql.sqlite.Sqlite.export_bytes()
+        match result {
+            .Ok(image) => {
+                if image.len() > radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES {
+                    fail radyard.restore.api.v1.BackupError.TooLarge
+                }
+                if image.len() == 0u64 { fail radyard.restore.api.v1.BackupError.VerificationFailed }
+                break image
+            },
+            .Err(error) => {
+                match error {
+                    .Busy | .Timeout => {
+                        if attempt + 1u64 >= EXPORT_ATTEMPTS { fail sql_backup_error(error) }
+                        std.sys.Clock.sleep(std.time.nanos(backoff_ns(attempt)))
+                        continue(attempt + 1u64)
+                    },
+                    .Transaction => fail radyard.restore.api.v1.BackupError.ActiveTransaction,
+                    .Internal => fail radyard.restore.api.v1.BackupError.TooLarge,
+                    _ => fail sql_backup_error(error),
+                }
+            },
         }
+    }
+}
+
+/// Restores a saved standalone image into the composed database. The path names the image source;
+/// the destination is the active `sql.sqlite.Sqlite` writer.
+pub fn restore_database(path: str)
+    needs { sql.sqlite.Sqlite, std.sys.Fs } fails { radyard.restore.api.v1.BackupError }
+{
+    let image: Vec<u8> = std.sys.Fs.read(path) catch { _ => fail .Io };
+    if image.len() > radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES {
+        fail radyard.restore.api.v1.BackupError.TooLarge
+    }
+    if image.len() == 0u64 { fail radyard.restore.api.v1.BackupError.VerificationFailed }
+    let restored: Result<(), sql.Error> = try sql.sqlite.Sqlite.restore_bytes(image);
+    match restored {
+        .Ok(_) => (),
+        .Err(error) => fail sql_restore_error(error),
+    }
+    let check = sql.sqlite.Sqlite.pragma_str("integrity_check") catch {
+        _ => fail radyard.restore.api.v1.BackupError.VerificationFailed
+    };
+    if check != "ok" { fail radyard.restore.api.v1.BackupError.VerificationFailed }
+}
+
+/// Fails startup when the database cannot be opened.
+priv fn check_database(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } fails { sql.Error } {
+    provide { sql.sqlite.Open(path, readers: 0u64, busy_ms: 0u64) } {
+        let _ = sql.sqlite.Sqlite.pragma_str("journal_mode")?
+        true
+    }
+}
+
+/// Native backup adapter. Export and restore never raw-copy a live WAL main file and do not
+/// implement SQLite's online backup API. Each operation opens its own connection to `path`,
+/// because request workers cannot share one; the restore runtime runs them one at a time.
+pub layer SqliteOnlineBackup(path: str): radyard.restore.api.v1.DatabaseBackup
+    needs { std.sys.Clock, std.sys.Fs } fails { sql.Error } {
+    let _opened: bool = check_database(path)?
+
+    fn export_image() -> Vec<u8> fails { radyard.restore.api.v1.BackupError } {
+        let result: Result<Vec<u8>, radyard.restore.api.v1.BackupError> = try {
+            provide { sql.sqlite.Open(path, readers: 0u64, busy_ms: 0u64) } { try export_database() }
+        } catch { e => .Err(sql_backup_error(e)) }
+        result?
     }
 
     fn write_image(path: str, image: Vec<u8>) fails { radyard.restore.api.v1.BackupError } {
@@ -96,22 +138,10 @@ pub layer SqliteOnlineBackup: radyard.restore.api.v1.DatabaseBackup
         }
     }
 
-    /// Restore a saved standalone image into the currently composed SQLite pool. The path names
-    /// the image source; the destination is the active `sql.sqlite.Sqlite` writer.
-    fn restore_image(path: str) fails { radyard.restore.api.v1.BackupError } {
-        let image: Vec<u8> = std.sys.Fs.read(path) catch { _ => fail .Io };
-        if image.len() > radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES {
-            fail radyard.restore.api.v1.BackupError.TooLarge
-        }
-        if image.len() == 0u64 { fail radyard.restore.api.v1.BackupError.VerificationFailed }
-        let restored: Result<(), sql.Error> = try sql.sqlite.Sqlite.restore_bytes(image);
-        match restored {
-            .Ok(_) => (),
-            .Err(error) => fail sql_restore_error(error),
-        }
-        let check = sql.sqlite.Sqlite.pragma_str("integrity_check") catch {
-            _ => fail radyard.restore.api.v1.BackupError.VerificationFailed
-        };
-        if check != "ok" { fail radyard.restore.api.v1.BackupError.VerificationFailed }
+    fn restore_image(image_path: str) fails { radyard.restore.api.v1.BackupError } {
+        let result: Result<(), radyard.restore.api.v1.BackupError> = try {
+            provide { sql.sqlite.Open(path, readers: 0u64, busy_ms: 0u64) } { try restore_database(image_path) }
+        } catch { e => .Err(sql_restore_error(e)) }
+        result?
     }
 }

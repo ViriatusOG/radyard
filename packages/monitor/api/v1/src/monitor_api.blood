@@ -95,7 +95,7 @@ pub struct FleetSnapshot {
 
 /// Version 1 monitor contract. Implementations retain samples in memory; the
 /// runtime discovers host inventory through std.sys.Fs and the fake is deterministic.
-pub service MonitorService {
+pub shareable service MonitorService {
     fn status() -> OperationStatus
     fn inventory() -> Vec<GpuInventory>
     fn detect_inventory() -> Vec<GpuInventory> fails { MonitorError }

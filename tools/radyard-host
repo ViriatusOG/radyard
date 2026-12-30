@@ -236,11 +236,12 @@ cpu() {
   if [[ -n $rate ]]; then printf 'Using %s CPU cores and %s GiB of system RAM\n' "$rate" "$rss"
   else printf 'Using %s GiB of system RAM\n' "$rss"; fi
 }
+# The second argument waits up to that many seconds for a short job to finish.
 lock() {
   # flock is standard on the Linux host. macOS uses an exclusive directory in local tests.
   if command -v flock >/dev/null; then
     exec 9>"$base/$1.lock"
-    flock -n 9 || die 'Host busy'
+    flock -w "${2:-0}" 9 || die 'Host busy'
   else
     lockdir="$base/$1.lockdir"
     mkdir "$lockdir" || die 'Host busy'
@@ -439,6 +440,6 @@ case $1 in
   library) library ;;
   space) space ;;
   cpu) cpu ;;
-  check|review|activate|activate-load) lock config; (activate "$1" "$2" "$3") ;;
+  check|review|activate|activate-load) lock config 30; (activate "$1" "$2" "$3") ;;
   *) die 'Unknown action' ;;
 esac

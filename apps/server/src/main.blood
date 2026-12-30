@@ -528,8 +528,8 @@ priv fn append_monitor_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
 
 /// Cleartext loopback Radiance transport. The endpoint is configurable because
 /// Radiance's server.port is runtime configuration, not an application constant.
-priv fn radiance_url(path: str, query: str) -> str needs { std.sys.Env } {
-    let base: str = std.sys.Env.var("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
+priv fn radiance_url(path: str, query: str) -> str needs { Settings } {
+    let base: str = Settings.setting("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
     let target: str = if query.is_empty() { path.clone() } else { "${path}?${query}" }
     "${base}${target}"
 }
@@ -537,7 +537,7 @@ priv fn radiance_url(path: str, query: str) -> str needs { std.sys.Env } {
 priv fn http_send(
     request: radyard.engine.api.v1.RadianceRequest,
 ) -> radyard.engine.api.v1.RadianceResponse
-    needs { http.Client, std.sys.Env }
+    needs { http.Client, Settings }
     fails { radyard.engine.api.v1.EngineError }
 {
     let url: str = radiance_url(request.path.clone(), request.query.clone())
@@ -572,7 +572,7 @@ priv fn http_send(
 }
 
 pub layer HttpRadianceTransport: radyard.engine.api.v1.RadianceTransport
-    needs { http.Client, std.sys.Env }
+    needs { http.Client, Settings }
 {
     fn send(
         request: radyard.engine.api.v1.RadianceRequest,
@@ -633,9 +633,9 @@ priv fn pci_address_valid(pci: str) -> bool {
 }
 
 // Kernel utilization is device-wide, including work submitted outside Radiance.
-priv fn local_gpu_busy(pci: str) -> Option<f64> needs { std.sys.Fs, std.sys.Env } {
+priv fn local_gpu_busy(pci: str) -> Option<f64> needs { std.sys.Fs, Settings } {
     if !pci_address_valid(pci) { return .None }
-    let endpoint = std.sys.Env.var("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
+    let endpoint = Settings.setting("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
     if !endpoint.starts_with("http://127.0.0.1:") && !endpoint.starts_with("http://[::1]:") { return .None }
     let text = read_optional_text("/sys/bus/pci/devices/${pci}/gpu_busy_percent") ?? return .None
     let percent = std.num.parse_u64(text.trim()) catch { _ => return .None }
@@ -645,10 +645,10 @@ priv fn local_gpu_busy(pci: str) -> Option<f64> needs { std.sys.Fs, std.sys.Env 
 
 /// Sysfs card numbers supply Radiance's process-local IDs while PCI addresses
 /// remain the stable identity exposed by the engine contract.
-pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs, std.sys.Env } {
+pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs, Settings } {
     fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
         // A remote engine or reordered ROCm visibility can differ from local DRM.
-        if std.sys.Env.var("RADYARD_GPU_PCI") is .Some(mapping) {
+        if Settings.setting("RADYARD_GPU_PCI") is .Some(mapping) {
             let configured: Vec<radyard.engine.api.v1.GpuCard> = []
             for address in mapping.split(",") {
                 let pci = address.trim()
@@ -759,11 +759,11 @@ pub layer UnsupportedRestoreAdapters = {
 pub layer PublicModelAdapters: radyard.models.api.v1.ModelTransport,
     radyard.models.api.v1.ModelFileSystem,
     radyard.models.api.v1.ChecksumService,
-    radyard.models.api.v1.TokenCipher needs { http.Client, std.sys.Env } {
+    radyard.models.api.v1.TokenCipher needs { http.Client, Settings } {
     fn search(
         query: radyard.models.api.v1.SearchQuery,
     ) -> Vec<radyard.models.api.v1.ModelSearchResult> fails { radyard.models.api.v1.ModelsError } {
-        if (std.sys.Env.var("HF_HUB_OFFLINE") ?? "0".clone()) == "1" { fail radyard.models.api.v1.ModelsError.Unsupported }
+        if (Settings.setting("HF_HUB_OFFLINE") ?? "0".clone()) == "1" { fail radyard.models.api.v1.ModelsError.Unsupported }
         public_search(query)?
     }
     fn resolve(
@@ -857,6 +857,7 @@ priv fn playground_permitted(session_token: str, model: Option<str>) -> bool
 /// host adapters and simulated statuses are never silently reported as live readiness.
 pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     HostBridge,
+    Turns,
     LogStore,
     radyard.auth.api.v1.AuthService,
     radyard.auth.api.v1.AuditService,
@@ -2243,18 +2244,18 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let dsh = operation.starts_with("dsh-")
         if operation == "remove" || operation == "dsh-remove" {
             if !(session.role is .Admin) { fail .Forbidden }
-            return HostBridge.run(if dsh { "dsh-remove" } else { "upi-remove" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+            return run_alone(.Harness, if dsh { "dsh-remove" } else { "upi-remove" }, [])?
         }
         if operation == "install" || operation == "dsh-install" {
             if !(session.role is .Admin) { fail .Forbidden }
-            return HostBridge.run(if dsh { "dsh-install" } else { "upi-install" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+            return run_alone(.Harness, if dsh { "dsh-install" } else { "upi-install" }, [])?
         }
         if !radyard.auth.api.v1.PermissionService.authorize(token, .UseHarnesses, .None).allowed { fail .Forbidden }
         if operation == "version" || operation == "dsh-version" { return HostBridge.run(if dsh { "dsh-version" } else { "upi-version" }, []) ?? "".clone() }
         if (operation != "run" && operation != "dsh-run") || model.is_empty() || !playground_permitted(token, .Some(model.clone())) { fail .Forbidden }
         let root = radyard.auth.api.v1.AuthService.workspace_root(token, session.user_id) catch { e => fail map_auth_error(e) }
         if root.is_empty() || prompt.trim().is_empty() || prompt.len() > 8192u64 { fail .InvalidInput }
-        HostBridge.run(if dsh { "dsh-run" } else { "upi-run" }, [root, model.clone(), prompt.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        run_alone(.Harness, if dsh { "dsh-run" } else { "upi-run" }, [root, model.clone(), prompt.clone()])?
     }
     fn check_radiance_release(token: str) -> str fails { radyard.app.api.v1.AuthError } {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageUpdates, .None).allowed { fail .Forbidden }
@@ -2300,8 +2301,12 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let preset = radyard.presets.api.v1.PresetService.get_preset(model, name) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
         if preset.version != version { fail .InvalidInput }
         let yaml = preview_yaml(model, name, app_preset_settings(preset.settings)) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
-        let action: str = if expected.is_empty() { "review" } else if load { "activate-load" } else { "activate" }
-        HostBridge.run(action, [yaml, expected.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        if expected.is_empty() {
+            // An activation can take half an hour. Say so instead of waiting for its lock.
+            if Turns.taken(.Engine) { fail .Busy }
+            return HostBridge.run("review", [yaml, "".clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        }
+        run_alone(.Engine, if load { "activate-load" } else { "activate" }, [yaml, expected.clone()])?
     }
     fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } {
         let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
@@ -2430,6 +2435,8 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         if !radyard.auth.api.v1.PermissionService.authorize(session_token, permission, .Some(model.clone())).allowed {
             fail radyard.app.api.v1.ControlError.Forbidden
         }
+        // Loading or unloading now could undo a preset that is still being activated.
+        if Turns.taken(.Engine) { fail radyard.app.api.v1.ControlError.Conflict }
         let action: radyard.engine.api.v1.ModelAction = if command is .Load { .Load } else { .Unload }
         let result = radyard.engine.api.v1.EngineService.control_model(
             radyard.engine.api.v1.local_caller(), model, action, false,
@@ -2728,11 +2735,10 @@ pub fn main() -> u8 {
             return capture_logs(std.path.join(data_dir, "engine-logs"))
         }
         try {
-            provide { FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
+            provide { StartupSettings(std.sys.Env.snapshot()), OneAtATime, FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, std.tasks.Tasks = std.tasks.PoolTasks, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
                 if durable_requested() {
                     try {
                         provide {
-                            std.mem.Arena,
                             http.DnsLookup,
                             http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
                             radyard.auth.argon2.Argon2C,
@@ -2765,8 +2771,7 @@ pub fn main() -> u8 {
                             initialize_durable_restore()?
                             if sqlite_requested() {
                                 provide {
-                                    sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
-                                    radyard.restore.sqlite.SqliteOnlineBackup,
+                                    radyard.restore.sqlite.SqliteOnlineBackup(sqlite_database_path()),
                                     radyard.restore.runtime.DurableRuntime,
                                     radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
                                     CompositionRoot,
@@ -2806,7 +2811,6 @@ pub fn main() -> u8 {
                     }
                 } else {
                     provide {
-                        std.mem.Arena,
                         http.DnsLookup,
                         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
                         radyard.auth.argon2.Argon2C,

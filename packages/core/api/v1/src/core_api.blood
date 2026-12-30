@@ -35,7 +35,7 @@ pub struct ConfigEntry {
 
 /// Version 1 configuration contract. Implementations may be memory-backed, but must not
 /// silently claim that a host file or database was updated.
-pub service Config {
+pub shareable service Config {
     fn get(key: str) -> ConfigValue fails { CoreError }
     fn set(key: str, value: ConfigValue) fails { CoreError }
     fn entries() -> Vec<ConfigEntry>
@@ -58,7 +58,7 @@ pub struct LogRecord {
 
 /// Version 1 logging contract. The supplied layers are deterministic in-memory loggers;
 /// a host sink can be added later without changing this interface.
-pub service Logger {
+pub shareable service Logger {
     fn log(level: LogLevel, message: str)
     fn records() -> Vec<LogRecord>
     fn clear_logs()
@@ -98,7 +98,7 @@ pub struct EventReceipt {
 
 /// Version 1 typed event bus. Publish is idempotent by event_id and rejects sequence
 /// regression within an aggregate. Drain removes only the selected topic's pending events.
-pub service EventBus {
+pub shareable service EventBus {
     fn publish(envelope: EventEnvelope) -> EventReceipt fails { CoreError }
     fn drain(topic: str) -> Vec<EventEnvelope>
     fn events(topic: str) -> Vec<EventEnvelope>
@@ -125,7 +125,7 @@ pub struct Job {
 
 /// Version 1 job queue contract. A caller claims a job, runs its module-owned handler,
 /// and then completes, fails, or cancels it through this API.
-pub service JobQueue {
+pub shareable service JobQueue {
     fn enqueue(kind: str, payload: str, max_attempts: u64) -> Job fails { CoreError }
     fn claim() -> Option<Job>
     fn complete(job_id: u64) -> Job fails { CoreError }
@@ -136,7 +136,7 @@ pub service JobQueue {
 }
 
 /// Compatibility probe plus an explicit durable-migration capability boundary.
-pub service CoreApi {
+pub shareable service CoreApi {
     fn status() -> OperationStatus
     fn durable_status() -> OperationStatus
     fn migrate() fails { CoreError }

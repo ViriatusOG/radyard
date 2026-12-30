@@ -240,7 +240,7 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         radyard.engine.fake.FakeInventoryControl.set_count(2u64)
@@ -287,7 +287,7 @@ test "fake restore composition exposes honest points and mutations" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         let first = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("one"))?
@@ -361,7 +361,7 @@ test "fake model and preset composition crosses the app facade deterministically
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         let results = radyard.app.api.v1.AppApi.search_models(
@@ -435,7 +435,7 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         let connected = radyard.app.api.v1.AppApi.connect_gateway_app(
@@ -528,7 +528,7 @@ test "fake Phase 7 composition exposes honest benchmark and harness state" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         radyard.gateway.fake.FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
@@ -598,7 +598,7 @@ test "fake Phase 8 playground enforces model and key permissions" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         let setup = radyard.app.api.v1.AppApi.begin_setup()?
@@ -753,7 +753,7 @@ test "fake composition labels unsupported backup adapters explicitly" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
         let view = radyard.app.api.v1.AppApi.backups_view()
@@ -767,7 +767,7 @@ test "fake composition labels unsupported backup adapters explicitly" {
 
 test "native façade uses the saved image path for snapshot and import" {
     provide {
-        std.sys.Env.Test,
+        StartupSettings(std.sys.EnvMap.from([("RADYARD_RESTORE_SAVED_IMAGE", "/saved.db")])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -785,11 +785,10 @@ test "native façade uses the saved image path for snapshot and import" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
         NativeRestoreCompositionRoot,
     } {
-        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "/saved.db");
         let snapshot = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("native"))?;
         let exported = radyard.app.api.v1.AppApi.export_backup(snapshot.id)?;
         let imported = radyard.app.api.v1.AppApi.import_backup(radyard.app.api.v1.BackupImportRequest {
@@ -809,4 +808,18 @@ test "Radiance log prefixes take priority and sensitive details stay hidden" {
     assert log_row("I zero errors", 3u64).level == "INFO"
     assert log_row("D debug", 4u64).level == "DEBUG"
     assert log_row("E Authorization: fixture", 5u64).message == "[sensitive line hidden]"
+}
+
+test "engine changes and harness tasks each run one at a time" {
+    provide { NoHost, OneAtATime } {
+        assert Turns.take(.Engine)
+        assert Turns.taken(.Engine) && !Turns.taken(.Harness)
+        assert (try run_alone(.Engine, "activate", [])).err() == .Some(radyard.app.api.v1.AuthError.Busy)
+        // A refused request must not release the one that is still running.
+        assert Turns.taken(.Engine)
+        Turns.give(.Engine)
+        // NoHost fails every action, and a failure must still release the turn.
+        assert (try run_alone(.Engine, "activate", [])).err() == .Some(radyard.app.api.v1.AuthError.StorageFailed)
+        assert !Turns.taken(.Engine)
+    }
 }

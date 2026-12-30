@@ -174,18 +174,18 @@ pub struct UsageSummary {
 }
 
 /// Narrow injected effects keep the domain independent of a particular HTTP or crypto adapter.
-pub service ApiKeyHashService {
+pub shareable service ApiKeyHashService {
     fn hash(api_key: str) -> str fails { GatewayError }
 }
 
 /// Live HTTP/SSE/WebSocket adapters implement this port; tests can provide a deterministic fake.
-pub service GatewayTransport {
+pub shareable service GatewayTransport {
     fn send(request: UpstreamRequest) -> ProxyResponse fails { GatewayError }
     fn next(request_id: str) -> Option<ProxyChunk> fails { GatewayError }
     fn cancel(request_id: str)
 }
 
-pub service GatewayService {
+pub shareable service GatewayService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn migrate() fails { GatewayError }
@@ -196,7 +196,7 @@ pub service GatewayService {
     fn cancel(request_id: str) fails { GatewayError }
 }
 
-pub service ApiKeyService {
+pub shareable service ApiKeyService {
     fn create(request: CreateApiKeyRequest) -> IssuedApiKey fails { GatewayError }
     fn list(user_id: u64) -> Vec<ApiKey> fails { GatewayError }
     fn resolve(raw_key: str) -> ApiKey fails { GatewayError }
@@ -205,7 +205,7 @@ pub service ApiKeyService {
     fn connect_app(request: ConnectAppRequest) -> ConnectAppResult fails { GatewayError }
 }
 
-pub service UsageService {
+pub shareable service UsageService {
     fn set_content_storage(enabled: bool)
     fn content_storage() -> bool
     fn list_for_user(user_id: u64, limit: u64) -> Vec<UsageRecord> fails { GatewayError }

@@ -1,14 +1,60 @@
 namespace radyard.server
 
-pub service HostBridge {
+pub shareable service HostBridge {
     fn run(action: str, args: Vec<str>) -> Option<str>
 }
+
+/// Environment settings copied once at startup, because request workers cannot share `std.sys.Env`.
+pub shareable service Settings {
+    fn setting(name: str) -> Option<str>
+}
+pub layer StartupSettings(values: std.sys.EnvMap): Settings {
+    fn setting(name: str) -> Option<str> { values.get(name) }
+}
+
+/// Work that must not overlap now that requests run at the same time.
+@derive(Copy, Eq, Show)
+pub enum Turn { Engine, Harness }
+
+pub shareable service Turns {
+    /// Claims `turn`, or returns `false` at once when another request holds it.
+    fn take(turn: Turn) -> bool
+    fn give(turn: Turn)
+    fn taken(turn: Turn) -> bool
+}
+pub layer OneAtATime: Turns {
+    let engine: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    let harness: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+    fn take(turn: Turn) -> bool {
+        let (_, claimed) = match turn {
+            .Engine => engine.compare_exchange(false, true, .AcqRel, .Acquire),
+            .Harness => harness.compare_exchange(false, true, .AcqRel, .Acquire),
+        }
+        claimed
+    }
+    fn give(turn: Turn) {
+        match turn { .Engine => engine.store(false, .Release), .Harness => harness.store(false, .Release) }
+    }
+    fn taken(turn: Turn) -> bool {
+        match turn { .Engine => engine.load(.Acquire), .Harness => harness.load(.Acquire) }
+    }
+}
+
+/// Runs a host action that must not overlap another one of the same kind.
+priv fn run_alone(turn: Turn, action: str, args: Vec<str>) -> str
+    needs { HostBridge, Turns } fails { radyard.app.api.v1.AuthError }
+{
+    if !Turns.take(turn) { fail radyard.app.api.v1.AuthError.Busy }
+    defer Turns.give(turn)
+    HostBridge.run(action, args) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+}
+
 priv layer NoHost: HostBridge {
     fn run(action: str, args: Vec<str>) -> Option<str> { .None }
 }
-priv layer LocalHost: HostBridge needs { std.sys.Env, std.sys.Process } {
+priv layer LocalHost: HostBridge needs { Settings, std.sys.Process } {
     fn run(action: str, args: Vec<str>) -> Option<str> {
-        let path = std.sys.Env.var("RADYARD_HOST_BIN") ?? return .None
+        let path = Settings.setting("RADYARD_HOST_BIN") ?? return .None
         if !path.starts_with("/") { return .None }
         let command = std.sys.command(path)
         std.sys.arg(mut command, action)

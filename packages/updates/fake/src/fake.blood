@@ -22,7 +22,7 @@ priv fn initial_active() -> radyard.updates.api.v1.ActiveComponentSet {
 
 priv struct FakeReleaseState { releases: Vec<radyard.updates.api.v1.UpdateRelease> }
 
-pub service FakeReleaseControl {
+pub shareable service FakeReleaseControl {
     fn set_releases(channel_id: str, releases: Vec<radyard.updates.api.v1.UpdateRelease>)
     fn releases() -> Vec<radyard.updates.api.v1.UpdateRelease>
 }
@@ -64,7 +64,7 @@ priv struct FakeArtifactState {
     verifications: Vec<str>,
 }
 
-pub service FakeArtifactControl {
+pub shareable service FakeArtifactControl {
     fn configure(checksum_valid: bool, signature_valid: bool)
     fn set_actual(checksum: Option<str>, signature: Option<str>)
     fn downloads() -> Vec<str>
@@ -149,7 +149,7 @@ priv struct FakePlatformState {
     rollbacks: Vec<radyard.updates.api.v1.UpdateCandidate>,
 }
 
-pub service FakePlatformControl {
+pub shareable service FakePlatformControl {
     fn set_active(active: radyard.updates.api.v1.ActiveComponentSet)
     fn set_compatible(compatible: bool)
     fn set_apply_succeeded(succeeded: bool)
@@ -292,7 +292,7 @@ priv struct FakeRestoreState {
     rollbacks: Vec<u64>,
 }
 
-pub service FakeRestoreControl {
+pub shareable service FakeRestoreControl {
     fn set_ready(ready: bool)
     fn snapshots() -> Vec<radyard.updates.api.v1.UpdateSnapshotRequest>
     fn commits() -> Vec<u64>
@@ -346,7 +346,7 @@ priv struct FakeHealthState {
     requests: Vec<str>,
 }
 
-pub service FakeHealthControl {
+pub shareable service FakeHealthControl {
     fn set_gates(app: bool, engine: bool, health: bool, plugins: bool, model: bool)
     fn requests() -> Vec<str>
 }
@@ -406,7 +406,7 @@ pub layer FakeHealth: radyard.updates.api.v1.UpdateHealth, FakeHealthControl {
 
 priv struct FakePinnedModelsState { models: Vec<str> }
 
-pub service FakePinnedModelsControl {
+pub shareable service FakePinnedModelsControl {
     fn set_models(models: Vec<str>)
 }
 

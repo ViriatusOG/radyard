@@ -233,7 +233,7 @@ priv struct FakeBackupState {
     restores: Vec<str> = [],
 }
 
-pub service BackupControl {
+pub shareable service BackupControl {
     fn writes() -> Vec<str>
     fn restores() -> Vec<str>
 }
@@ -297,7 +297,7 @@ priv struct FakeArtifactState {
     plugins: Vec<str> = [],
 }
 
-pub service ArtifactControl {
+pub shareable service ArtifactControl {
     fn deleted_snapshots() -> Vec<u64>
     fn deleted_builds() -> Vec<str>
     fn deleted_plugins() -> Vec<str>

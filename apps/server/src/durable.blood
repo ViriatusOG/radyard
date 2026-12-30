@@ -29,6 +29,11 @@ pub fn sqlite_database_path() -> str needs { std.sys.Env } {
         ?? std.path.join(data_dir(), "restore.sqlite")
 }
 
+priv fn saved_image_setting() -> str needs { Settings } {
+    Settings.setting("RADYARD_RESTORE_SAVED_IMAGE")
+        ?? std.path.join(Settings.setting("RADYARD_DATA_DIR") ?? "/var/lib/radyard".clone(), "restore-images/saved.db")
+}
+
 /// Saved standalone image source. It must differ from the active pool path.
 pub fn saved_image_path() -> str needs { std.sys.Env } {
     std.sys.Env.var("RADYARD_RESTORE_SAVED_IMAGE")
@@ -55,12 +60,12 @@ pub fn initialize_durable_restore()
 
 /// Native-only façade adapter. Default and simulated compositions do not include this layer.
 pub layer NativeRestoreCompositionRoot: radyard.app.api.v1.AppApi
-    needs { radyard.app.api.v1.AppApi, std.sys.Env } {
+    needs { radyard.app.api.v1.AppApi, Settings } {
     fn create_snapshot(
         request: radyard.app.api.v1.SnapshotRequest,
     ) -> radyard.app.api.v1.RestorePoint fails { radyard.app.api.v1.RestoreError } {
         let adjusted: radyard.app.api.v1.SnapshotRequest = request;
-        adjusted.database_path = saved_image_path();
+        adjusted.database_path = saved_image_setting();
         radyard.app.api.v1.AppApi.create_snapshot(adjusted) catch {
             error => fail error,
         }
@@ -70,7 +75,7 @@ pub layer NativeRestoreCompositionRoot: radyard.app.api.v1.AppApi
         request: radyard.app.api.v1.BackupImportRequest,
     ) -> radyard.app.api.v1.BackupImportResult fails { radyard.app.api.v1.BackupError } {
         let adjusted: radyard.app.api.v1.BackupImportRequest = request;
-        adjusted.database_path = saved_image_path();
+        adjusted.database_path = saved_image_setting();
         radyard.app.api.v1.AppApi.import_backup(adjusted) catch {
             error => fail error,
         }

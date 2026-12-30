@@ -13,7 +13,7 @@ pub struct Route {
 }
 
 /// Version 1 server-rendered route contract.
-pub service WebRoutes {
+pub shareable service WebRoutes {
     fn status() -> OperationStatus
     fn route_table() -> Vec<Route>
 }

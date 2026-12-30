@@ -31,6 +31,8 @@ priv fn host_request(req: http.Request, download: bool) -> http.Response needs {
         return redirect("/models?tab=library")
     }
     let result = radyard.app.api.v1.AppApi.deploy_saved(context.session_token, form_value(pairs,"model"), form_value(pairs,"name"), form_u64(pairs,"version",0u64), form_value(pairs,"expected"), form_bool(pairs,"load")) catch {
+        // The page shows this text as it is.
+        radyard.app.api.v1.AuthError.Busy => return secure_response(http.Response.text(423, "Another preset is being activated. Wait for it to finish, then try again.")),
         _ => return secure_response(http.Response.text(409, "Could not validate or activate. Check the saved version, GPU mapping, managed configuration and engine logs. Verify fleet state before retrying.")),
     }
     secure_response(http.Response.text(200,result).with_header("Cache-Control", "private, no-store"))

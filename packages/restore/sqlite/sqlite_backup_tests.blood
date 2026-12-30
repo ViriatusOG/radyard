@@ -1,6 +1,6 @@
 namespace radyard.restore.sqlite
 
-priv service RetryControl {
+priv shareable service RetryControl {
     fn attempts() -> u64
 }
 
@@ -38,8 +38,8 @@ priv layer RetrySqlite: sql.sqlite.Sqlite, RetryControl {
 }
 
 test "SQLite export retries Busy with bounded backoff" {
-    provide { std.sys.Clock.Test, std.sys.Fs.Empty, RetrySqlite, SqliteOnlineBackup } {
-        let image = radyard.restore.api.v1.DatabaseBackup.export_image()?
+    provide { std.sys.Clock.Test, std.sys.Fs.Empty, RetrySqlite } {
+        let image = export_database()?
         assert image.len() > 0u64
         assert RetryControl.attempts() == 3u64
         assert std.sys.Clock.Test.reading() == 3_000_000u64
@@ -56,7 +56,7 @@ test "SQLite online export rejects active transactions and reopens a WAL backup"
         provide {
             std.sys.Clock.Fixed,
             sql.sqlite.Open(db_path, readers: 2u64, busy_ms: 0u64),
-            SqliteOnlineBackup,
+            SqliteOnlineBackup(db_path),
         } {
             sql.exec_script("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
             let _ = sql.exec("INSERT INTO items(name) VALUES ('committed')", [])?
@@ -64,7 +64,7 @@ test "SQLite online export rejects active transactions and reopens a WAL backup"
             sql.tx_write() { mut tx =>
                 let _ = tx.exec(sql"INSERT INTO items(name) VALUES ('in-flight')")?
                 let active_error: Option<radyard.restore.api.v1.BackupError> =
-                    (try radyard.restore.api.v1.DatabaseBackup.export_image()).err()
+                    (try export_database()).err()
                 assert active_error == .Some(.ActiveTransaction)
             }?
             let image = radyard.restore.api.v1.DatabaseBackup.export_image()?
@@ -79,11 +79,16 @@ test "SQLite online export rejects active transactions and reopens a WAL backup"
 }
 
 test "SQLite adapter rejects an image above 128 MiB before writing" {
-    provide { std.sys.Clock.Fixed, std.sys.Fs.Empty, RetrySqlite, SqliteOnlineBackup } {
-        let image: Vec<u8> = Vec.filled<u8>(radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES + 1u64, 0u8)
-        let error: Option<radyard.restore.api.v1.BackupError> =
-            (try radyard.restore.api.v1.DatabaseBackup.write_image("/unused", image)).err()
-        assert error == .Some(.TooLarge)
+    provide { std.sys.SystemFs, std.sys.SystemEnv } {
+        let dir = std.r#test.TempDir.with_prefix("radyard-restore-sqlite-cap")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let db_path = std.path.join(std.r#test.TempDir.path(dir), "source.db")
+        provide { std.sys.Clock.Fixed, SqliteOnlineBackup(db_path) } {
+            let image: Vec<u8> = Vec.filled<u8>(radyard.restore.api.v1.SQLITE_EXPORT_CAP_BYTES + 1u64, 0u8)
+            let error: Option<radyard.restore.api.v1.BackupError> =
+                (try radyard.restore.api.v1.DatabaseBackup.write_image("/unused", image)).err()
+            assert error == .Some(.TooLarge)
+        }
     }
 }
 
@@ -97,30 +102,33 @@ test "SQLite native restore restores a saved image into the active pool" {
         provide {
             std.sys.Clock.Fixed,
             sql.sqlite.Open(db_path, readers: 0u64, busy_ms: 0u64),
-            SqliteOnlineBackup,
         } {
             sql.exec_script("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL)")?
             let _ = sql.exec("INSERT INTO items(name) VALUES ('saved')", [])?
             assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
+        }
+        // The adapter opens the database itself for each operation, as request workers need.
+        provide { std.sys.Clock.Fixed, SqliteOnlineBackup(db_path) } {
             let image = radyard.restore.api.v1.DatabaseBackup.export_image()?
             radyard.restore.api.v1.DatabaseBackup.write_image(saved_path, image)?
-            let _ = sql.exec("INSERT INTO items(name) VALUES ('mutated')", [])?
+            provide { sql.sqlite.Open(db_path, readers: 0u64, busy_ms: 0u64) } {
+                let _ = sql.exec("INSERT INTO items(name) VALUES ('mutated')", [])?
+            }
             radyard.restore.api.v1.DatabaseBackup.restore_image(saved_path)?
-            assert sql.scalar<i64>("SELECT count(*) FROM items", [])? == 1i64
-            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
             radyard.restore.api.v1.DatabaseBackup.verify_image(saved_path)?
         }
         provide { std.sys.Clock.Fixed, sql.sqlite.Open(db_path, .{}) } {
             assert sql.scalar<i64>("SELECT count(*) FROM items", [])? == 1i64
+            assert sql.sqlite.Sqlite.pragma_str("journal_mode")? == "wal"
         }
     }
 }
 
 test "SQLite native restore remains explicitly unsupported" {
-    provide { std.sys.Clock.Fixed, std.sys.MemFs, RetrySqlite, SqliteOnlineBackup } {
+    provide { std.sys.Clock.Fixed, std.sys.MemFs, RetrySqlite } {
         std.sys.Fs.write("/unused", [1u8])?
         let error: Option<radyard.restore.api.v1.BackupError> =
-            (try radyard.restore.api.v1.DatabaseBackup.restore_image("/unused")).err()
+            (try restore_database("/unused")).err()
         assert error == .Some(.Unsupported)
     }
 }

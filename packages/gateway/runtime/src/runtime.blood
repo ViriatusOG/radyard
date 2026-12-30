@@ -1,6 +1,6 @@
 namespace radyard.gateway.runtime
 
-pub service KeyStore {
+pub shareable service KeyStore {
     fn read_keys() -> Option<str>
     fn save_keys(data: str) -> bool
     fn persistence() -> radyard.gateway.api.v1.PersistenceStatus

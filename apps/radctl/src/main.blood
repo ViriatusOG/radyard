@@ -26,8 +26,7 @@ pub fn main() -> u8 {
                     if sqlite_requested() {
                         try {
                             provide {
-                                sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
-                                radyard.restore.sqlite.SqliteOnlineBackup,
+                                radyard.restore.sqlite.SqliteOnlineBackup(sqlite_database_path()),
                                 radyard.restore.runtime.DurableRuntime,
                             } {
                                 std.sys.Stdio.eprintln("radctl: native SQLite restore enabled; saved image=${saved_image_path()}")

@@ -52,7 +52,7 @@ priv fn public_search(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.m
     let base = "https://huggingface.co/api/models?search=${query_component(query.query)}&full=true&sort=${sort}&direction=-1"
     if query.rad_only || query.runnable_only {
         // Tagged repositories get priority. Check the actual files because tags are optional.
-        // The server answers one page at a time, so a search makes three requests at most.
+        // Each lookup can take seconds, so a search makes three requests at most.
         let tags: Vec<str> = if query.rad_only { ["radiance", "rad"] } else { ["rad", "gguf"] }
         let answered = false
         for tag in tags {

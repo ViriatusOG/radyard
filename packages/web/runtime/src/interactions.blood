@@ -269,6 +269,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
   async function deployRequest(preset, expected='', load=false) {
     const body = new URLSearchParams({...preset,expected,load:String(load),csrf_token:document.querySelector('[name=csrf_token]').value})
     const res = await fetch('/presets/managed',{method:'POST',body,redirect:'error'})
+    if (res.status === 423) throw Error(await res.text())
     if (!res.ok) throw Error('Managed operation failed. Check the host settings, version, GPU mapping and engine logs before retrying.')
     return (await res.text()).trim()
   }
@@ -370,12 +371,15 @@ pub const WORKSPACE_SCRIPT: str = r#"
       const levels = plan()
       let completed = 0
       const batches = Number(data.get('batches'))
-      async function request() {
-        const begin = performance.now()
+      // Resolves to one {elapsed, result} for each request. The server sends them together.
+      async function send(parallel) {
+        data.set('parallel',String(parallel))
         const res = await fetch('/benchmarks/sample', {method:'POST', body:new URLSearchParams(data), redirect:'error'})
         if (!res.ok) throw Error('Request failed (HTTP ' + res.status + '). Check model access, quotas and the gateway key.')
-        const result = await res.text()
-        return {elapsed:performance.now()-begin, result}
+        return (await res.text()).split('\n').map(line => {
+          const [elapsed, result] = line.split(' ')
+          return {elapsed:Number(elapsed), result}
+        })
       }
       stopping = false
       start.disabled = true
@@ -391,22 +395,20 @@ pub const WORKSPACE_SCRIPT: str = r#"
             data.set('label',step.item.name+' v'+step.item.version)
           }
           if (stopping) { out.textContent = 'Stopped.'; return }
-          if (data.has('warm')) { out.textContent = 'Warming up…'; await request() }
+          if (data.has('warm')) { out.textContent = 'Warming up…'; await send(1) }
           for (const n of levels) {
-            data.set('parallel',String(n))
             const delays = []
             let tokens = 0, measured = 0, missing = false
             for (let i=0; i<batches; i++) {
               if (stopping) break
               out.textContent = 'Concurrency ' + n + ' · Batch ' + (i+1) + ' of ' + batches + ' · ' + n + ' requests'
               const then = performance.now()
-              const batch = await Promise.allSettled(Array.from({length:n},request))
+              const batch = await send(n)
               measured += performance.now()-then
-              for (const task of batch) {
-                if (task.status === 'rejected') throw task.reason
-                delays.push(task.value.elapsed)
-                if (task.value.result === 'unknown') missing = true
-                else tokens += Number(task.value.result)
+              for (const {elapsed, result} of batch) {
+                delays.push(elapsed)
+                if (result === 'unknown') missing = true
+                else tokens += Number(result)
               }
             }
             if (stopping) { out.textContent = 'Stopped. Completed levels retained.'; return }

@@ -1,6 +1,6 @@
 namespace radyard.server
 
-pub service LogStore {
+pub shareable service LogStore {
     fn page(before: u64) -> radyard.app.api.v1.LogPage
     fn save(policy: radyard.app.api.v1.LogPolicy) -> bool
 }
@@ -86,15 +86,20 @@ priv fn read_logs(dir: str, before: u64) -> radyard.app.api.v1.LogPage needs { s
 }
 
 priv layer FileLogs(dir: str): LogStore needs { std.sys.Fs, std.sys.Clock } {
+    let saving: std.sync.Mutex<bool> = std.sync.Mutex.new<bool>(false)
     fn page(before: u64) -> radyard.app.api.v1.LogPage { read_logs(dir, before) }
     fn save(policy: radyard.app.api.v1.LogPolicy) -> bool {
-        std.sys.Fs.make_dir_all(dir) catch { _ => return false }
-        let tmp = std.path.join(dir, "policy.tmp")
-        std.sys.Fs.write(tmp, std.bytes.of_str(std.json.encode(policy))) catch { _ => return false }
-        std.sys.Fs.rename(tmp, std.path.join(dir, "policy.json")) catch { _ => return false }
-        let _ = retained(dir, policy, true) catch { _ => return false }
-        true
+        saving.with({ (mut _held: bool) -> bool => save_policy(dir, policy) })
     }
+}
+
+priv fn save_policy(dir: str, policy: radyard.app.api.v1.LogPolicy) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    std.sys.Fs.make_dir_all(dir) catch { _ => return false }
+    let tmp = std.path.join(dir, "policy.tmp")
+    std.sys.Fs.write(tmp, std.bytes.of_str(std.json.encode(policy))) catch { _ => return false }
+    std.sys.Fs.rename(tmp, std.path.join(dir, "policy.json")) catch { _ => return false }
+    let _ = retained(dir, policy, true) catch { _ => return false }
+    true
 }
 
 /// Radiance writes lines such as "I loader: loading demo". Its own component beats a guess.

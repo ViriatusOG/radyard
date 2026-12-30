@@ -8,7 +8,7 @@ priv struct FakeNativeHostState {
     fail_activation: bool = false,
 }
 
-pub service FakeNativeHostControl {
+pub shareable service FakeNativeHostControl {
     fn install_requests() -> Vec<radyard.plugins.api.v1.NativeInstallRequest>
     fn activation_requests() -> Vec<radyard.plugins.api.v1.NativeActivationRequest>
     fn set_fail_install(failed: bool)
@@ -92,7 +92,7 @@ priv fn initial_rad_info_state() -> FakeRadInfoState {
     }
 }
 
-pub service FakeRadInfoControl {
+pub shareable service FakeRadInfoControl {
     fn set_engine(version: str, abi: u64)
     fn set_plugin(version: str, radiance_version: str, abi: u64)
     fn set_failures(failures: Vec<str>)

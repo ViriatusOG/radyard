@@ -513,12 +513,12 @@ pub struct HarnessCliResult {
     pub releases: Vec<HarnessRelease>,
 }
 
-pub service HarnessCli {
+pub shareable service HarnessCli {
     fn run(request: HarnessCliRequest) -> HarnessCliResult fails { HarnessError }
 }
 
 /// Network boundary for model discovery. Health requests use GatewayService instead.
-pub service HarnessNetwork {
+pub shareable service HarnessNetwork {
     fn discover(installation: HarnessInstallation) -> Vec<DiscoveredModel> fails { HarnessError }
 }
 
@@ -535,7 +535,7 @@ pub struct ConfigWriteResult {
     pub written: bool,
 }
 
-pub service HarnessConfigStore {
+pub shareable service HarnessConfigStore {
     fn write(request: ConfigWriteRequest) -> ConfigWriteResult fails { HarnessError }
 }
 
@@ -571,7 +571,7 @@ pub struct SymlinkResult {
 }
 
 /// Filesystem effects are injected; no real deletion is performed by the domain runtime.
-pub service HarnessFileSystem {
+pub shareable service HarnessFileSystem {
     fn write(request: FileWriteRequest) -> FileOperationResult fails { HarnessError }
     fn symlink(request: SymlinkRequest) -> SymlinkResult fails { HarnessError }
     fn discard(path: str) -> FileOperationResult fails { HarnessError }
@@ -580,7 +580,7 @@ pub service HarnessFileSystem {
 
 /// Version 1 harness domain contract. All mutations require a principal; install and plugin
 /// mutations additionally require admin, while start/stop/use require the separate use permission.
-pub service HarnessService {
+pub shareable service HarnessService {
     fn status() -> OperationStatus
     fn live_status() -> OperationStatus
     fn persistence() -> PersistenceStatus

@@ -100,6 +100,12 @@ Core also owns job-queue contracts and durable job state. A job handler runs in 
 
 Auth owns the argon2id boundary. The small `auth/argon2` FFI package isolates `libargon2`; other modules see only auth's password hash/verify service. Blood's unaudited crypto is not used for security decisions. Password hashing, random tokens, secure HttpOnly/SameSite cookies, CSRF protection, login rate limiting, deny-by-default authorization, model-scoped permissions, and audit records remain server-side responsibilities. TLS is terminated by the reverse proxy; the app does not claim Blood TLS as an audited substitute.
 
+### Request handling
+
+`packages/web/runtime` runs every page and form on a pool of 64 worker threads, so a slow engine, host tool or Hugging Face call never holds up another page. `/health` and unknown paths answer on the network thread. Form posts other than setup, sign in and sign out share 40 places, and more get 503, so the remaining workers stay free for pages. A benchmark batch takes one place for each parallel request and sends them from the server, because a browser opens only six connections to one server.
+
+Services that a worker reaches are `shareable`, which the compiler enforces: their state sits in a `Mutex` or `Atomic`. Never hold one of those locks while calling the engine or a host tool. Work that must not overlap takes a `Turns` place in `apps/server`: one preset activation at a time, during which reviews and model load and unload are refused, and one harness task, install or removal at a time. Settings from the environment are read once at startup.
+
 ### `engine`
 
 Engine encapsulates the source-derived Radiance routes and their authorization behavior: `/admin/fleet`, `/admin/reload`, `/admin/reload/check`, `/health`, `/metrics`, and `/stats`, plus model load/park/unload/pin operations. It handles API-key and keyless `local_operator` access rules rather than exposing those details to other modules. `/health` and `/metrics` are not treated as interchangeable: health gates use `/health`, while metrics remain protected when an API key is configured.

@@ -12,7 +12,7 @@ priv struct Accounts {
 @derive(std.Json)
 priv struct WorkspaceRoot { user_id: u64, path: str }
 
-pub service AccountStore {
+pub shareable service AccountStore {
     fn initial() -> State
     fn persistence() -> radyard.auth.api.v1.PersistenceStatus
     fn save(state: State) fails { radyard.auth.api.v1.AuthError }

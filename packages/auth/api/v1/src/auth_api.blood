@@ -192,13 +192,13 @@ pub fn role_permissions(role: Role) -> Vec<Permission> {
 }
 
 /// Password hashing is a separate narrow service so the runtime and fakes do not import C FFI.
-pub service PasswordService {
+pub shareable service PasswordService {
     fn hash(password: str, salt: str) -> str fails { AuthError }
     fn verify(encoded: str, password: str) -> bool fails { AuthError }
 }
 
 /// Local account, first-run setup, and account-administration use cases.
-pub service AuthService {
+pub shareable service AuthService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn setup_status() -> SetupState
@@ -225,20 +225,20 @@ pub service AuthService {
 }
 
 /// Session tokens are bearer credentials; CSRF tokens are checked separately by the web root.
-pub service SessionService {
+pub shareable service SessionService {
     fn resolve(session_token: str) -> SessionInfo fails { AuthError }
     fn revoke(session_token: str) fails { AuthError }
     fn verify_csrf(session_token: str, csrf_token: str) -> bool
 }
 
 /// Audit records are owned by auth; other modules call `record` with their own action/detail.
-pub service AuditService {
+pub shareable service AuditService {
     fn record(actor_token: Option<str>, action: str, detail: str) fails { AuthError }
     fn list(actor_token: str, limit: u64) -> Vec<AuditEntry> fails { AuthError }
 }
 
 /// Deny-by-default authorization for every server route.
-pub service PermissionService {
+pub shareable service PermissionService {
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
     fn effective(session_token: str, model: Option<str>) -> Vec<Permission> fails { AuthError }
 }

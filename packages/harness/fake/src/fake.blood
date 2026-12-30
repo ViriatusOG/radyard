@@ -6,7 +6,7 @@ priv struct FakeCliState {
     failed_operations: Vec<radyard.harness.api.v1.AdapterOperation> = [],
 }
 
-pub service FakeCliControl {
+pub shareable service FakeCliControl {
     fn requests() -> Vec<radyard.harness.api.v1.HarnessCliRequest>
     fn set_releases(releases: Vec<radyard.harness.api.v1.HarnessRelease>)
     fn set_failed_operations(operations: Vec<radyard.harness.api.v1.AdapterOperation>)
@@ -62,7 +62,7 @@ priv fn initial_network_state() -> FakeNetworkState {
     }
 }
 
-pub service FakeNetworkControl {
+pub shareable service FakeNetworkControl {
     fn set_models(models: Vec<radyard.harness.api.v1.DiscoveredModel>)
     fn set_failed(failed: bool)
 }
@@ -93,7 +93,7 @@ priv struct FakeConfigState {
     failed: bool = false,
 }
 
-pub service FakeConfigControl {
+pub shareable service FakeConfigControl {
     fn writes() -> Vec<radyard.harness.api.v1.ConfigWriteRequest>
     fn set_failed(failed: bool)
 }
@@ -128,7 +128,7 @@ priv struct FakeFileState {
     fail_symlink: bool = false,
 }
 
-pub service FakeFileControl {
+pub shareable service FakeFileControl {
     fn writes() -> Vec<radyard.harness.api.v1.FileWriteRequest>
     fn symlinks() -> Vec<radyard.harness.api.v1.SymlinkRequest>
     fn discards() -> Vec<str>
@@ -208,7 +208,7 @@ priv struct FakeGatewayState {
     fail_proxy: bool = false,
 }
 
-pub service FakeGatewayControl {
+pub shareable service FakeGatewayControl {
     fn keys() -> Vec<radyard.gateway.api.v1.IssuedApiKey>
     fn proxy_requests() -> Vec<radyard.gateway.api.v1.ProxyRequest>
     fn set_response(status: u16, body: str)

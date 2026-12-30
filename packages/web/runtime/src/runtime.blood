@@ -230,7 +230,7 @@ priv fn handle_control(req: http.Request, command: radyard.app.api.v1.ModelComma
         radyard.app.api.v1.ControlError.InvalidModel => return message_links(400, context, "Invalid model", "Enter a valid Radiance model ID.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
         radyard.app.api.v1.ControlError.Forbidden => return render_message(403, context, "Permission denied", "This model action is restricted."),
         radyard.app.api.v1.ControlError.NotFound => return message_links(404, context, "Model unavailable", "Check the model ID against the engine fleet.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
-        radyard.app.api.v1.ControlError.Conflict => return message_links(409, context, "Engine busy", "Check the model state and GPU capacity.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
+        radyard.app.api.v1.ControlError.Conflict => return message_links(409, context, "Engine busy", "A preset may still be activating. Otherwise check the model state and GPU capacity.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
         radyard.app.api.v1.ControlError.Unavailable => return message_links(503, context, "Model state unavailable", "Check the Radiance connection and refresh the overview before retrying.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
     }
     render_message(200, context, "Model state", "${model} · ${status}")
@@ -1444,6 +1444,7 @@ priv fn handle_harness_mutation(
         let command: str = if operation == "install" { if form_bool(pairs,"remove") { "remove" } else { "install" } } else { "run" }
         let action = if dsh { "dsh-${command}" } else { command.clone() }
         let output = radyard.app.api.v1.AppApi.workspace_agent(context.session_token, action, form_value(pairs,"model"), form_value(pairs,"prompt")) catch {
+            radyard.app.api.v1.AuthError.Busy => return render_message(409, context, "Harness busy", "Another harness task, install or removal is running. Try again when it finishes."),
             e => return render_message(503, context, "Harness unavailable", "Check the assigned workspace, model access, installed version and Linux isolation provider. ${std.text.show(e)}"),
         }
         if command != "run" { return redirect("/harnesses") }
@@ -1591,16 +1592,102 @@ priv struct TokenUsage { completion_tokens: u64 }
 @derive(std.Json)
 priv struct SampleReply { usage: Option<TokenUsage> = .None, choices: Vec<ReplyChoice> }
 
-priv fn sample_response(response: radyard.app.api.v1.PlaygroundChatResponse) -> http.Response {
-    if response.status != 200u16 || !response.done { return http.Response.text(502, "Inference failed") }
-    let reply = std.json.decode<SampleReply>(response.body) ?? return http.Response.text(502, "Unexpected response")
-    if reply.choices.is_empty() { return http.Response.text(502, "No choices") }
-    if reply.usage is .Some(usage) { return http.Response.text(200, std.text.show(usage.completion_tokens)) }
-    http.Response.text(200, "unknown")
+// One line of a benchmark batch: the reported output tokens, or why there is no measurement.
+priv fn sample_tokens(response: radyard.app.api.v1.PlaygroundChatResponse) -> Result<str, str> {
+    if response.status != 200u16 || !response.done { return .Err("Inference failed") }
+    let reply = std.json.decode<SampleReply>(response.body) ?? return .Err("Unexpected response")
+    if reply.choices.is_empty() { return .Err("No choices") }
+    if reply.usage is .Some(usage) { return .Ok(std.text.show(usage.completion_tokens)) }
+    .Ok("unknown")
+}
+
+priv const MAX_PARALLEL_SAMPLES: u64 = 16u64
+
+priv fn parallel_samples(req: http.Request) -> u64 {
+    std.num.clamp(form_u64(form_pairs(req), "parallel", 1u64), 1u64, MAX_PARALLEL_SAMPLES)
+}
+
+priv struct TimedReply {
+    elapsed_ms: u64
+    outcome: Result<radyard.app.api.v1.PlaygroundChatResponse, radyard.app.api.v1.PlaygroundError>
+}
+
+/// Sends a benchmark batch to the model at the same time. A browser opens only six connections
+/// to one server, so sending each request from the page would block its other tabs and cap the test.
+priv shareable service Samples {
+    fn send(requests: Vec<radyard.app.api.v1.PlaygroundChatRequest>) -> Vec<TimedReply>
+}
+
+/// One after another and untimed, for tests that call the app without a server.
+priv layer InlineSamples: Samples needs { radyard.app.api.v1.AppApi } {
+    fn send(requests: Vec<radyard.app.api.v1.PlaygroundChatRequest>) -> Vec<TimedReply> {
+        let replies: Vec<TimedReply> = []
+        for request in requests {
+            replies.push(TimedReply { elapsed_ms: 0u64, outcome: try radyard.app.api.v1.AppApi.playground_chat(request) })
+        }
+        replies
+    }
+}
+
+priv linear struct SampleJob {
+    request: radyard.app.api.v1.PlaygroundChatRequest
+    reply: std.sync.Sink<TimedReply>
+}
+
+priv layer QueuedSamples(jobs: std.sync.Channel<SampleJob>): Samples {
+    fn send(requests: Vec<radyard.app.api.v1.PlaygroundChatRequest>) -> Vec<TimedReply> {
+        let done: std.sync.Channel<TimedReply> = std.sync.Channel.new(std.num.max(requests.len(), 1u64))
+        defer std.sync.Channel.release(move done)
+        let waiting: u64 = 0u64
+        for request in requests {
+            match jobs.send(SampleJob { request: request.clone(), reply: done.sink() }) {
+                .Ok(_) => { waiting = waiting + 1u64 },
+                .Err(.Closed(back)) => drop_sample(move back),
+                .Err(.Full(back)) => drop_sample(move back),
+            }
+        }
+        let replies: Vec<TimedReply> = []
+        while replies.len() < waiting {
+            replies.push(done.recv() catch { _ => break })
+        }
+        replies
+    }
+}
+
+priv fn drop_sample(move job: SampleJob) {
+    let SampleJob { request: _, reply } = move job
+    std.sync.Sink.release(move reply)
+}
+
+priv fn sample_loop(jobs: std.sync.Channel<SampleJob>) needs { radyard.app.api.v1.AppApi, std.sys.Clock } {
+    while true {
+        let job: SampleJob = jobs.recv() catch { _ => return }
+        let SampleJob { request, reply } = move job
+        let started = std.sys.Clock.now()
+        let outcome = try radyard.app.api.v1.AppApi.playground_chat(request)
+        let _ = reply.send(TimedReply { elapsed_ms: (std.sys.Clock.now() - started) / 1_000_000u64, outcome })
+        std.sync.Sink.release(move reply)
+    }
+}
+
+priv fn sample_batch(requests: Vec<radyard.app.api.v1.PlaygroundChatRequest>) -> http.Response needs { Samples } {
+    let results = Samples.send(requests)
+    if results.len() != requests.len() { return http.Response.text(503, "Server stopping") }
+    let lines: Vec<str> = []
+    for result in results {
+        match result.outcome {
+            .Err(error) => return http.Response.text(playground_error_status(error), std.text.show(error)),
+            .Ok(response) => match sample_tokens(response) {
+                .Err(problem) => return http.Response.text(502, problem),
+                .Ok(tokens) => lines.push("${result.elapsed_ms} ${tokens}"),
+            },
+        }
+    }
+    http.Response.text(200, std.text.join(lines, "\n"))
 }
 
 priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Response
-    needs { radyard.app.api.v1.AppApi, std.sys.Random }
+    needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples }
     fails { std.os.Errno }
 {
     let pairs = form_pairs(req)
@@ -1624,6 +1711,21 @@ priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Re
             if !form_bool(pairs, "confirm") { return http.Response.text(400, "Confirmation required") }
             if form_value(pairs, "api_key").is_empty() { return http.Response.text(400, "A benchmark API key is required") }
         }
+        if operation == "sample" {
+            let requests: Vec<radyard.app.api.v1.PlaygroundChatRequest> = []
+            for _ in 0u64..parallel_samples(req) {
+                let token = new_token()?
+                requests.push(radyard.app.api.v1.PlaygroundChatRequest {
+                    session_token: context.session_token.clone()
+                    api_key: form_value(pairs, "api_key")
+                    request_id: "playground-${token}"
+                    model: form_value(pairs, "model")
+                    prompt: form_value(pairs, "prompt")
+                    streaming: false
+                })
+            }
+            return sample_batch(requests)
+        }
         let token = new_token()?
         let request_id: str = "playground-${token}"
         let outcome: Result<radyard.app.api.v1.PlaygroundChatResponse, radyard.app.api.v1.PlaygroundError> =
@@ -1633,10 +1735,10 @@ priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Re
                 request_id
                 model: form_value(pairs, "model")
                 prompt: form_value(pairs, "prompt")
-                streaming: operation == "chat" && form_bool(pairs, "streaming")
+                streaming: form_bool(pairs, "streaming")
             })
         return match outcome {
-            .Ok(response) => if operation == "sample" { sample_response(response) } else { render_chat(context, response) },
+            .Ok(response) => render_chat(context, response),
             .Err(error) => render_message(playground_error_status(error), context, "Playground request failed", std.text.show(error)),
         }
     }
@@ -1798,7 +1900,7 @@ priv fn handle_backup_mutation(req: http.Request, operation: str) -> http.Respon
 }
 
 priv fn dispatch(req: http.Request) -> http.Response
-    needs { radyard.app.api.v1.AppApi, std.sys.Random }
+    needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples }
     fails { radyard.app.api.v1.AuthError, std.os.Errno }
 {
     let route = req.route_id()
@@ -2006,6 +2108,30 @@ priv fn method_from_name(name: str) -> http.Method {
     if name == "GET" { .Get } else { .Post }
 }
 
+priv fn respond(req: http.Request) -> http.Response needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples } {
+    if http.unmatched_response(req) is .Some(response) { return secure_response(response) }
+    let response: http.Response = try {
+        dispatch(req)?
+    } catch {
+        radyard.app.api.v1.AuthError.InvalidInput |
+        radyard.app.api.v1.AuthError.InvalidCredentials |
+        radyard.app.api.v1.AuthError.InvalidSession |
+        radyard.app.api.v1.AuthError.SessionExpired |
+        radyard.app.api.v1.AuthError.SessionRevoked |
+        radyard.app.api.v1.AuthError.Forbidden |
+        radyard.app.api.v1.AuthError.NotFound |
+        radyard.app.api.v1.AuthError.AlreadyExists |
+        radyard.app.api.v1.AuthError.SetupComplete |
+        radyard.app.api.v1.AuthError.PasswordFailed |
+        radyard.app.api.v1.AuthError.RandomFailed |
+        radyard.app.api.v1.AuthError.StorageFailed |
+        radyard.app.api.v1.AuthError.RateLimited |
+        radyard.app.api.v1.AuthError.Busy => render_message(500, anonymous_context("light"), "Request failed", "The request could not be completed."),
+        std.os.Errno { .. } => render_message(500, anonymous_context("light"), "Request failed", "The random source could not provide a token."),
+    }
+    secure_response(response)
+}
+
 pub layer Runtime: http.App, radyard.web.api.v1.WebRoutes needs { radyard.app.api.v1.AppApi, std.sys.Random } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let definitions = route_definitions()
@@ -2015,51 +2141,108 @@ pub layer Runtime: http.App, radyard.web.api.v1.WebRoutes needs { radyard.app.ap
         }
     }
 
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(response) { return secure_response(response) }
-        let response: http.Response = try {
-            dispatch(req)?
-        } catch {
-            radyard.app.api.v1.AuthError.InvalidInput |
-            radyard.app.api.v1.AuthError.InvalidCredentials |
-            radyard.app.api.v1.AuthError.InvalidSession |
-            radyard.app.api.v1.AuthError.SessionExpired |
-            radyard.app.api.v1.AuthError.SessionRevoked |
-            radyard.app.api.v1.AuthError.Forbidden |
-            radyard.app.api.v1.AuthError.NotFound |
-            radyard.app.api.v1.AuthError.AlreadyExists |
-            radyard.app.api.v1.AuthError.SetupComplete |
-            radyard.app.api.v1.AuthError.PasswordFailed |
-            radyard.app.api.v1.AuthError.RandomFailed |
-            radyard.app.api.v1.AuthError.StorageFailed |
-            radyard.app.api.v1.AuthError.RateLimited => render_message(500, anonymous_context("light"), "Request failed", "The request could not be completed."),
-            std.os.Errno { .. } => render_message(500, anonymous_context("light"), "Request failed", "The random source could not provide a token."),
-        }
-        secure_response(response)
-    }
+    fn handle(mut req: http.Request) -> http.Response { provide { InlineSamples } { respond(req) } }
 
     fn status() -> radyard.web.api.v1.OperationStatus { .Ready }
     fn route_table() -> Vec<radyard.web.api.v1.Route> { route_definitions() }
 }
 
+/// Requests that run at the same time. Each one waits on its own thread.
+priv const WORKERS: u64 = 64u64
+/// Places for slow requests. Each uses one worker, so the other workers stay free for pages.
+priv const SLOW_WORKERS: u64 = 40u64
+/// Requests admitted before the server answers 503.
+priv const MAX_REQUESTS: u64 = 256u64
+
+/// Form posts can wait minutes for the engine, a host tool or Hugging Face. Signing in, signing
+/// out and first setup only touch local data, so they never compete with slow work.
+priv fn slow_route(route: u32) -> bool {
+    let definitions = route_definitions()
+    let index = route.to_u64()
+    index < definitions.len() && definitions[index].method == "POST" && !(route is 2u32 | 4u32 | 5u32)
+}
+
+priv shareable service SlowLane {
+    fn enter(places: u64) -> bool
+    fn leave(places: u64)
+}
+
+priv layer LimitedSlowLane(limit: u64): SlowLane {
+    let running: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0u64)
+    fn enter(places: u64) -> bool {
+        if running.fetch_add(places, .AcqRel) + places <= limit { return true }
+        let _ = running.fetch_sub(places, .AcqRel)
+        false
+    }
+    fn leave(places: u64) { let _ = running.fetch_sub(places, .AcqRel) }
+}
+
+priv fn respond_limited(req: http.Request) -> http.Response
+    needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples, SlowLane }
+{
+    if !slow_route(req.route_id()) { return respond(req) }
+    // A benchmark batch takes a place for each request it sends to the model.
+    let places = if req.route_id() == 75u32 { parallel_samples(req) } else { 1u64 }
+    if !SlowLane.enter(places) {
+        return secure_response(render_message(503, anonymous_context(theme(req)), "Server busy", "Too many long tasks are running. Try again when one finishes.").with_header("Retry-After", "30"))
+    }
+    defer SlowLane.leave(places)
+    respond(req)
+}
+
+/// Every known route runs on a worker, so one slow request cannot hold up another.
+priv layer RequestWorker: http.WorkerHandler needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples, SlowLane } {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(respond_limited(req))
+    }
+}
+
+/// Runs on the network thread, so it must never wait: only health and unknown paths end here.
+priv layer Front: http.Exchange {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let definitions = route_definitions()
+        for i in 0..definitions.len() {
+            let definition: radyard.web.api.v1.Route = definitions[i].clone()
+            let plan: http.BodyPlan = if definition.path == "/health" { .Discard } else { .Worker {} }
+            b.add_with_plan(method_from_name(definition.method), definition.path, i.to_u32(), plan)?
+        }
+    }
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if http.unmatched_response(req) is .Some(response) { return .Reply(secure_response(response)) }
+        .Reply(secure_response(http.Response.text(200, "ok\n")))
+    }
+}
+
 /// Serves the composed web application on the supplied port. The caller wires
 /// AppApi and the host network/poll/clock/random services at the composition root.
 pub fn serve(port: u16) -> u8
-    needs { radyard.app.api.v1.AppApi, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random }
+    needs { radyard.app.api.v1.AppApi, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
 {
-    provide { Runtime } {
-        let code: u8 = try {
-            http.serve(port)?
-            0u8
-        } catch {
-            std.sys.IoError { .. } => 1u8,
-            http.RouteConflict.Duplicate { .. } |
-            http.RouteConflict.AmbiguousParam { .. } |
-            http.RouteConflict.AmbiguousAffix { .. } |
-            http.RouteConflict.DuplicateRouteId { .. } |
-            http.RouteConflict.InvalidPattern { .. } |
-            http.RouteConflict.BacktrackLimitExceeded { .. } => 1u8,
+    let config = http.WorkerConfig {
+        workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
+        offload: http.OffloadOptions { max_in_flight: MAX_REQUESTS, retry_after_secs: .Some(5u64) },
+    }
+    let pool = http.WorkerPool.new(config) catch { _ => return 1u8 }
+    defer pool.release()
+    let jobs: std.sync.Channel<SampleJob> = std.sync.Channel.new(SLOW_WORKERS)
+    defer std.sync.Channel.close_drain(move jobs, { (move job: SampleJob) -> () => drop_sample(move job) })
+    provide { LimitedSlowLane(SLOW_WORKERS), QueuedSamples(jobs), RequestWorker, http.SseHub.None } {
+        scope {
+            let workers = fork { pool.run() }
+            let samplers = fork { std.tasks.for_n_unordered(SLOW_WORKERS, SLOW_WORKERS, |_: u64| { sample_loop(jobs) }) }
+            defer std.sync.Channel.close(jobs)
+            defer pool.close()
+            let code: u8 = provide { Front, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+                try {
+                    http.serve_exchange(port)?
+                    0u8
+                } catch { _ => 1u8 }
+            }
+            pool.close()
+            std.tasks.Task.join_ok<()>(move workers)
+            std.sync.Channel.close(jobs)
+            std.tasks.Task.join_ok<()>(move samplers)
+            code
         }
-        code
     }
 }

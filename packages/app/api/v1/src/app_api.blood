@@ -27,6 +27,8 @@ pub enum AuthError {
     RandomFailed
     StorageFailed
     RateLimited
+    /// Another request is already doing work that cannot overlap.
+    Busy
 }
 
 /// Restore persistence is part of the web-facing contract so a volatile or
@@ -329,7 +331,7 @@ pub enum AccessChange {
     EndSessions(u64)
 }
 
-pub service AppApi {
+pub shareable service AppApi {
     fn dashboard() -> OperationStatus
     fn models() -> OperationStatus
     fn presets() -> OperationStatus

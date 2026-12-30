@@ -237,7 +237,7 @@ button[hidden],a[hidden] {display:none!important}
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-YdlqwLvkkLQmlk3AXBMrqR899LriIYljmDfs8C6MGEM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-o5MRu9uQWG4gzesbeV+3xLb4MRNSDPp1cBBWVEebK9g='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -605,7 +605,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
 <label class="wide"><input type="checkbox" name="warm" checked> Warm up once before measuring</label>
 <label class="wide"><input type="checkbox" name="confirm" required> I understand this consumes inference capacity.</label></div>
 <div class="actions"><button class="primary">Run test</button><button type="button" id="stop" disabled>Stop after batch</button></div></form></div>
-<div class="panel"><h3>Compare runs</h3><p class="muted">End-to-end latency includes queueing, inference and transport. Output throughput uses reported token counts. Results last until you leave this page.</p><p id="sample-status" role="status"></p><div id="runs"></div><button id="export-runs" disabled>Save results as JSON</button></div></div>
+<div class="panel"><h3>Compare runs</h3><p class="muted">Latency is measured on the Radyard server and includes queueing and inference. Output throughput uses reported token counts. Results last until you leave this page.</p><p id="sample-status" role="status"></p><div id="runs"></div><button id="export-runs" disabled>Save results as JSON</button></div></div>
 "#)
             if !context.advanced && !(model.status is .Simulated) { return }
             b.raw_trusted("<details><summary>Advanced benchmark jobs &amp; reports</summary>")

@@ -279,29 +279,29 @@ pub struct UpdateApplyReceipt {
 }
 
 /// Narrow injected boundaries. Live adapters are composition-root concerns; tests use deterministic fakes.
-pub service UpdateReleases {
+pub shareable service UpdateReleases {
     fn list(channel: UpdateChannel) -> Vec<UpdateRelease> fails { UpdateError }
 }
 
-pub service UpdateArtifacts {
+pub shareable service UpdateArtifacts {
     fn download(release: UpdateRelease) -> Vec<DownloadedArtifact> fails { UpdateError }
     fn verify(artifact: DownloadedArtifact) -> VerificationReport fails { UpdateError }
 }
 
-pub service UpdatePlatform {
+pub shareable service UpdatePlatform {
     fn current_set() -> ActiveComponentSet fails { UpdateError }
     fn compatibility(engine: EngineInstallation, plugins: Vec<InstalledPlugin>) -> CompatibilityReport fails { UpdateError }
     fn apply(candidate: UpdateCandidate, snapshot_id: u64) -> UpdateApplyReceipt fails { UpdateError }
     fn rollback(candidate: UpdateCandidate, snapshot_id: u64) -> UpdateApplyReceipt fails { UpdateError }
 }
 
-pub service UpdateRestore {
+pub shareable service UpdateRestore {
     fn snapshot(request: UpdateSnapshotRequest) -> UpdateSnapshotReceipt fails { UpdateError }
     fn commit(snapshot_id: u64) fails { UpdateError }
     fn rollback(snapshot_id: u64) fails { UpdateError }
 }
 
-pub service UpdateHealth {
+pub shareable service UpdateHealth {
     fn app_watchdog(prefix: str) -> bool fails { UpdateError }
     fn engine_start(prefix: str) -> bool fails { UpdateError }
     fn health_endpoint(prefix: str) -> bool fails { UpdateError }
@@ -309,12 +309,12 @@ pub service UpdateHealth {
     fn model_request(prefix: str, model: str) -> bool fails { UpdateError }
 }
 
-pub service UpdatePinnedModels {
+pub shareable service UpdatePinnedModels {
     fn models() -> Vec<str> fails { UpdateError }
 }
 
 /// Version 1 update channels, candidates, approval, scheduled checks, and health-gated runs.
-pub service UpdateService {
+pub shareable service UpdateService {
     fn status() -> OperationStatus
     fn live_status() -> OperationStatus
     fn persistence() -> PersistenceStatus
