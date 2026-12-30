@@ -10,7 +10,7 @@ The local integration on `next` includes upstream packaging checkpoint `6f70886`
 
 Four primary destinations now cover Overview, Models, Playground and Settings. The web layer uses server-rendered HTML and one hash-pinned progressive enhancement script. Changes to the raw script in `interactions.blood` require updating the SHA-256 CSP entry in `view.blood`, including the script's leading and trailing newlines.
 
-Account records include optional workspace roots. Existing account files without roots remain readable. Preset snapshots include edit history and are written separately in the private data directory. Both stores write a temporary file and rename it. One server must own each data directory. Account sessions, access events and gateway keys remain process-local.
+Account records include optional workspace roots. Existing account files without roots remain readable. Preset snapshots include edit history and are written separately in the private data directory. Both stores write a temporary file and rename it. One server must own each data directory. Account sessions, access events and gateway usage counters remain process-local. Gateway key hashes, policies and revocations persist in the private data directory.
 
 Public repository search was exercised against Hugging Face. Runtime counters come from Radiance 2.14 fleet and model statistics. Chrome exercises the local gateway, simulated engine responses, settings, harness selection, saved presets, benchmark timing and narrow layouts. The standard browser suite uses offline Hub mode.
 

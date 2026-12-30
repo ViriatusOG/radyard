@@ -1,46 +1,55 @@
 namespace radyard.web.runtime
 
-priv fn search_box(mut b: html.Buffer, context: PageContext, query: str) {
-    b.raw_trusted(r#"<div class="panel"><h3>Discover models</h3><p class="muted">Search public, ungated Hugging Face repositories by publisher, name or repository ID.</p><form method="post" action="/models/search">"#)
+priv fn search_box(mut b: html.Buffer, context: PageContext, query: str, format: str) {
+    b.raw_trusted(r#"<div class="panel"><h3>Discover models</h3><p class="muted">Search the Hub or paste an exact repository ID such as ktquant/muse-glimmer-1.5-30b-ktq.</p><form method="post" action="/models/search">"#)
     push_hidden_csrf(mut b, context.csrf_token)
     b.raw_trusted(r#"<div class="search-row"><input name="query" required maxlength="256" aria-label="Search Hugging Face" placeholder="Try ktquant or a model name…""#)
     let _ = b.attr("value", query)
-    b.raw_trusted(r#"><select name="limit" aria-label="Search limit"><option>10</option><option>25</option><option>50</option></select><button>Search</button></div></form></div>"#)
+    b.raw_trusted(r#"><select name="format" aria-label="File format"><option value="">All formats</option><option value="RAD""#)
+    if format == "RAD" { b.raw_trusted(" selected") }
+    b.raw_trusted(r#">RAD · Radiance</option></select><select name="limit" aria-label="Search limit"><option>10</option><option>25</option><option>50</option></select><button>Search</button></div></form></div>"#)
 }
 
 priv fn library(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
-    b.raw_trusted("<div class='panel' id='library'><h3>Local library</h3>")
+    if context.model_tab == "library" {
+        b.raw_trusted("<div class='panel' id='library'><div class='bar'><h2>Verified files</h2><a href='/models'>Discover models →</a></div><div class='library-grid'>")
+    }
     let raw = radyard.app.api.v1.AppApi.host_library(context.session_token) catch { _ => "[]".clone() }
     let hosted: Vec<HostItem> = std.json.decode(raw) catch { _ => [] }
     let verified = 0u64
-    for job in hosted {
-        if job.path.is_empty() { continue }
-        verified += 1u64
-        b.raw_trusted("<div class='bar'><strong>")
-        b.text(job.name)
-        b.raw_trusted("</strong><small>")
-        b.text(bytes_label(job.size))
-        b.raw_trusted("</small><a class='button' href='/presets'")
-        let _ = b.attr("data-select", job.path)
-        b.raw_trusted(">New preset</a></div>")
+    if context.model_tab == "library" {
+        for job in hosted {
+            if job.path.is_empty() { continue }
+            verified += 1u64
+            b.raw_trusted("<article class='library-entry'><strong>")
+            b.text(job.name)
+            b.raw_trusted("</strong><small>")
+            b.text(if job.path.ends_with(".rad") { "RAD · " } else { "GGUF · " })
+            b.text(bytes_label(job.size))
+            b.raw_trusted("</small><a class='button' href='/presets'")
+            let _ = b.attr("data-select", job.path)
+            b.raw_trusted(">New preset</a></article>")
+        }
+        let items: Result<Vec<radyard.app.api.v1.LibraryModel>, radyard.app.api.v1.ModelsError> = try radyard.app.api.v1.AppApi.list_model_library()
+        match items {
+            .Err(_) => b.raw_trusted("<p>Library storage unavailable.</p>"),
+            .Ok(models) => {
+                if models.is_empty() && verified == 0u64 { b.raw_trusted("<p>No verified models yet. Open Discover to find a file to download.</p>") }
+                for item in models {
+                    b.raw_trusted("<div class='bar'><strong>")
+                    b.text("${item.repo_id} · ${item.file_path}")
+                    b.raw_trusted("</strong>")
+                    b.text(bytes_label(item.size_on_disk_bytes))
+                    b.raw_trusted("<a class='button' href='/presets' data-model")
+                    let _ = b.attr("data-select", item.path)
+                    b.raw_trusted(">New preset</a></div>")
+                }
+            },
+        }
+        b.raw_trusted("</div></div>")
+        return
     }
-    let items: Result<Vec<radyard.app.api.v1.LibraryModel>, radyard.app.api.v1.ModelsError> = try radyard.app.api.v1.AppApi.list_model_library()
-    match items {
-        .Err(_) => b.raw_trusted("<p>Library storage unavailable.</p>"),
-        .Ok(models) => {
-            if models.is_empty() && verified == 0u64 { b.raw_trusted("<p>No verified models yet. Search above to find a file to download.</p>") }
-            for item in models {
-                b.raw_trusted("<div class='bar'><strong>")
-                b.text("${item.repo_id} · ${item.file_path}")
-                b.raw_trusted("</strong>")
-                b.text(bytes_label(item.size_on_disk_bytes))
-                b.raw_trusted("<a class='button' href='/presets' data-model")
-                let _ = b.attr("data-select", item.path)
-                b.raw_trusted(">New preset</a></div>")
-            }
-        },
-    }
-    b.raw_trusted("</div><div class='panel' id='downloads'><h3>Downloads</h3>")
+    b.raw_trusted("<div class='panel' id='downloads'><div class='bar'><h2>Download queue</h2><a href='/models?tab=library'>Open library →</a></div>")
     let jobs = radyard.app.api.v1.AppApi.list_model_downloads()
     let active = false
     for job in hosted {
@@ -56,7 +65,7 @@ priv fn library(mut b: html.Buffer, context: PageContext) needs { radyard.app.ap
         b.raw_trusted("></progress></div>")
     }
     if active { b.raw_trusted("<span id='download-active' hidden></span>") }
-    if jobs.is_empty() && hosted.len() == verified { b.raw_trusted("<p>No downloads in progress. Completed files appear in your library.</p>") }
+    if jobs.is_empty() && !active && !hosted_pending(hosted) { b.raw_trusted("<p>No downloads in progress. Completed files appear in your library.</p>") }
     for job in jobs {
         b.raw_trusted("<p>")
         b.text("${job.repo_id} · ${job.file_path} · ${std.text.show(job.status)}")
@@ -68,30 +77,40 @@ priv fn library(mut b: html.Buffer, context: PageContext) needs { radyard.app.ap
     b.raw_trusted("</div>")
 }
 
-priv fn discovery(context: PageContext, query: str, results: Vec<radyard.app.api.v1.ModelSearchResult>) -> http.Response
+priv fn hosted_pending(items: Vec<HostItem>) -> bool {
+    for item in items { if item.path.is_empty() { return true } }
+    false
+}
+
+priv fn discovery(context: PageContext, query: str, format_filter: str, results: Vec<radyard.app.api.v1.ModelSearchResult>) -> http.Response
     needs { radyard.app.api.v1.AppApi }
 {
     let b = html.Buffer.with_capacity(4096)
     b.raw_trusted("<section><a href='/models'>← Models</a><h1>Model search</h1>")
-    search_box(mut b, context, query)
+    search_box(mut b, context, query, format_filter)
     b.raw_trusted("<div class='bar'><input type='search' aria-label='Filter results' placeholder='Filter names, licences or files' id='filter'><select id='format' aria-label='Format'><option value=''>All formats</option><option>RAD</option><option>GGUF</option><option>Checkpoint</option><option>Unknown</option></select><strong id='count'></strong></div>")
     if results.is_empty() { b.raw_trusted("<p>No matches. Try a shorter model name or publisher.</p>") }
+    let listed = 0u64
     for result in results {
+        if format_filter == "RAD" && !(result.format is .Rad) { continue }
+        listed += 1u64
         let format: str = match result.format {
             .Rad => "RAD", .Gguf => "GGUF", .CheckpointDirectory => "Checkpoint", .Unknown => "Unknown",
         }
         b.raw_trusted("<details class='panel'")
         let _ = b.attr("data-result", format)
+        if query == result.repo_id || query == "https://huggingface.co/${result.repo_id}" { b.raw_trusted(" open") }
         b.raw_trusted("><summary>")
         b.text(result.repo_id)
         b.raw_trusted(" <span class='badge'>")
         b.text(format)
         b.raw_trusted("</span> <small>")
-        b.text("${result.licence} · ${result.files.len()} model files")
+        b.text(result.licence)
         b.raw_trusted("</small></summary><p>Revision · ")
         b.text(result.commit)
         b.raw_trusted("</p>")
         for file in result.files {
+            if format_filter == "RAD" && !(file.format is .Rad) { continue }
             b.raw_trusted("<div class='bar'><code>")
             b.text(file.path)
             b.raw_trusted("</code><small>")
@@ -111,8 +130,7 @@ priv fn discovery(context: PageContext, query: str, results: Vec<radyard.app.api
         let _ = b.attr("data-select", result.repo_id)
         b.raw_trusted(">Configure from repository ID</a></details>")
     }
-    b.raw_trusted("<small>")
-    b.text("results=${results.len()} · ${std.text.show(radyard.app.api.v1.AppApi.models())} · ${std.text.show(radyard.app.api.v1.AppApi.model_persistence())}")
-    b.raw_trusted("</small></section>")
+    if listed == 0u64 && !results.is_empty() { b.raw_trusted("<p>No RAD files in these results.</p>") }
+    b.raw_trusted("</section>")
     render_page(200, context, "/models", "Model search", b.finish())
 }

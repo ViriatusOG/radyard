@@ -6,7 +6,7 @@ pub enum OperationStatus { Ready, Unimplemented, Simulated }
 
 /// Persistence is reported explicitly; volatile state is never presented as durable.
 @derive(Copy, Eq, Show)
-pub enum PersistenceStatus { Unsupported, Volatile }
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
 
 /// Closed errors make invalid credentials, limits, and unsupported adapters explicit.
 @derive(Copy, Eq, Show)
@@ -44,14 +44,14 @@ pub struct HttpHeader {
 }
 
 /// A zero value means unlimited for that quota dimension.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Quota {
     pub requests_per_day: u64,
     pub tokens_per_day: u64,
 }
 
 /// Policy is shared by key creation and later policy updates.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct ApiKeyPolicy {
     pub expires_at_ns: Option<i64>,
     pub allow_all_models: bool,
@@ -62,7 +62,7 @@ pub struct ApiKeyPolicy {
 }
 
 /// Public key metadata never contains the plaintext key or its stored hash.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct ApiKey {
     pub id: u64,
     pub user_id: u64,

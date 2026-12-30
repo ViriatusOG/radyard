@@ -9,6 +9,7 @@ priv struct HubRepo {
     sha: str = "",
     tags: Vec<str> = [],
     siblings: Vec<HubFile> = [],
+    private: bool = false,
 }
 
 priv fn query_component(value: str) -> str {
@@ -20,18 +21,42 @@ priv fn query_component(value: str) -> str {
     out.to_str() ?? "".clone()
 }
 
+@derive(std.Json)
+priv struct HubGate { gated: bool }
+
+priv fn repo_component(value: str) -> bool {
+    if value.is_empty() || value == "." || value == ".." { return false }
+    for c in std.bytes.of_str(value) {
+        if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z')
+            && !(c >= '0' && c <= '9') && c != '-' && c != '_' && c != '.' { return false }
+    }
+    true
+}
+
 priv fn public_search(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.models.api.v1.ModelSearchResult>
     needs { http.Client } fails { radyard.models.api.v1.ModelsError }
 {
     if query.query.trim().is_empty() || query.query.len() > 256u64 || query.limit == 0u64 || query.limit > 50u64 {
         fail radyard.models.api.v1.ModelsError.InvalidInput
     }
-    let url = "https://huggingface.co/api/models?search=${query_component(query.query)}&limit=${query.limit}&full=true&gated=false"
+    let parts = query.query.split("/")
+    let exact = parts.len() == 2u64 && repo_component(parts[0]) && repo_component(parts[1])
+    let url = if exact { "https://huggingface.co/api/models/${parts[0]}/${parts[1]}?blobs=true" }
+        else { "https://huggingface.co/api/models?search=${query_component(query.query)}&limit=${query.limit}&full=true&gated=false" }
     let response = http.Client.get(url, http.RequestOptions {
         bearer: .None, headers: [], timeout: .Some(http.ClientTimeout.default()), max_response_bytes: .Some(8_388_608u64),
     }) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
+    if exact && response.status == 404u16 { return [] }
     if response.status != 200u16 { fail radyard.models.api.v1.ModelsError.HttpFailed }
-    let entries: Vec<HubRepo> = std.json.decode_bytes(response.body) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
+    let entries: Vec<HubRepo> = if exact {
+        let repo: HubRepo = std.json.decode_bytes(response.body) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
+        let data = std.bytes.to_str(response.body) ?? fail radyard.models.api.v1.ModelsError.HttpFailed
+        let gated: HubGate = std.json.decode<HubGate>(data) ?? return []
+        if repo.private || gated.gated { return [] }
+        [repo]
+    } else {
+        std.json.decode_bytes(response.body) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
+    }
     let results: Vec<radyard.models.api.v1.ModelSearchResult> = []
     for entry in entries {
         let licence: str = "Unknown".clone()

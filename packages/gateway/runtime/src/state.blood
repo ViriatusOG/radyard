@@ -3,6 +3,7 @@ namespace radyard.gateway.runtime
 priv const DAY_NS: i64 = 86_400_000_000_000i64
 priv const RATE_WINDOW_NS: i64 = 60_000_000_000i64
 
+@derive(std.Json)
 priv struct ApiKeyRecord {
     key: radyard.gateway.api.v1.ApiKey,
     key_hash: str,
@@ -22,6 +23,7 @@ priv struct UserQuotaRecord {
 
 priv struct State {
     keys: Vec<ApiKeyRecord>,
+    keys_ok: bool,
     active: Vec<ActiveRequest>,
     usage: Vec<radyard.gateway.api.v1.UsageRecord>,
     user_quotas: Vec<UserQuotaRecord>,
@@ -32,6 +34,7 @@ priv struct State {
 priv fn empty_state() -> State {
     State {
         keys: [],
+        keys_ok: true,
         active: [],
         usage: [],
         user_quotas: [],

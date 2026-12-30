@@ -5,29 +5,57 @@ priv fn settings_page(req: http.Request) -> http.Response needs { radyard.app.ap
         .Ok(value) => value,
         .Err(response) => return response,
     }
-    let b = html.Buffer.with_capacity(1024)
-    b.raw_trusted(r#"<section><h1>Settings</h1><div class="split"><div class="panel"><h3>Access</h3>"#)
+    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    let mode = form_value(query, "mode")
+    if mode == "basic" || mode == "advanced" {
+        return add_cookie(redirect("/settings"), "radyard_mode", mode, .None)
+    }
+    let advanced = request_cookie(req, "radyard_mode") == "advanced"
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted(r#"<section><h1>Settings</h1><div class="split"><div class="panel"><h2>Account &amp; access</h2><p>"#)
+    b.text("${context.username} · ${context.role}")
+    b.raw_trusted("</p>")
     if context.role == "Admin" {
-        b.raw_trusted(r#"<a href="/settings/users">Users, roles &amp; workspaces →</a>"#)
+        settings_link(mut b, "/settings/users", "Users, roles & workspaces", "Manage accounts, model permissions and workspace folders.")
     }
     if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUsers, .None).allowed {
-        b.raw_trusted(r#"<a href="/connect">API keys &amp; usage →</a>"#)
-    } else {
-        b.text("Signed in as ${context.username} · ${context.role}")
+        settings_link(mut b, "/connect", "API keys & usage", "Create and revoke keys for Playground and Benchmarks.")
     }
-    b.raw_trusted("<a href='/theme/light'>Light appearance</a><a href='/theme/dark'>Dark appearance</a></div><div class='panel'><h3>Integrations</h3><a href='/plugins'>Plugins →</a>")
+    b.raw_trusted("</div><div class='panel'><h2>Settings mode</h2>")
+    if advanced { b.raw_trusted("<p>Advanced · Show configuration and diagnostics.</p><a class='button' href='/settings?mode=basic'>Switch to Basic</a>") }
+    else { b.raw_trusted("<p>Basic · Show everyday controls.</p><a class='button' href='/settings?mode=advanced'>Switch to Advanced</a>") }
+    b.raw_trusted("</div>")
     if radyard.app.api.v1.AppApi.authorize(context.session_token, .UseHarnesses, .None).allowed {
-        b.raw_trusted("<a href='/harnesses'>Harnesses →</a>")
+        b.raw_trusted("<div class='panel'><h2>Integrations</h2>")
+        settings_link(mut b, "/harnesses", "Harnesses", "Install DeepSeek Harness or microPi and run tasks inside your workspace.")
+        b.raw_trusted("</div>")
     }
-    b.raw_trusted("</div><div class='panel'><h3>System</h3><a href='/updates'>Updates →</a><a href='/restore'>Restore points →</a>")
+    b.raw_trusted("<div class='panel'><h2>System</h2>")
     if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
-        b.raw_trusted("<a href='/settings/logs'>Engine logs →</a>")
+        settings_link(mut b, "/settings/logs", "Engine logs", "Filter output, copy errors and prepare a support report.")
+    }
+    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePlugins, .None).allowed {
+        settings_link(mut b, "/plugins", "Plugins", "Review engine compatibility and plugin status.")
+    }
+    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUpdates, .None).allowed {
+        settings_link(mut b, "/updates", "Updates", "Review release and update information.")
     }
     if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageRestores, .None).allowed {
-        b.raw_trusted("<a href='/backups'>Backups →</a>")
+        settings_link(mut b, "/restore", "Restore points", "Check available restore points.")
+        settings_link(mut b, "/backups", "Backups", "Check backup import and export availability.")
     }
     b.raw_trusted("</div></div></section>")
     render_page(200, context, "/settings", "Settings", b.finish())
+}
+
+priv fn settings_link(mut b: html.Buffer, href: str, title: str, detail: str) {
+    b.raw_trusted("<a class='settings-tile'")
+    let _ = b.attr("href", href)
+    b.raw_trusted("><strong>")
+    b.text(title)
+    b.raw_trusted("</strong><small>")
+    b.text(detail)
+    b.raw_trusted("</small></a>")
 }
 
 priv fn change_member(token: str, pairs: [(str, str)]) needs { radyard.app.api.v1.AppApi } fails { radyard.app.api.v1.AuthError } {
@@ -160,4 +188,16 @@ priv fn access_page(req: http.Request, post: bool) -> http.Response needs { rady
     }
     b.raw_trusted("</details></section>")
     render_page(200, context, "/settings", "Users & roles", b.finish())
+}
+
+priv fn settings_result(status: u16, context: PageContext, title: str, detail: str, back: str) -> http.Response {
+    let b = html.Buffer.with_capacity(512)
+    b.raw_trusted("<section class='panel'><h1>")
+    b.text(title)
+    b.raw_trusted("</h1><p role='status'>")
+    b.text(detail)
+    b.raw_trusted("</p><a class='button'")
+    let _ = b.attr("href", back)
+    b.raw_trusted(">Back to updates</a></section>")
+    render_page(status, context, back, title, b.finish())
 }

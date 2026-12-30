@@ -1,21 +1,53 @@
 namespace radyard.gateway.runtime
 
-/// Volatile domain runtime. Host transport, hashing, clock, and randomness are injected effects.
-/// No SQLite or live HTTP adapter is silently claimed; migrate returns Unsupported.
-pub layer Runtime: radyard.gateway.api.v1.GatewayService,
+pub service KeyStore {
+    fn read_keys() -> Option<str>
+    fn save_keys(data: str) -> bool
+    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus
+}
+
+priv layer MemoryKeys: KeyStore {
+    fn read_keys() -> Option<str> { .None }
+    fn save_keys(data: str) -> bool { true }
+    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Unsupported }
+}
+
+priv fn gateway_state() -> std.sync.Shared<std.sync.Mutex<State>> needs { KeyStore } {
+    let initial = empty_state()
+    if KeyStore.read_keys() is .Some(data) {
+        let parsed: Option<Vec<ApiKeyRecord>> = try { .Some(std.json.decode<Vec<ApiKeyRecord>>(data)?) } catch { _ => .None }
+        if parsed is .Some(keys) {
+            for record in keys {
+                if record.key.id >= initial.next_id { initial.next_id = record.key.id + 1u64 }
+                initial.keys.push(record.clone())
+            }
+        } else { initial.keys_ok = false }
+    }
+    std.sync.Shared.new_mutex<State>(move initial)
+}
+
+priv fn commit_keys(mut state: State, keys: Vec<ApiKeyRecord>) needs { KeyStore } fails { radyard.gateway.api.v1.GatewayError } {
+    if !state.keys_ok || !KeyStore.save_keys(std.json.encode(keys)) { fail radyard.gateway.api.v1.GatewayError.Transport }
+    state.keys = keys.clone()
+}
+
+pub bundle Runtime = { MemoryKeys, StoredRuntime }
+
+pub layer StoredRuntime: radyard.gateway.api.v1.GatewayService,
     radyard.gateway.api.v1.ApiKeyService,
     radyard.gateway.api.v1.UsageService
     needs {
+        KeyStore,
         radyard.gateway.api.v1.ApiKeyHashService,
         radyard.gateway.api.v1.GatewayTransport,
         std.sys.Clock,
         std.sys.Random,
     } {
     let state: std.sync.Shared<std.sync.Mutex<State>> =
-        std.sync.Shared.new_mutex<State>(empty_state())
+        gateway_state()
 
     fn status() -> radyard.gateway.api.v1.OperationStatus { .Ready }
-    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Unsupported }
+    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { KeyStore.persistence() }
     fn migrate() fails { radyard.gateway.api.v1.GatewayError } {
         fail radyard.gateway.api.v1.GatewayError.Unsupported
     }
@@ -42,7 +74,9 @@ pub layer Runtime: radyard.gateway.api.v1.GatewayService,
                     revoked_at_ns: .None,
                     policy: request.policy.clone(),
                 }
-                st.keys.push(ApiKeyRecord { key: key.clone(), key_hash: key_hash.clone() })
+                let keys = st.keys.clone()
+                keys.push(ApiKeyRecord { key: key.clone(), key_hash: key_hash.clone() })
+                commit_keys(mut st, keys)?
                 radyard.gateway.api.v1.IssuedApiKey { key, raw_key: raw_key.clone() }
             },
         )
@@ -52,6 +86,7 @@ pub layer Runtime: radyard.gateway.api.v1.GatewayService,
         std.sync.Shared.with_mutex<State, Vec<radyard.gateway.api.v1.ApiKey>>(
             state,
             |mut st: State| -> Vec<radyard.gateway.api.v1.ApiKey> {
+                if !st.keys_ok { fail radyard.gateway.api.v1.GatewayError.Transport }
                 let out: Vec<radyard.gateway.api.v1.ApiKey> = []
                 for record in st.keys {
                     if record.key.user_id == user_id { out.push(record.key.clone()) }
@@ -89,7 +124,9 @@ pub layer Runtime: radyard.gateway.api.v1.GatewayService,
                 let .Some(index) = find_key_by_id(st, key_id) else { fail radyard.gateway.api.v1.GatewayError.NotFound }
                 if st.keys[index].key.user_id != user_id { fail radyard.gateway.api.v1.GatewayError.Forbidden }
                 if st.keys[index].key.revoked_at_ns is .Some(_) { fail radyard.gateway.api.v1.GatewayError.Conflict }
-                st.keys[index].key.revoked_at_ns = .Some(at_ns)
+                let keys = st.keys.clone()
+                keys[index].key.revoked_at_ns = .Some(at_ns)
+                commit_keys(mut st, keys)?
                 st.keys[index].key.clone()
             },
         )
@@ -106,7 +143,9 @@ pub layer Runtime: radyard.gateway.api.v1.GatewayService,
             |mut st: State| -> radyard.gateway.api.v1.ApiKey {
                 let .Some(index) = find_key_by_id(st, key_id) else { fail radyard.gateway.api.v1.GatewayError.NotFound }
                 if st.keys[index].key.user_id != user_id { fail radyard.gateway.api.v1.GatewayError.Forbidden }
-                st.keys[index].key.policy = policy.clone()
+                let keys = st.keys.clone()
+                keys[index].key.policy = policy.clone()
+                commit_keys(mut st, keys)?
                 st.keys[index].key.clone()
             },
         )
@@ -134,7 +173,9 @@ pub layer Runtime: radyard.gateway.api.v1.GatewayService,
                     revoked_at_ns: .None,
                     policy: request.policy.clone(),
                 }
-                st.keys.push(ApiKeyRecord { key: key.clone(), key_hash: key_hash.clone() })
+                let keys = st.keys.clone()
+                keys.push(ApiKeyRecord { key: key.clone(), key_hash: key_hash.clone() })
+                commit_keys(mut st, keys)?
                 radyard.gateway.api.v1.IssuedApiKey { key, raw_key: raw_key.clone() }
             },
         )

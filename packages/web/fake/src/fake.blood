@@ -511,6 +511,7 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn preview(model: str, name: str, settings: radyard.app.api.v1.PresetSettings) -> str fails { radyard.app.api.v1.PresetError } { fail .InvalidSettings }
     fn engine_logs(token: str, before: u64) -> radyard.app.api.v1.LogPage fails { radyard.app.api.v1.AuthError } { radyard.app.api.v1.LogPage { policy: radyard.app.api.v1.LogPolicy {} } }
     fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn check_radiance_release(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }

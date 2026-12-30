@@ -2203,7 +2203,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
                 model: item.name.clone(), cards: item.card_pci.clone(), bytes_per_card: item.vram_used_bytes,
                 host: item.host_bytes, pinned: item.host_pinned_bytes, drive: item.drive_bytes, waiting: item.waiting,
                 requests: item.active_requests, progress: item.progress_percent,
-                status: if item.status is .Loaded { "Loaded".clone() } else { std.text.show(item.status) },
+                status: match item.status {
+                    .Loaded => "Loaded", .Parked => "Parked", .Loading => "Loading",
+                    .Parking => "Parking", .Unloading => "Unloading", .Unloaded => "Unloaded",
+                    .Failed => "Failed", .Pending => "Pending",
+                },
             })
         }
         .Some(fleet)
@@ -2220,6 +2224,10 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { radyard.app.api.v1.AuthError } {
         let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
         let dsh = operation.starts_with("dsh-")
+        if operation == "remove" || operation == "dsh-remove" {
+            if !(session.role is .Admin) { fail .Forbidden }
+            return HostBridge.run(if dsh { "dsh-remove" } else { "upi-remove" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        }
         if operation == "install" || operation == "dsh-install" {
             if !(session.role is .Admin) { fail .Forbidden }
             return HostBridge.run(if dsh { "dsh-install" } else { "upi-install" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
@@ -2230,6 +2238,10 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let root = radyard.auth.api.v1.AuthService.workspace_root(token, session.user_id) catch { e => fail map_auth_error(e) }
         if root.is_empty() || prompt.trim().is_empty() || prompt.len() > 8192u64 { fail .InvalidInput }
         HostBridge.run(if dsh { "dsh-run" } else { "upi-run" }, [root, model.clone(), prompt.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+    }
+    fn check_radiance_release(token: str) -> str fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageUpdates, .None).allowed { fail .Forbidden }
+        HostBridge.run("engine-release", []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
     }
     fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadMetrics, .None).allowed { fail .Forbidden }
@@ -2601,7 +2613,7 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         } else if status is .Unimplemented {
             "The gateway module is explicitly unimplemented; no API credential is fabricated.".clone()
         } else {
-            "Create a key for the playground. Keys and usage records expire when the server restarts.".clone()
+            "Manage the keys used for Playground and Benchmarks. Usage counters cover the current server run.".clone()
         }
         let rows: Vec<radyard.app.api.v1.ViewRow> = []
         append_gateway_rows(mut rows)
@@ -2650,6 +2662,20 @@ pub layer FilePresets(path: str): radyard.presets.runtime.PresetStore needs { st
     }
 }
 
+priv layer FileKeys(path: str): radyard.gateway.runtime.KeyStore needs { std.sys.Fs } {
+    fn read_keys() -> Option<str> {
+        if !(std.sys.Fs.exists(path) catch { _ => true }) { return .None }
+        .Some(std.sys.Fs.read_text(path) catch { _ => "".clone() })
+    }
+    fn save_keys(data: str) -> bool {
+        let temp = "${path}.tmp"
+        std.sys.Fs.write(temp, std.bytes.of_str(data)) catch { _ => return false }
+        std.sys.Fs.rename(temp, path) catch { _ => return false }
+        true
+    }
+    fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Durable }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let port: u16 = std.num.parse_u16(std.sys.Env.var("RADYARD_PORT") ?? "8080".clone()) catch { _ => return 2 }
@@ -2663,7 +2689,7 @@ pub fn main() -> u8 {
             return capture_logs(std.path.join(data_dir, "engine-logs"))
         }
         try {
-            provide { LocalHost, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
+            provide { FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
                 if durable_requested() {
                     try {
                         provide {
@@ -2680,7 +2706,7 @@ pub fn main() -> u8 {
                             FilePresets(std.path.join(data_dir, "presets.json")),
                             radyard.presets.runtime.SavedPresets,
                             UnsupportedRestoreHostAdapters,
-                            radyard.gateway.runtime.Runtime,
+                            radyard.gateway.runtime.StoredRuntime,
                             ChatGateway,
                             radyard.plugins.runtime.UnsupportedLive,
                             radyard.updates.runtime.Runtime,
@@ -2755,7 +2781,7 @@ pub fn main() -> u8 {
                         FilePresets(std.path.join(data_dir, "presets.json")),
                         radyard.presets.runtime.SavedPresets,
                         UnsupportedRestoreAdapters,
-                        radyard.gateway.runtime.Runtime,
+                        radyard.gateway.runtime.StoredRuntime,
                         ChatGateway,
                         radyard.plugins.runtime.UnsupportedLive,
                         radyard.updates.runtime.Runtime,

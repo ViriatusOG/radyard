@@ -63,7 +63,7 @@ Under **Settings → Users**, assign an existing absolute directory directly und
 
 Install the versioned adapters from **Settings → Harnesses**. microPi uses a pinned static release. DeepSeek uses the separate pinned Node distribution and lockfile, with lifecycle scripts disabled. Each one-shot job checks user permissions for the selected model and obtains the user’s workspace from the account store. Bubblewrap creates private namespaces and a temporary home. The only writable project mount is the assigned directory at `/workspace`. CLI binaries and required libraries are read-only. The adapter bridge permits text chat for one model over a private socket. It does not expose the host network, a shell service, other workspaces or Radyard’s credential store. Tasks may edit files inside the workspace. Keep secrets out of tasks and workspaces. Task text currently passes through local process arguments. The integration is intended for a trusted host and has no per-user cgroup quotas.
 
-By default the bridge calls loopback Radiance. An operator can instead configure a compatible loopback `RADYARD_HARNESS_URL` with `RADYARD_HARNESS_KEY`. This path does not meter usage against Radyard’s in-memory Playground keys. Long-running web sessions, extension lifecycle, automatic harness updates and full restore remain separate work.
+By default the bridge calls loopback Radiance. An operator can instead configure a compatible loopback `RADYARD_HARNESS_URL` with `RADYARD_HARNESS_KEY`. This path does not meter usage against Radyard’s Playground keys. Long-running web sessions, extension lifecycle, automatic harness updates and full restore remain separate work.
 
 ## Validation
 

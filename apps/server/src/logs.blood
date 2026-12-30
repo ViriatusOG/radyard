@@ -112,9 +112,11 @@ priv fn log_row(raw: str, ms: u64) -> radyard.app.api.v1.EngineLine {
         else if s.contains("load") { "loader" } else if s.contains("sched") || s.contains("slot") { "scheduler" }
         else if s.contains("http") || s.contains("gateway") { "gateway" } else { "engine" }
     let message = raw.trim()
-    for marker in ["authorization", "bearer", "api-key", "api_key", "apikey", "api key", "password", "passwd",
-        "secret", "credential", "token=", "token:", "token ", "token\"", "access_token", "refresh_token", "cookie", "prompt",
-        "messages", "content", "request body", "response body", "session_id", "sk-", "hf_", "private key"] {
+    for marker in ["authorization:", "authorization=", "\"authorization\"", "bearer ", "api-key:", "api-key=", "api_key=",
+        "\"api_key\"", "api key:", "password:", "password=", "\"password\"", "passwd=", "token=", "token:",
+        "\"access_token\"", "refresh_token=", "cookie:", "set-cookie:", "\"prompt\"", "prompt:", "\"messages\"",
+        "\"content\"", "request body:", "response body:", "session_id=", "\"session_id\"", "-----begin private key",
+        "sk-proj-", "hf_"] {
         if s.contains(marker) {
             message = "[sensitive line hidden]".clone()
             break

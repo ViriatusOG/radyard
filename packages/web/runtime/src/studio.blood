@@ -143,12 +143,18 @@ priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.
             let waiting = item.waiting
             if stats is .Some(data) && data.waiting.is_some() { waiting = data.waiting }
             if waiting is .Some(n) { b.text(" · ${n} queued") }
-            b.raw_trusted("<p class='muted'>")
-            if item.host is .Some(n) { b.text("RAM ${bytes_label(n)} · ") }
-            if item.pinned is .Some(n) { b.text("Pinned RAM ${bytes_label(n)} · ") }
-            if item.drive is .Some(n) { b.text("Disk ${bytes_label(n)} · ") }
-            b.text("CPU shared by the engine")
-            b.raw_trusted("</p>")
+            b.raw_trusted("<div class='resource-grid'><div><small>VRAM per GPU</small><strong>")
+            b.text(if item.bytes_per_card > 0u64 || item.status == "Loaded" { bytes_label(item.bytes_per_card) } else { "—".clone() })
+            b.raw_trusted("</strong></div><div><small>System RAM</small><strong>")
+            b.text(if item.host is .Some(n) { bytes_label(n) } else { "—".clone() })
+            b.raw_trusted("</strong>")
+            if item.pinned is .Some(n) { b.raw_trusted("<small>")
+                b.text("Pinned RAM ${bytes_label(n)}")
+                b.raw_trusted("</small>") }
+            b.raw_trusted("</div><div><small>Disk offload</small><strong>")
+            b.text(if item.drive is .Some(n) { bytes_label(n) } else { "—".clone() })
+            b.raw_trusted("</strong></div><div><small>CPU</small><strong>Shared engine</strong></div></div>")
+            if item.status == "Parked" { b.raw_trusted("<p class='muted'>Idle. Radiance moved model data out of GPU memory and can bring it back when needed.</p>") }
             if stats is .Some(data) { memory_panel(mut b, data) }
             else if item.status == "Loaded" { b.raw_trusted("<p class='muted'>No detailed statistics available.</p>") }
             b.raw_trusted("<div class='actions'><a class='button' href='/presets' data-model")
@@ -164,13 +170,16 @@ priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.
 priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
     let presets = radyard.app.api.v1.AppApi.list_presets("".clone())
     if presets.is_empty() { return }
-    b.raw_trusted("<div class='panel'><h3>Saved presets</h3>")
+    b.raw_trusted("<div class='panel'><h3>Saved presets</h3><div class='library-grid'>")
     for preset in presets {
         let s = preset.settings
-        b.raw_trusted("<div class='bar'><strong>")
+        b.raw_trusted("<article class='library-entry'><strong>")
         b.text("${preset.name} · v${preset.version}")
         b.raw_trusted("</strong><small>")
-        b.text("${preset.model} · TP ${s.tensor_parallel_width} · ${s.slots} slots · ${s.kv_dtype}")
+        let placement = if s.replicas { "${s.cards.len()} independent copies" } else { "TP ${s.tensor_parallel_width}" }
+        b.text("${placement} · ${s.slots} slots · ${s.kv_dtype} KV")
+        b.raw_trusted("</small><small>")
+        b.text("${s.context_length} tokens per slot · ${s.vram_headroom_bytes / 1_048_576u64} MiB reserve per GPU")
         b.raw_trusted("</small><button type='button' data-load")
         let _ = b.attr("data-model", preset.model)
         let _ = b.attr("data-name", preset.name)
@@ -202,9 +211,9 @@ priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
             flags.push("${flag.key}=${value}")
         }
         let _ = b.attr("data-flags", std.text.join(flags, "\n"))
-        b.raw_trusted(">Edit preset</button></div>")
+        b.raw_trusted(">Edit preset</button></article>")
     }
-    b.raw_trusted("</div>")
+    b.raw_trusted("</div></div>")
 }
 
 priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {

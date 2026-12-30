@@ -69,7 +69,7 @@ test "login sets secure cookies and dashboard escapes untrusted values" {
         assert login.headers.contains("Set-Cookie: radyard_session=session-probe")
         assert login.headers.contains("Set-Cookie: radyard_csrf=csrf-probe")
         assert login.headers.contains("Secure") && login.headers.contains("HttpOnly") && login.headers.contains("SameSite=Lax")
-        let dashboard = http.call(.Get, "/", admin_headers())
+        let dashboard = http.call(.Get, "/", "Cookie: radyard_session=session-probe; radyard_csrf=csrf-probe; radyard_mode=advanced\r\n")
         assert dashboard.status == 200u16
         let body = body_text(dashboard)
         assert body.contains("Overview") && body.contains("&lt;unsafe&gt; &amp; unavailable")
@@ -143,7 +143,7 @@ test "model and preset mutations preserve CSRF permissions and honest labels" {
         assert body_text(models_page).contains("Simulated") && body_text(models_page).contains("Volatile")
         let search = http.call(.Post, "/models/search", admin_headers(), "csrf_token=csrf-probe&query=model&limit=1")
         assert search.status == 200u16
-        assert body_text(search).contains("results=1") && body_text(search).contains("Simulated") && body_text(search).contains("Volatile")
+        assert body_text(search).contains("org/model") && body_text(search).contains("apache-2.0")
         let rejected = http.call(.Post, "/models/search", admin_headers(), "csrf_token=wrong&query=model")
         assert rejected.status == 403u16
         let download_body = "csrf_token=csrf-probe&repo_id=org/model&commit=0123456789abcdef0123456789abcdef01234567&file_path=model.rad&expected_size_bytes=10&expected_checksum=fake&checksum_algorithm=blake3&token_scope=server"

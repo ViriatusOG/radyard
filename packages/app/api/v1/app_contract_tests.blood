@@ -244,6 +244,7 @@ layer ContractProbe: AppApi {
     fn preview(model: str, name: str, settings: PresetSettings) -> str fails { PresetError } { fail .InvalidSettings }
     fn engine_logs(token: str, before: u64) -> LogPage fails { AuthError } { LogPage { policy: LogPolicy {} } }
     fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { AuthError } { fail .Forbidden }
+    fn check_radiance_release(token: str) -> str fails { AuthError } { fail .Forbidden }
     fn host_cpu(token: str) -> str fails { AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { AuthError } { fail .Forbidden }
     fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { AuthError } { fail .Forbidden }

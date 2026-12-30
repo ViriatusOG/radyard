@@ -187,6 +187,12 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
         .Ok(value) => value,
         .Err(response) => return response,
     }
+    context.advanced = request_cookie(req, "radyard_mode") == "advanced"
+    if page is .Models {
+        let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+        let tab = form_value(query, "tab")
+        if tab == "library" || tab == "downloads" { context.model_tab = tab.clone() }
+    }
     let model = match page {
         .Dashboard => radyard.app.api.v1.AppApi.dashboard_view(),
         .Models => radyard.app.api.v1.AppApi.models_view(),
@@ -506,14 +512,16 @@ priv fn handle_model_search(req: http.Request) -> http.Response
     if !session_csrf_ok(req, context, pairs) {
         return render_message(403, context, "CSRF check failed", "The model search did not pass its CSRF check.")
     }
+    let input = form_value(pairs, "query").trim()
+    let model_query = if input.starts_with("https://huggingface.co/") { input[23u64..input.len()].clone() } else { input.clone() }
     let query = radyard.app.api.v1.SearchQuery {
-        query: form_value(pairs, "query"),
+        query: model_query,
         limit: form_u64(pairs, "limit", 10u64),
     }
     let outcome: Result<Vec<radyard.app.api.v1.ModelSearchResult>, radyard.app.api.v1.ModelsError> =
         try radyard.app.api.v1.AppApi.search_models(query)
     match outcome {
-        .Ok(results) => discovery(context, form_value(pairs, "query"), results),
+        .Ok(results) => discovery(context, input, form_value(pairs, "format"), results),
         .Err(error) => render_message(
             models_error_status(error),
             context,
@@ -775,7 +783,11 @@ priv fn plugin_install_request_from_pairs(
 }
 
 priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
-    let response = redirect("/")
+    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    let path = form_value(query, "return")
+    let valid_paths: Vec<str> = ["/", "/models", "/models?tab=library", "/models?tab=downloads", "/presets", "/benchmarks", "/playground", "/settings", "/settings/users", "/settings/logs", "/connect", "/updates", "/plugins", "/backups", "/restore", "/harnesses"]
+    let response = if valid_paths.contains(path) { redirect(path) }
+        else { redirect("/settings") }
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
 }
 
@@ -821,7 +833,7 @@ priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Respo
                 200,
                 context,
                 "API key revoked",
-                "key_id=${key.id}; revoked_at_ns=${key.revoked_at_ns}; persistence=${std.text.show(radyard.app.api.v1.AppApi.gateway_persistence())}",
+                "The key for ${key.app_name} can no longer send requests.",
             ),
             .Err(error) => render_message(gateway_error_status(error), context, "API key revocation failed", std.text.show(error)),
         }
@@ -917,6 +929,12 @@ priv fn handle_update_mutation(req: http.Request, operation: str) -> http.Respon
     let pairs = form_pairs(req)
     if !session_csrf_ok(req, context, pairs) {
         return render_message(403, context, "CSRF check failed", "The update request did not pass its CSRF check.")
+    }
+    if operation == "check" && form_bool(pairs, "default_radiance") {
+        let report = radyard.app.api.v1.AppApi.check_radiance_release(context.session_token) catch {
+            _ => return settings_result(503, context, "Radiance update check", "Could not reach the release repository. Try again later.", "/updates"),
+        }
+        return settings_result(200, context, "Radiance update check", report, "/updates")
     }
     if operation == "configure" {
         let kind: radyard.app.api.v1.UpdateChannelKind = if form_value(pairs, "kind") == "app" {
@@ -1363,11 +1381,12 @@ priv fn handle_harness_mutation(
     }
     let dsh = form_value(pairs,"adapter") == "isolated-dsh"
     if (operation == "start" || operation == "install") && (dsh || form_value(pairs,"adapter") == "isolated-upi") {
-        let command: str = if operation == "install" { "install" } else { "run" }
+        let command: str = if operation == "install" { if form_bool(pairs,"remove") { "remove" } else { "install" } } else { "run" }
         let action = if dsh { "dsh-${command}" } else { command.clone() }
         let output = radyard.app.api.v1.AppApi.workspace_agent(context.session_token, action, form_value(pairs,"model"), form_value(pairs,"prompt")) catch {
             e => return render_message(503, context, "Harness unavailable", "Check the assigned workspace, model access, installed version and Linux isolation provider. ${std.text.show(e)}"),
         }
+        if command != "run" { return redirect("/harnesses") }
         let b = html.Buffer.with_capacity(2048)
         b.raw_trusted("<section><h1>Harness output</h1><pre>")
         b.text(output)

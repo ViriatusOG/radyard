@@ -24,7 +24,7 @@ priv fn host_request(req: http.Request, download: bool) -> http.Response needs {
         let _ = radyard.app.api.v1.AppApi.queue_public(context.session_token, form_value(pairs,"repo"), form_value(pairs,"commit"), form_value(pairs,"file")) catch {
             _ => return render_message(400, context, "Download unavailable", "Check host setup, Hub connectivity and the public file revision. Only RAD and GGUF files with SHA-256 metadata can be queued."),
         }
-        return redirect("/models#downloads")
+        return redirect("/models?tab=downloads")
     }
     let result = radyard.app.api.v1.AppApi.deploy_saved(context.session_token, form_value(pairs,"model"), form_value(pairs,"name"), form_u64(pairs,"version",0u64), form_value(pairs,"expected")) catch {
         _ => return secure_response(http.Response.text(409, "Could not validate or activate. Check the saved version, GPU mapping, managed configuration and engine logs. Verify fleet state before retrying.")),
@@ -36,16 +36,16 @@ priv fn host_options(mut b: html.Buffer, context: PageContext, bench: bool) need
     if context.role != "Admin" { return }
     let choices = radyard.app.api.v1.AppApi.list_presets("".clone())
     if choices.is_empty() { return }
-    b.raw_trusted("<details class='panel' id='managed'><summary>Managed fleet · Admin</summary><p>Each activation replaces the managed model list. Review the changes before applying. The last activated preset stays active.</p>")
+    b.raw_trusted("<details class='panel' id='managed'><summary>Activate a preset</summary><p>Choose what Radiance should serve. Activating a preset replaces the managed model list and can unload models that are currently running. Saved presets and model files remain in Radyard.</p>")
     for p in choices {
         if bench && p.settings.replicas { continue }
-        b.raw_trusted("<label><input")
+        b.raw_trusted("<label class='preset-option'><input")
         let _ = b.attr("type", if bench { "checkbox" } else { "radio" })
         let _ = b.attr("data-model", p.model)
         let _ = b.attr("data-name", p.name)
         let _ = b.attr("data-version", std.text.show(p.version))
         b.raw_trusted(" name='managed_choice'> ")
-        b.text("${p.name} v${p.version} · ${p.model}")
+        b.text("${p.name} · v${p.version} · ${p.settings.slots} slots")
         b.raw_trusted("</label><br>")
     }
     if bench { b.raw_trusted("<p>Run selected single-instance presets in order. Your key must allow each preset ID. Leave unchecked to test the current model.</p>") }
