@@ -1,0 +1,407 @@
+namespace radyard.web.runtime
+
+priv struct SearchForm {
+    query: str = ""
+    /// Empty shows files Radyard can run, "RAD" only RAD, "ALL" everything.
+    format: str = ""
+    sort: str = ""
+    /// The search that led to a single model, for the link back.
+    back: str = ""
+}
+
+/// Accepts a name, a repository ID or any Hugging Face link to a repository.
+priv fn hub_query(input: str) -> str {
+    let prefix: str = "https://huggingface.co/"
+    if !input.starts_with(prefix) { return input.clone() }
+    let path = input[prefix.len()..input.len()].clone()
+    let parts = path.split("/")
+    if parts.len() < 2u64 { return parts[0].clone() }
+    "${parts[0]}/${parts[1].split("?")[0]}"
+}
+
+priv fn search_option(mut b: html.Buffer, value: str, label: str, chosen: str) {
+    b.raw_trusted("<option")
+    let _ = b.attr("value", value)
+    if value == chosen { b.raw_trusted(" selected") }
+    b.raw_trusted(">")
+    b.text(label)
+    b.raw_trusted("</option>")
+}
+
+priv fn search_box(mut b: html.Buffer, context: PageContext, form: SearchForm) {
+    b.raw_trusted(r#"<form class="panel" id="model-search" method="post" action="/models/search">"#)
+    push_hidden_csrf(mut b, context.csrf_token)
+    b.raw_trusted(r#"<div class="search-row"><input name="query" required maxlength="256" aria-label="Search Hugging Face" placeholder="Search Hugging Face, or paste a model link""#)
+    let _ = b.attr("value", form.query)
+    b.raw_trusted(r#"><button>Search</button></div><div class="bar"><label>Show<select name="format">"#)
+    search_option(mut b, "", "RAD and GGUF", form.format)
+    search_option(mut b, "RAD", "RAD only", form.format)
+    search_option(mut b, "ALL", "All formats", form.format)
+    b.raw_trusted("</select></label><label>Sort by<select name='sort'>")
+    search_option(mut b, "", "Most downloaded", form.sort)
+    search_option(mut b, "updated", "Recently updated", form.sort)
+    b.raw_trusted("</select></label></div></form>")
+}
+
+priv fn hosted_files(context: PageContext) -> Vec<HostItem> needs { radyard.app.api.v1.AppApi } {
+    let raw = radyard.app.api.v1.AppApi.host_library(context.session_token) catch { _ => "[]".clone() }
+    std.json.decode(raw) catch { _ => [] }
+}
+
+priv fn free_space(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
+    if radyard.app.api.v1.AppApi.host_space(context.session_token) is .Some(bytes) {
+        b.raw_trusted("<p class='muted'>")
+        b.text("${bytes_label(bytes)} free on this server")
+        b.raw_trusted("</p>")
+    }
+}
+
+priv fn ready_row(mut b: html.Buffer, file: str, repo: str, size: u64, path: str) {
+    b.raw_trusted("<tr><th scope='row'><strong>")
+    b.text(file)
+    b.raw_trusted("</strong><small>")
+    b.text(repo)
+    b.raw_trusted("</small></th><td>")
+    b.text(if path.ends_with(".rad") { "RAD" } else if path.ends_with(".gguf") { "GGUF" } else { "Other" })
+    b.raw_trusted("</td><td class='num'>")
+    b.text(bytes_label(size))
+    b.raw_trusted("</td><td><a class='button' href='/presets'")
+    let _ = b.attr("data-select", path)
+    b.raw_trusted(">New preset</a></td></tr>")
+}
+
+priv fn library(mut b: html.Buffer, context: PageContext, manage: bool) needs { radyard.app.api.v1.AppApi } {
+    let hosted = hosted_files(context)
+    let jobs = radyard.app.api.v1.AppApi.list_model_downloads()
+    b.raw_trusted("<div id='library'>")
+    free_space(mut b, context)
+    b.raw_trusted("<p class='muted' id='download-live-status' role='status'></p>")
+
+    // Finished files belong under Ready to use, not in both lists.
+    let active = 0u64
+    for job in hosted { if job.path.is_empty() { active += 1u64 } }
+    for job in jobs { if !(job.status is .Completed) { active += 1u64 } }
+    b.raw_trusted("<div class='panel' id='downloads'")
+    if active == 0u64 { b.raw_trusted(" hidden") }
+    b.raw_trusted("><h2>Downloads</h2><div id='download-rows'>")
+    for job in hosted {
+        if !job.path.is_empty() { continue }
+        let id = if job.id.is_empty() { job.name.clone() } else { job.id.clone() }
+        let file = if job.file.is_empty() { job.name.clone() } else { job.file.clone() }
+        open_download(mut b, "host-${id}", file, job.repo, job.status, job.received, job.size)
+        let allowed = manage && !job.commit.is_empty() && (job.mode != "authenticated" || context.role == "Admin")
+        if job.status.starts_with("Failed") && allowed {
+            download_form(mut b, context, job.repo, job.commit, job.file, job.mode == "authenticated", "Retry")
+        }
+        b.raw_trusted("</div>")
+    }
+    for job in jobs {
+        let status: str = match job.status {
+            .Queued => "Queued", .Downloading => "Downloading", .Paused => "Paused",
+            .Verifying => "Verifying", .Completed => "Completed", .Failed => "Failed", .Cancelled => "Cancelled",
+        }
+        if status == "Completed" { continue }
+        open_download(mut b, "job-${job.id}", job.file_path, job.repo_id, status, job.downloaded_bytes, job.total_bytes)
+        b.raw_trusted("</div>")
+    }
+    b.raw_trusted("</div></div>")
+
+    b.raw_trusted("<div class='panel' id='ready-files'><h2>Ready to use</h2>")
+    let models: Result<Vec<radyard.app.api.v1.LibraryModel>, radyard.app.api.v1.ModelsError> = try radyard.app.api.v1.AppApi.list_model_library()
+    let stored: Vec<radyard.app.api.v1.LibraryModel> = []
+    if models is .Ok(found) { for item in found { stored.push(item.clone()) } }
+    let ready = stored.len()
+    for job in hosted { if !job.path.is_empty() { ready += 1u64 } }
+    if ready == 0u64 {
+        b.raw_trusted("<p>No models yet. <a class='link' href='/models'>Find one on Hugging Face</a></p>")
+    } else {
+        b.raw_trusted("<div class='table-wrap'><table class='list'><thead><tr><th>File</th><th>Format</th><th class='num'>Size</th><th></th></tr></thead><tbody>")
+        for job in hosted {
+            if job.path.is_empty() { continue }
+            ready_row(mut b, if job.file.is_empty() { job.name.clone() } else { job.file.clone() }, job.repo, job.size, job.path)
+        }
+        for item in stored { ready_row(mut b, item.file_path, item.repo_id, item.size_on_disk_bytes, item.path) }
+        b.raw_trusted("</tbody></table></div>")
+    }
+    b.raw_trusted("</div></div>")
+}
+
+/// Writes one download and leaves its element open for an action button.
+priv fn open_download(mut b: html.Buffer, id: str, file: str, repo: str, status: str, received: u64, size: u64) {
+    let failed = status.starts_with("Failed")
+    b.raw_trusted("<div class='download-row'")
+    let _ = b.attr("data-download", id)
+    let _ = b.attr("data-status", if failed { "Failed" } else { status.clone() })
+    let _ = b.attr("data-received", std.text.show(received))
+    let _ = b.attr("data-size", std.text.show(size))
+    b.raw_trusted("><div><strong>")
+    b.text(file)
+    b.raw_trusted("</strong><small>")
+    b.text(repo)
+    b.raw_trusted("</small></div><div>")
+    if failed {
+        let reason: str = "Failed · "
+        b.raw_trusted("<span class='fit-warn'>")
+        // Jobs that failed before reasons were kept have only the old text.
+        b.text(if status.starts_with(reason) && status != "Failed · queue again to retry" { status[reason.len()..status.len()].clone() } else { "The download failed.".clone() })
+        b.raw_trusted("</span><span data-download-rate hidden></span></div>")
+        return
+    }
+    if status == "Queued" {
+        b.raw_trusted("Waiting to start <span data-download-rate hidden></span></div>")
+        return
+    }
+    b.text(if status == "Downloading" { "" } else { "${status} · " })
+    b.text(if size > 0u64 { "${bytes_label(received)} of ${bytes_label(size)}" } else { bytes_label(received) })
+    b.raw_trusted(" <span class='muted' data-download-rate></span><progress aria-label='Download progress'")
+    if size > 0u64 {
+        let _ = b.attr("value", std.text.show(received))
+        let _ = b.attr("max", std.text.show(size))
+    }
+    b.raw_trusted("></progress></div>")
+}
+
+priv fn download_form(mut b: html.Buffer, context: PageContext, repo: str, commit: str, file: str, token: bool, label: str) {
+    b.raw_trusted("<form method='post' action='/models/public'>")
+    push_hidden_csrf(mut b, context.csrf_token)
+    host_input(mut b, "repo", repo)
+    host_input(mut b, "commit", commit)
+    host_input(mut b, "file", file)
+    if token { host_input(mut b, "authenticated", "true") }
+    b.raw_trusted("<button")
+    let _ = b.attr("aria-label", "${label} ${file}")
+    b.raw_trusted(">")
+    b.text(label)
+    b.raw_trusted("</button></form>")
+}
+
+priv fn hub_link(mut b: html.Buffer, href: str, label: str) {
+    b.raw_trusted("<a class='button' target='_blank' rel='noopener noreferrer'")
+    let _ = b.attr("href", href)
+    b.raw_trusted(">")
+    b.text(label)
+    b.raw_trusted("</a>")
+}
+
+priv fn licence_label(licence: str) -> str {
+    match licence {
+        "apache-2.0" => "Apache 2.0", "mit" => "MIT", "other" => "Custom licence",
+        "Unknown" | "unknown" | "" => "Not stated",
+        "llama3" => "Llama 3", "llama3.1" => "Llama 3.1", "llama3.2" => "Llama 3.2", "llama3.3" => "Llama 3.3",
+        "gemma" => "Gemma", "bsd-3-clause" => "BSD 3-Clause", "gpl-3.0" => "GPL 3.0", "agpl-3.0" => "AGPL 3.0",
+        "cc-by-4.0" => "CC BY 4.0", "cc-by-nc-4.0" => "CC BY-NC 4.0", "cc-by-sa-4.0" => "CC BY-SA 4.0",
+        _ => licence.clone(),
+    }
+}
+
+/// "2026-12-16T09:00:00.000Z" becomes "16 Dec 2026".
+priv fn date_label(iso: str) -> str {
+    if iso.len() < 10u64 { return "".clone() }
+    let day_text = iso[0u64..10u64].clone()
+    let parts = day_text.split("-")
+    if parts.len() != 3u64 { return "".clone() }
+    let month: str = match parts[1] {
+        "01" => "Jan", "02" => "Feb", "03" => "Mar", "04" => "Apr", "05" => "May", "06" => "Jun",
+        "07" => "Jul", "08" => "Aug", "09" => "Sep", "10" => "Oct", "11" => "Nov", "12" => "Dec",
+        _ => return "".clone(),
+    }
+    let day = if parts[2].starts_with("0") { parts[2][1u64..parts[2].len()].clone() } else { parts[2].clone() }
+    "${day} ${month} ${parts[0]}"
+}
+
+priv fn count_label(value: u64) -> str {
+    if value < 1000u64 { return std.text.show(value) }
+    let rest = value % 1000u64
+    let padded: str = if rest < 10u64 { "00${rest}" } else if rest < 100u64 { "0${rest}" } else { std.text.show(rest) }
+    "${count_label(value / 1000u64)},${padded}"
+}
+
+/// Files such as model-00001-of-00003.gguf are parts of one model.
+priv fn is_file_part(path: str) -> bool {
+    path.contains("-of-0") && (path.ends_with(".gguf") || path.ends_with(".rad"))
+}
+
+pub enum FileFit { Unknown, Fits(u64, u64), Tight(u64, u64), TooLarge }
+
+/// A first guess from file size alone: the weights split evenly over the GPUs
+/// that leave the most room, with 256 MiB kept spare on each and nothing else loaded.
+pub fn file_fit(size: u64, capacities: Vec<u64>) -> FileFit {
+    if size == 0u64 || capacities.is_empty() { return .Unknown }
+    let sorted = capacities.clone()
+    sorted.sort()
+    sorted.reverse()
+    let best = 0u64
+    let gpus = 0u64
+    let count = 0u64
+    for capacity in sorted {
+        count += 1u64
+        let needed = size / count + 268_435_456u64
+        // `sorted` is largest first, so this GPU has the least room of the group.
+        if capacity > needed && capacity - needed > best { best = capacity - needed; gpus = count }
+    }
+    if gpus == 0u64 { return .TooLarge }
+    if best < 2_147_483_648u64 { return .Tight(best, gpus) }
+    .Fits(best, gpus)
+}
+
+priv fn fit_cell(mut b: html.Buffer, size: u64, capacities: Vec<u64>) {
+    let (label, detail, good): (str, str, bool) = match file_fit(size, capacities) {
+        .Unknown => { b.raw_trusted("<span class='muted'>Not known</span>"); return },
+        .Fits(left, gpus) => ("✓ Should fit".clone(), fit_detail(left, gpus), true),
+        .Tight(left, gpus) => ("⚠ Tight".clone(), fit_detail(left, gpus), false),
+        .TooLarge => ("⚠ Too large for GPU memory alone".clone(), "Part of it would run from system RAM or disk".clone(), false),
+    }
+    b.raw_trusted(if good { "<span class='fit-good'>" } else { "<span class='fit-warn'>" })
+    b.text(label)
+    b.raw_trusted("</span><small>")
+    b.text(detail)
+    b.raw_trusted("</small>")
+}
+
+priv fn fit_detail(left: u64, gpus: u64) -> str {
+    if gpus == 1u64 { "On 1 GPU, with ${bytes_label(left)} left for context" }
+    else { "Across ${gpus} GPUs, with ${bytes_label(left)} left on each for context" }
+}
+
+priv fn result_list(mut b: html.Buffer, context: PageContext, form: SearchForm, results: Vec<radyard.app.api.v1.ModelSearchResult>) needs { radyard.app.api.v1.AppApi } {
+    if results.is_empty() {
+        b.raw_trusted("<p role='status'>")
+        b.text(if form.format == "ALL" { "No models found. Try a shorter name or the publisher’s name." }
+            else { "No models with files Radyard can run. Try a shorter name, or show all formats." })
+        b.raw_trusted("</p>")
+        return
+    }
+    let hosted = hosted_files(context)
+    b.raw_trusted("<div class='panel table-wrap'><table class='list'><thead><tr><th>Model</th><th>Format</th><th>Licence</th><th class='num'>Downloads</th><th>Updated</th><th></th></tr></thead><tbody>")
+    for result in results {
+        let parts = result.repo_id.split("/")
+        b.raw_trusted("<tr><th scope='row'><form method='post' action='/models/search'>")
+        push_hidden_csrf(mut b, context.csrf_token)
+        host_input(mut b, "query", result.repo_id)
+        host_input(mut b, "back", form.query)
+        host_input(mut b, "format", form.format)
+        host_input(mut b, "sort", form.sort)
+        b.raw_trusted("<button class='link'>")
+        b.text(parts[parts.len() - 1u64])
+        b.raw_trusted("</button></form>")
+        if parts.len() > 1u64 {
+            b.raw_trusted("<small>")
+            b.text(parts[0])
+            b.raw_trusted("</small>")
+        }
+        b.raw_trusted("</th><td>")
+        b.text(match result.format { .Rad => "RAD", .Gguf => "GGUF", .CheckpointDirectory => "Safetensors", .Unknown => "Other" })
+        b.raw_trusted("</td><td>")
+        b.text(licence_label(result.licence))
+        b.raw_trusted("</td><td class='num'>")
+        b.text(count_label(result.downloads))
+        b.raw_trusted("</td><td>")
+        b.text(date_label(result.updated))
+        b.raw_trusted("</td><td>")
+        let saved = false
+        for item in hosted { if item.repo == result.repo_id && !item.path.is_empty() { saved = true } }
+        b.text(if saved { "In your library" } else if result.gated { "Needs approval" } else { "" })
+        b.raw_trusted("</td></tr>")
+    }
+    b.raw_trusted("</tbody></table></div><p class='muted'>")
+    b.text(if results.len() == 1u64 { "1 model." } else { "${results.len()} models." })
+    b.text(" Downloads are for the last 30 days.")
+    b.raw_trusted("</p>")
+}
+
+priv fn model_files(mut b: html.Buffer, context: PageContext, result: radyard.app.api.v1.ModelSearchResult) needs { radyard.app.api.v1.AppApi } {
+    if result.gated {
+        b.raw_trusted("<div class='notice'><p>The publisher must approve you before you can download this model. Ask for access on its Hugging Face page. An administrator can then download it with the server’s Hugging Face token.</p>")
+        hub_link(mut b, "https://huggingface.co/settings/tokens", "Hugging Face access tokens")
+        b.raw_trusted("</div>")
+    }
+    let capacities: Vec<u64> = []
+    if radyard.app.api.v1.AppApi.fleet() is .Some(fleet) {
+        for gpu in fleet.devices { if gpu.status == "Healthy" && gpu.capacity > 0u64 { capacities.push(gpu.capacity) } }
+    }
+    let files: Vec<radyard.app.api.v1.ModelFile> = []
+    for file in result.files { if file.format is .Rad || file.format is .Gguf { files.push(file.clone()) } }
+    b.raw_trusted("<h2>Choose a file</h2>")
+    free_space(mut b, context)
+    if files.is_empty() {
+        b.raw_trusted("<p role='status'>This model has no RAD or GGUF file, so Radyard can’t download it.</p>")
+        return
+    }
+    let hosted = hosted_files(context)
+    b.raw_trusted("<div class='panel table-wrap'><table class='list'><thead><tr><th>File</th><th class='num'>Size</th><th>")
+    b.text(if capacities.len() == 1u64 { "On your GPU" } else if capacities.is_empty() { "On your GPUs" } else { "On your ${capacities.len()} GPUs" })
+    b.raw_trusted("</th><th></th></tr></thead><tbody>")
+    for file in files {
+        b.raw_trusted("<tr><th scope='row'><strong>")
+        b.text(file.path)
+        b.raw_trusted("</strong></th><td class='num'>")
+        b.text(if file.size_bytes > 0u64 { bytes_label(file.size_bytes) } else { "Not known".clone() })
+        b.raw_trusted("</td><td>")
+        let part = is_file_part(file.path)
+        if part { b.raw_trusted("<span class='muted'>One part of a larger model</span>") }
+        else { fit_cell(mut b, file.size_bytes, capacities) }
+        b.raw_trusted("</td><td>")
+        let saved = false
+        let waiting = false
+        for item in hosted {
+            if item.repo != result.repo_id || item.file != file.path || item.commit != result.commit { continue }
+            if !item.path.is_empty() { saved = true } else if !item.status.starts_with("Failed") { waiting = true }
+        }
+        if saved { b.text("In your library") }
+        else if waiting { b.raw_trusted("<a class='link' href='/models?tab=library'>Downloading</a>") }
+        else if part { b.text("Not supported yet") }
+        else if result.gated && context.role != "Admin" { b.text("Administrators only") }
+        else { download_form(mut b, context, result.repo_id, result.commit, file.path, result.gated, "Download") }
+        b.raw_trusted("</td></tr>")
+    }
+    b.raw_trusted("</tbody></table></div>")
+    if !capacities.is_empty() {
+        b.raw_trusted("<p class='muted'>Estimated from file size, with nothing else loaded. The preset editor gives a closer figure.</p>")
+    }
+}
+
+priv fn discovery(context: PageContext, form: SearchForm, results: Vec<radyard.app.api.v1.ModelSearchResult>, status: u16) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let b = html.Buffer.with_capacity(4096)
+    let single = results.len() == 1u64 && results[0].repo_id == hub_query(form.query)
+    b.raw_trusted("<section>")
+    model_nav(mut b, context, "/models")
+    if single {
+        let result = results[0].clone()
+        if !form.back.is_empty() {
+            b.raw_trusted("<form method='post' action='/models/search'>")
+            push_hidden_csrf(mut b, context.csrf_token)
+            host_input(mut b, "query", form.back)
+            host_input(mut b, "format", form.format)
+            host_input(mut b, "sort", form.sort)
+            b.raw_trusted("<button class='link'>")
+            b.text("Back to results for “${form.back}”")
+            b.raw_trusted("</button></form>")
+        } else { b.raw_trusted("<p><a class='link' href='/models'>Search again</a></p>") }
+        let parts = result.repo_id.split("/")
+        b.raw_trusted("<div class='bar'><div><h1>")
+        b.text(parts[parts.len() - 1u64])
+        b.raw_trusted("</h1><p>")
+        let updated = date_label(result.updated)
+        b.text("By ${parts[0]}. Licence: ${licence_label(result.licence)}.")
+        if !updated.is_empty() { b.text(" Updated ${updated}.") }
+        b.raw_trusted("</p></div>")
+        hub_link(mut b, "https://huggingface.co/${result.repo_id}", "Model card on Hugging Face")
+        b.raw_trusted("</div>")
+        model_files(mut b, context, result)
+        b.raw_trusted("<details><summary>Download details</summary><p>Radyard downloads this exact revision and checks each file’s SHA-256 before using it.</p><code>")
+        b.text(result.commit)
+        b.raw_trusted("</code></details></section>")
+        return render_page(200, context, "/models", parts[parts.len() - 1u64], b.finish())
+    }
+    b.raw_trusted("<h1>Discover models</h1>")
+    search_box(mut b, context, form)
+    if status != 200u16 {
+        b.raw_trusted("<p role='alert'>Model search failed. Check the search term and try again. If the problem persists, check the server’s connection to Hugging Face.</p></section>")
+        return render_page(status, context, "/models", "Discover models", b.finish())
+    }
+    result_list(mut b, context, form, results)
+    b.raw_trusted("</section>")
+    render_page(200, context, "/models", "Discover models", b.finish())
+}

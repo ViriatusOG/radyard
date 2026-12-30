@@ -1,0 +1,444 @@
+#!/bin/bash
+# Optional Linux host bridge. One worker per private data directory.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+die() { printf '%s\n' "$1" >&2; exit 1; }
+[[ ${RADYARD_DATA_DIR:-} == /* && $RADYARD_DATA_DIR != / ]] || die 'Private data directory required'
+base="$RADYARD_DATA_DIR/host"
+mkdir -p "$base/jobs" "$base/models"
+sha() { sha256sum < "$1" | awk '{print $1}'; }
+hub() {
+  [[ ${HF_HUB_OFFLINE:-0} != 1 ]] || die 'Hub offline'
+  curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 "$@"
+}
+# Read only a private token file. Feed the header on stdin to keep it out of argv.
+hub_authenticated() {
+  local original_url=$1 token_file="$base/hf-token" token='' permissions
+  shift
+  [[ ${HF_HUB_OFFLINE:-0} != 1 && $original_url == https://huggingface.co/* ]] || die 'Hub offline or invalid host'
+  [[ -f $token_file && ! -L $token_file && -O $token_file ]] || die 'Private Hugging Face token file required'
+  permissions=$(stat -c %a -- "$token_file")
+  [[ $permissions == 600 || $permissions == 400 ]] || die 'Token file must have mode 600 or 400'
+  IFS= read -r token < "$token_file" || [[ -n $token ]] || die 'Missing token'
+  [[ $token =~ ^hf_[a-zA-Z0-9]{10,256}$ ]] || die 'Invalid Hugging Face token'
+  curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 \
+    --header @- "$@" "$original_url" <<< "Authorization: Bearer $token"
+}
+# All names are data. Local names are hashes, never repository paths.
+queue() {
+  local repo=$1 commit=$2 file=$3 mode=${4:-public} meta size hash key job metadata
+  [[ $mode == public || $mode == authenticated ]] || die 'Invalid download mode'
+  [[ $repo =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_.-]*/[a-zA-Z0-9_-][a-zA-Z0-9_.-]*$ && $commit =~ ^[a-f0-9]{40}$ ]] || die 'Invalid repository or commit'
+  [[ $file =~ ^[a-zA-Z0-9_-][a-zA-Z0-9_./-]*\.(rad|gguf)$ && $file != *..* && $file != *//* && $file != */./* ]] || die 'Invalid file'
+  local metadata_url="https://huggingface.co/api/models/$repo/revision/$commit?blobs=true"
+  if [[ $mode == authenticated ]]; then
+    metadata=$(hub_authenticated "$metadata_url" --location --max-time 25 --max-filesize 8388608)
+  else
+    metadata=$(hub --max-time 25 --max-filesize 8388608 "$metadata_url")
+  fi
+  meta=$(jq -ce --arg rev "$commit" --arg file "$file" --arg repo "$repo" --arg mode "$mode" '
+    select(.sha==$rev and .id==$repo and .private==false and
+      ((.gated==false and $mode=="public") or ((.gated==true or .gated=="auto" or .gated=="manual") and $mode=="authenticated")))
+    | .siblings[] | select(.rfilename==$file and .size==.lfs.size) | .lfs' <<< "$metadata")
+  if [[ $mode == authenticated ]]; then
+    hub_authenticated "https://huggingface.co/$repo/resolve/$commit/$file" --head --max-time 15 --output /dev/null
+  fi
+  size=$(jq -er .size <<< "$meta")
+  hash=$(jq -er .sha256 <<< "$meta")
+  [[ $hash =~ ^[0-9a-f]{64}$ && $size =~ ^[1-9][0-9]{0,14}$ ]] || die 'Missing valid metadata'
+  key="$hash.${file##*.}"
+  job="$base/jobs/$key"
+  [[ ! -f $base/models/$key ]] || die 'Already downloaded'
+  local tmp
+  tmp=$(mktemp "$base/jobs/.queue.XXXXXXXX")
+  jq -n --arg repo "$repo" --arg commit "$commit" --arg file "$file" --arg hash "$hash" --arg mode "$mode" --argjson size "$size" \
+    '{repo:$repo,commit:$commit,file:$file,sha256:$hash,size:$size,mode:$mode}' > "$tmp"
+  mv "$tmp" "$job.json"
+  printf 'Queued\n' > "$job.status"
+  printf 'Queued %s bytes · SHA-256 %s\n' "$size" "$hash"
+}
+transfer() {
+  local job=$1 key=${1##*/} repo file commit size available mode part="$1.part"
+  repo=$(jq -er .repo "$job.json")
+  commit=$(jq -er .commit "$job.json")
+  file=$(jq -er .file "$job.json")
+  size=$(jq -er .size "$job.json")
+  available=$(df -Pk "$base" | awk 'END {print $4}')
+  touch "$part"
+  local have
+  have=$(wc -c < "$part")
+  (( available * 1024 > size - have + 67108864 )) || die "Not enough disk space. It needs $(awk -v n="$((size - have))" 'BEGIN {printf "%.1f", n/1073741824}') GiB."
+  if (( have < size )); then
+    mode=$(jq -er '.mode // "public"' "$job.json")
+    if [[ $mode == authenticated ]]; then
+      hub_authenticated "https://huggingface.co/$repo/resolve/$commit/$file" --location --max-filesize "$size" --continue-at - -o "$part"
+    else
+      hub --max-filesize "$size" --continue-at - -o "$part" "https://huggingface.co/$repo/resolve/$commit/$file"
+    fi
+  fi
+  [[ $(wc -c < "$part") -eq $size ]] || die 'Incomplete download'
+  if [[ $(sha "$part") != "${key%.*}" ]]; then
+    mv "$part" "$job.rejected"
+    die 'Checksum mismatch'
+  fi
+  mv "$part" "$base/models/$key"
+  printf 'Verified\n' > "$job.status"
+}
+worker() {
+  for job in "$base"/jobs/*.json; do
+    [[ -f $job ]] || continue
+    job=${job%.json}
+    [[ $(cat "$job.status" 2>/dev/null || :) =~ ^(Queued|Downloading)$ ]] || continue
+    printf 'Downloading\n' > "$job.status"
+    local problem
+    if ! problem=$("$0" transfer "$job" 2>&1 >/dev/null); then
+      printf '%s\n' "$problem" >&2
+      printf 'Failed · %s\n' "$(failure_reason "$problem")" > "$job.status"
+    fi
+  done
+}
+# Only fixed text reaches the page. Raw curl output stays in the service log.
+failure_reason() {
+  case $1 in
+    *'Not enough disk space'*) grep -o 'Not enough disk space.*' <<< "$1" | tail -1 ;;
+    *'error: 401'*|*'error: 403'*|*'token'*) echo 'Hugging Face refused access. Check the model approval and the server token.' ;;
+    *'error: 404'*) echo 'Hugging Face no longer has this file.' ;;
+    *'Hub offline'*) echo 'Hugging Face downloads are turned off on this server.' ;;
+    *'Checksum mismatch'*) echo 'The file did not match its checksum. Retry starts it again.' ;;
+    *'curl:'*|*'Incomplete download'*) echo 'The connection to Hugging Face failed. Retry carries on from where it stopped.' ;;
+    *) echo 'The download stopped unexpectedly. Check the server log.' ;;
+  esac
+}
+space() { df -Pk "$base" | awk 'END {printf "%.0f\n", $4 * 1024}'; }
+library() {
+  for job in "$base"/jobs/*.json; do
+    [[ -f $job ]] || continue
+    job=${job%.json}
+    file="$base/models/${job##*/}"
+    status=$(cat "$job.status" 2>/dev/null || :)
+    local received
+    received=$(stat -c %s -- "$job.part" 2>/dev/null) || received=0
+    if [[ -f $file ]]; then
+      status=Verified
+      received=$(jq -er .size "$job.json")
+    else
+      file=''
+    fi
+    jq -cr --arg id "${job##*/}" --arg status "$status" --arg path "$file" --argjson received "$received" '
+      {id:$id,name:(.repo+" / "+.file),repo,commit,file,mode:(.mode // "public"),size,path:$path,received:$received,
+       status:(if $status=="Downloading" and $received >= .size then "Verifying" else $status end)}' "$job.json"
+  done | jq -sc .
+}
+
+engine() {
+  curl -q -fsS --noproxy '*' --connect-timeout 3 --max-time 60 "$@"
+}
+# A cold load reads the whole model from disk and can take many minutes.
+# The last --max-time wins, so this replaces the limit in engine().
+load_model() {
+  engine --max-time 1800 -X POST "$1/admin/models/$2/load?wait=1" >/dev/null
+}
+reload() {
+  local status waiting previous='' count=0
+  engine -X POST "$url/admin/reload" >/dev/null || return 1
+  # Radiance leaves reconfigured models cold. A 503 with a named preload
+  # is a request to load that model, not a failed configuration.
+  while (( count++ < 64 )); do
+    status=$(curl -q -sS --noproxy '*' --max-time 10 -o "$stage/health" -w '%{http_code}' "$url/health") || return 1
+    if [[ $status == 200 ]]; then
+      jq -e '.status == "ok"' "$stage/health" >/dev/null || return 1
+      return 0
+    fi
+    [[ $status == 503 ]] || return 1
+    waiting=$(jq -er 'select(.status=="loading") | .waiting_for | strings | @uri' "$stage/health") || return 1
+    [[ -n $waiting && $waiting != "$previous" && $waiting != . && $waiting != .. ]] || return 1
+    previous=$waiting
+    load_model "$url" "$waiting" || return 1
+  done
+  return 1
+}
+load_models() {
+  local names=$1 base_url=$2 name
+  while IFS= read -r name; do
+    [[ -n $name && $name != . && $name != .. ]] || return 1
+    load_model "$base_url" "$name" || return 1
+  done <<< "$names"
+}
+activate() {
+  local config=${RADYARD_MANAGED_CONFIG:?} url=${RADIANCE_URL:-http://127.0.0.1:8000}
+  local marker='# radyard-managed-fleet' mode=$1 yaml=$2 expected=$3 bin=${RADYARD_RADIANCE_BIN:?}
+  [[ $config == /* && -f $config && ! -L $config && $bin == /* && -x $bin ]] || die 'Missing managed config or binary'
+  [[ $url =~ ^http://(localhost|127\.0\.0\.1):[0-9]+$ ]] || die 'Local engine required'
+  [[ $(grep -Fxc "$marker" "$config") == 1 ]] || die 'Unmanaged config'
+  [[ $yaml == memory:* ]] && ! grep -E '^[ ]+cards: \[[^0-9]' <<< "$yaml" >/dev/null || die 'Unresolved devices'
+  local current next
+  current=$(sha "$config")
+  stage=$(mktemp -d "$config.stage.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  sed '/^# radyard-managed-fleet$/q' "$config" > "$stage/radiance.yaml"
+  printf '%s\n' "$yaml" >> "$stage/radiance.yaml"
+  next=$(sha "$stage/radiance.yaml")
+  "$bin" --config "$stage/radiance.yaml" --check >/dev/null
+  if [[ $mode == check ]]; then
+    engine --data-binary "@$stage/radiance.yaml" "$url/admin/reload/check" |
+      jq -er '.models | select(type=="array" and length>0) | join(", ")'
+    return
+  fi
+  local candidate_models
+  candidate_models=$(engine --data-binary "@$stage/radiance.yaml" "$url/admin/reload/check" |
+    jq -er '.models | select(type=="array" and length>0) | map(@uri) | .[]')
+  if [[ $mode == review ]]; then
+    printf '%s %s\n' "$current" "$next"
+    sed '1,/^# radyard-managed-fleet$/d' "$config" > "$stage/before"
+    printf '%s\n' "$yaml" > "$stage/after"
+    diff -U0 "$stage/before" "$stage/after" | sed '1,2d' || [[ ${PIPESTATUS[0]} == 1 ]]
+    return
+  fi
+  [[ "$current $next" == "$expected" && $(sha "$config") == "$current" ]] || die 'Configuration changed'
+  if [[ $current == "$next" ]]; then
+    if [[ $mode == activate-load ]]; then
+      load_models "$candidate_models" "$url" || die 'Model load failed'
+    fi
+    printf '%s\n' "$next"
+    return
+  fi
+  cp -p "$config" "$stage/before"
+  [[ $(sha "$stage/before") == "$current" ]] || die 'Configuration changed'
+  mv "$stage/before" "$config.previous"
+  mv "$stage/radiance.yaml" "$config"
+  if ! reload || { [[ $mode == activate-load ]] && ! load_models "$candidate_models" "$url"; }; then
+    cp -p "$config.previous" "$stage/restore"
+    mv "$stage/restore" "$config"
+    reload || die 'Rollback reload failed, check engine'
+    die 'Activation failed, configuration restored'
+  fi
+  printf '%s\n' "$next"
+}
+cpu() {
+  local pid
+  pid=$(cat "${RADYARD_PID_FILE:?}")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || die 'Invalid PID'
+  [[ $(cat "/proc/$pid/comm") == radiance ]] || die 'Engine not running'
+  local ticks start now rss old_start old_ticks old_time rate
+  read -r ticks start < <(awk '{print $14+$15, $22}' "/proc/$pid/stat")
+  now=$(awk '{print $1}' /proc/uptime)
+  rss=$(awk '/^VmRSS:/{printf "%.1f", $2/1048576}' "/proc/$pid/status")
+  [[ -n $rss ]] || die 'No memory sample'
+  rate=''
+  exec 9>"$base/cpu.lock"
+  flock 9
+  if [[ -r $base/cpu.last ]] && read -r old_start old_ticks old_time < "$base/cpu.last" && [[ $start == "$old_start" ]]; then
+    rate=$(awk -v a="$ticks" -v b="$old_ticks" -v t="$now" -v u="$old_time" -v hz="$(getconf CLK_TCK)" 'BEGIN {if (t>u && a>=b) printf "%.1f",(a-b)/hz/(t-u)}')
+  fi
+  printf '%s %s %s\n' "$start" "$ticks" "$now" > "$base/cpu.last"
+  # The first reading has nothing to compare with, so it reports memory only.
+  if [[ -n $rate ]]; then printf 'Using %s CPU cores and %s GiB of system RAM\n' "$rate" "$rss"
+  else printf 'Using %s GiB of system RAM\n' "$rss"; fi
+}
+lock() {
+  # flock is standard on the Linux host. macOS uses an exclusive directory in local tests.
+  if command -v flock >/dev/null; then
+    exec 9>"$base/$1.lock"
+    flock -n 9 || die 'Host busy'
+  else
+    lockdir="$base/$1.lockdir"
+    mkdir "$lockdir" || die 'Host busy'
+    trap 'rmdir "$lockdir"' EXIT
+  fi
+}
+upi_version=upi-v0.5.23
+upi="$base/harnesses/micro-pi/$upi_version/upi"
+upi_digest() {
+  case $(uname -sm) in
+    'Linux x86_64') asset=upi-linux-amd64; digest=fba8061428d40eaa744fb4792e7ffd1560f47ec7538904d0ac2cb124dcb984e7 ;;
+    'Linux aarch64') asset=upi-linux-arm64; digest=316d664ea97a59d193f2b8a1b4055efbb13235abd9adf841f2bf6c96171c19ce ;;
+    *) die 'Unsupported platform' ;;
+  esac
+}
+upi_install() {
+  upi_digest
+  mkdir -p "${upi%/*}"
+  local tmp
+  tmp=$(mktemp "$upi.part.XXXXXXXX")
+  hub --max-time 120 --max-filesize 268435456 -o "$tmp" "https://github.com/Code000-211/microPi/releases/download/$upi_version/$asset"
+  [[ $(sha "$tmp") == "$digest" ]] || die 'Unexpected release digest'
+  chmod 500 "$tmp"
+  bwrap --unshare-all --new-session --die-with-parent --clearenv --ro-bind "$tmp" /upi --dev /dev --proc /proc --tmpfs /tmp -- /upi --version
+  mv "$tmp" "$upi"
+}
+dsh_version=dsh-v0.4.1-alpha.1
+dsh_node_version=v24.22.3
+dsh="$base/harnesses/deepseek-harness/$dsh_version"
+dsh_check() {
+  [[ -f "$dsh/node_modules/@deepseek-ai/dsh/lib/bin.js" && -x "$dsh/node/bin/node" &&
+    $(sha "$dsh/node/bin/node") == a7ec1b37e6ff9d187e4198c5b6df9a4eb1c74dd31804fb3bac55cc4ceca1ac01 &&
+    $(sha "$dsh/package-lock.json") == d9a7c2efd1a97e2f8dd16562e496450e9e6d5471dfbcefecee9fc149ebf581bc ]]
+}
+dsh_install() {
+  [[ $(uname -sm) == 'Linux x86_64' && ! -e $dsh ]] || die 'Requires Linux x86-64 and an unused version path'
+  mkdir -p "${dsh%/*}"
+  stage=$(mktemp -d "$dsh.stage.XXXXXXXX")
+  trap 'rm -rf -- "$stage"' EXIT
+  cp "$(dirname "$0")/deepseek/package-lock.json" "$stage/"
+  [[ $(sha "$stage/package-lock.json") == d9a7c2efd1a97e2f8dd16562e496450e9e6d5471dfbcefecee9fc149ebf581bc ]] || die 'Missing pinned manifest'
+  jq '.packages[""]' "$stage/package-lock.json" > "$stage/package.json"
+  hub --max-time 180 --max-filesize 67108864 -o "$stage/node.tar.xz" "https://nodejs.org/dist/$dsh_node_version/node-$dsh_node_version-linux-x64.tar.xz"
+  [[ $(sha "$stage/node.tar.xz") == 4f2b175a6d53a5c617a80dba2676238a0688cef28c6da4eba35c7d844e66fcfb ]] || die 'Unexpected Node digest'
+  mkdir "$stage/node"
+  tar -xJf "$stage/node.tar.xz" --strip-components=1 -C "$stage/node"
+  (cd "$stage" && PATH="$stage/node/bin:$PATH" HOME="$stage" npm ci --prefix "$stage" --ignore-scripts --no-audit --no-fund --no-update-notifier >&2)
+  mv -T "$stage" "$dsh"
+  trap - EXIT
+  dsh_check
+  echo "$dsh_version"
+}
+archive_harness() {
+  local installed=$1
+  [[ -d $installed && ! -L $installed ]] || die 'Harness is not installed'
+  local archive
+  archive=$(mktemp -d "$installed.archived.XXXXXXXX")
+  mv -- "$installed" "$archive/version"
+  printf 'Uninstalled. The version was archived, and project files are still in the assigned workspace.\n'
+}
+radiance_latest() {
+  local refs
+  refs=$(timeout "${1:-15}" git ls-remote --tags --refs https://git.stilldeadco.de/radiance/radiance-ro.git) || return
+  awk '{sub(/^refs\/tags\//,"",$2); if($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2}' <<< "$refs" | sort -V | tail -1
+}
+engine_release() {
+  local latest
+  latest=$(radiance_latest)
+  [[ -n $latest ]] || die 'No stable releases returned'
+  local running="${1:-}" checked
+  checked=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+  printf 'Checked at %s. Latest stable Radiance release is %s. ' "$checked" "$latest"
+  if [[ $running =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    running="v${running#v}"
+    if [[ $running == "$latest" ]]; then
+      printf 'You are running %s, the latest stable release.\n' "$running"
+    elif [[ $(printf '%s\n' "$running" "$latest" | sort -V | tail -1) == "$latest" ]]; then
+      printf 'Update available. You are running %s.\n' "$running"
+    else
+      printf 'You are running %s, newer than the latest stable release.\n' "$running"
+    fi
+  else
+    printf 'Running version could not be confirmed as a stable release.\n'
+  fi
+}
+github_release() {
+  curl -q -fsS --max-time 5 --max-filesize 1048576 --proto '=https' "$1" | jq -r "$2"
+}
+inventory_updates() (
+  local cache=$1 tmp release dsh_tag upi_tag
+  release=$(radiance_latest 5 2>/dev/null) || release=
+  dsh_tag=$(github_release 'https://api.github.com/repos/deepseek-ai/deepseek-harness/tags?per_page=25' '
+    [.[] | .name | select(test("^dsh-v[0-9]+\\.[0-9]+\\.[0-9]+([.-][a-zA-Z0-9.]+)?$"))] | first // empty' 2>/dev/null) || dsh_tag=
+  upi_tag=$(github_release 'https://api.github.com/repos/Code000-211/microPi/releases/latest' '
+    .tag_name | select(type == "string" and test("^upi-v[0-9]+\\.[0-9]+\\.[0-9]+$"))' 2>/dev/null) || upi_tag=
+  tmp=$(mktemp "$cache.XXXXXXXX")
+  trap 'rm -f -- "$tmp"' EXIT
+  jq -n --arg checked "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" --arg radiance "$release" \
+    --arg deepseek "$dsh_tag" --arg micropi "$upi_tag" \
+    '{checked:$checked,radiance:$radiance,deepseek:$deepseek,micropi:$micropi}' > "$tmp"
+  mv -fT -- "$tmp" "$cache"
+)
+inventory_row() {
+  local name=$1 installed=$2 latest=$3 channel=$4 status
+  if [[ $installed == 'Not installed' || $installed == 'Unverified installation' ]]; then
+    status=$installed
+  elif [[ $channel == none ]]; then
+    status='No upstream check'
+  elif [[ -z $inventory_checked ]]; then
+    status='Awaiting update check'
+  elif [[ -z $latest ]]; then
+    status='Upstream unavailable'
+  elif [[ -z $installed ]]; then
+    status='Installed version unknown'
+  elif [[ $installed == "$latest" ]]; then
+    status='Current'
+  elif [[ $channel == prerelease ]]; then
+    status='Upstream differs'
+  elif [[ $installed =~ ^(upi-)?v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    if [[ $(printf '%s\n' "$installed" "$latest" | sort -V | tail -1) == "$latest" ]]; then
+      status='Update available'
+    else
+      status='Newer than upstream stable'
+    fi
+  else
+    status='Installed version cannot be compared'
+  fi
+  jq -nc --arg name "$name" --arg installed "$installed" --arg latest "$latest" --arg status "$status" \
+    '{name:$name,installed:$installed,latest:$latest,status:$status}'
+}
+inventory() {
+  local running=$1 mode=$2 cache="$base/inventory-updates.json" updates='{}'
+  if [[ $mode == check ]]; then inventory_updates "$cache"; fi
+  if [[ -f $cache ]]; then updates=$(jq -ce 'select(type == "object")' "$cache" 2>/dev/null) || updates='{}'; fi
+  local inventory_checked revision os rocm hip dsh_installed='Not installed' upi_installed='Not installed' node cpu ram disk
+  inventory_checked=$(jq -r '.checked // ""' <<< "$updates")
+  revision=${RADYARD_BUILD_REVISION:-}
+  [[ $revision =~ ^[0-9a-f]{40}$ ]] || revision=
+  os=$(awk -F= '/^PRETTY_NAME=/ {sub(/^PRETTY_NAME=/,""); gsub(/^"|"$/,""); print; exit}' /etc/os-release 2>/dev/null) || os=
+  rocm=$(head -n 1 /opt/rocm/.info/version 2>/dev/null) || rocm=
+  hip=
+  if command -v hipconfig >/dev/null; then hip=$(timeout 2 hipconfig --version 2>/dev/null | head -n 1) || hip=; fi
+  node=
+  if [[ -e $dsh ]]; then
+    dsh_installed='Unverified installation'
+    if dsh_check; then dsh_installed=$dsh_version; node=$dsh_node_version; fi
+  fi
+  if [[ -e ${upi%/*} ]]; then
+    upi_installed='Unverified installation'
+    if (upi_digest && [[ -x $upi && $(sha "$upi") == "$digest" ]]); then upi_installed=$upi_version; fi
+  fi
+  if [[ $running =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then running="v$running"; fi
+  cpu=$(awk -F': ' '/^model name[[:space:]]*:/ {print $2; exit}' /proc/cpuinfo)
+  ram=$(awk '/^MemTotal:/ {total=$2} /^MemAvailable:/ {available=$2}
+    END {if (total) printf "%.1f GiB total · %.1f GiB available", total/1048576, available/1048576}' /proc/meminfo)
+  disk=$(df -Pk "$RADYARD_DATA_DIR" | awk 'END {if (NF >= 6) printf "%.1f GiB total · %.1f GiB available", $2/1048576, $4/1048576}')
+  local software
+  software=$(
+    inventory_row 'Radyard build' "${revision:0:12}" '' none
+    inventory_row 'Radiance (stable)' "$running" "$(jq -r '.radiance // ""' <<< "$updates")" stable
+    inventory_row 'DeepSeek Harness (release tags)' "$dsh_installed" "$(jq -r '.deepseek // ""' <<< "$updates")" prerelease
+    inventory_row 'microPi (stable)' "$upi_installed" "$(jq -r '.micropi // ""' <<< "$updates")" stable
+    inventory_row 'Node.js (DeepSeek runtime)' "$node" '' none
+    inventory_row 'Linux distribution' "$os" '' none
+    inventory_row 'Linux kernel' "$(uname -r)" '' none
+    inventory_row 'ROCm' "$rocm" '' none
+    inventory_row 'HIP runtime' "$hip" '' none
+    inventory_row 'Bubblewrap' "$(bwrap --version 2>/dev/null || true)" '' none
+  )
+  jq -n --arg checked "$inventory_checked" --argjson software "$(jq -sc . <<< "$software")" \
+    --arg platform "$(uname -m)" --arg cpu "$cpu" --arg threads "$(getconf _NPROCESSORS_ONLN)" --arg ram "$ram" --arg disk "$disk" \
+    '{checked:$checked,software:$software,hardware:[
+      {name:"Architecture",value:$platform},{name:"CPU",value:$cpu},{name:"Logical CPUs",value:$threads},
+      {name:"System RAM",value:$ram},{name:"Radyard storage volume",value:$disk}] | map(select(.value != ""))}'
+}
+case $1 in
+  inventory) inventory "${2:-}" "${3:-read}" ;;
+  engine-release) engine_release "${2:-}" ;;
+  dsh-remove) lock dsh; archive_harness "$dsh" ;;
+  upi-remove) lock upi; archive_harness "${upi%/*}" ;;
+  dsh-install) lock dsh; (dsh_install) ;;
+  dsh-version) dsh_check; echo "$dsh_version" ;;
+  dsh-run)
+    dsh_check
+    [[ ${RADYARD_WORKSPACE_BRIDGE:-} == /* ]] || die 'Isolation unavailable'
+    exec "$RADYARD_WORKSPACE_BRIDGE" "$2" "$3" deepseek-harness "$4" ;;
+  upi-install) lock upi; upi_install ;;
+  upi-version) upi_digest; [[ -x $upi && $(sha "$upi") == "$digest" ]] || die 'Not installed'; echo "$upi_version" ;;
+  upi-run)
+    upi_digest
+    [[ -x $upi && $(sha "$upi") == "$digest" && ${RADYARD_WORKSPACE_BRIDGE:-} == /* ]] || die 'Isolation unavailable'
+    exec "$RADYARD_WORKSPACE_BRIDGE" "$2" "$3" "$upi" "$4" ;;
+  queue) queue "$2" "$3" "$4" "${5:-public}" ;;
+  work) lock downloads; worker ;;
+  transfer) transfer "$2" ;;
+  library) library ;;
+  space) space ;;
+  cpu) cpu ;;
+  check|review|activate|activate-load) lock config; (activate "$1" "$2" "$3") ;;
+  *) die 'Unknown action' ;;
+esac

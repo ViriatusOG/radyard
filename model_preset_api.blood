@@ -1,0 +1,393 @@
+namespace radyard.app.api.v1
+
+// Web-facing model DTOs. The server translates these to and from the models API;
+// web code depends only on this application contract.
+@derive(Copy, Eq, Show)
+pub enum ModelFormat { Rad, Gguf, CheckpointDirectory, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum DownloadStatus { Queued, Downloading, Paused, Verifying, Completed, Failed, Cancelled }
+
+@derive(Copy, Eq, Show)
+pub enum SupportStatus { Supported, Unsupported, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum FitStatus { Fits, DoesNotFit, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum TokenScope { Server, User }
+
+@derive(Copy, Eq, Show)
+pub enum ChecksumAlgorithm { Blake3, Sha256 }
+
+@derive(Copy, Eq, Show)
+pub enum DeleteBlockReason { PresetInUse, DownloadActive }
+
+@derive(Copy, Eq, Show)
+pub enum ModelsError {
+    InvalidInput
+    InvalidRevision
+    InvalidPath
+    MissingChecksum
+    ChecksumMismatch
+    SizeMismatch
+    NotFound
+    AlreadyQueued
+    InvalidTransition
+    PresetInUse
+    DownloadActive
+    Unsupported
+    HttpFailed
+    IoFailed
+    TokenMissing
+    TokenRejected
+    CipherFailed
+}
+
+@derive(Eq, Show)
+pub struct ModelFile {
+    pub path: str
+    pub size_bytes: u64
+    pub format: ModelFormat
+    pub checksum: Option<str>
+    pub checksum_algorithm: Option<ChecksumAlgorithm>
+}
+
+@derive(Eq, Show)
+pub struct ModelSearchResult {
+    pub repo_id: str
+    pub commit: str
+    pub licence: str
+    pub format: ModelFormat
+    pub architecture: Option<str>
+    pub files: Vec<ModelFile>
+    pub size_bytes: u64
+    pub gated: bool
+    pub downloads: u64 = 0u64
+    /// ISO 8601 time of the last change, or empty when unknown.
+    pub updated: str = ""
+}
+
+@derive(Eq, Show)
+pub struct SearchQuery {
+    pub query: str
+    pub limit: u64
+    pub rad_only: bool = false
+    /// Leave out repositories without a RAD or GGUF file.
+    pub runnable_only: bool = false
+    pub recent_first: bool = false
+}
+
+@derive(Eq, Show)
+pub struct EngineInventory {
+    pub supported_architectures: Vec<str>
+    pub installed_plugins: Vec<str>
+    pub disk_free_bytes: u64
+    pub vram_free_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct SupportEstimate {
+    pub status: SupportStatus
+    pub plugin_required: bool
+    pub reasons: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct CapacityEstimate {
+    pub status: FitStatus
+    pub required_bytes: u64
+    pub available_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct FitEstimate {
+    pub support: SupportEstimate
+    pub disk: CapacityEstimate
+    pub vram: CapacityEstimate
+    pub is_estimate: bool
+}
+
+@derive(Eq, Show)
+pub struct TokenSelector {
+    pub scope: TokenScope
+    pub user_id: Option<u64>
+}
+
+@derive(Eq, Show)
+pub struct TokenStatus {
+    pub configured: bool
+    pub scope: TokenScope
+    pub user_id: Option<u64>
+    pub encrypted: bool
+    pub updated_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct TokenAuditEntry {
+    pub id: u64
+    pub at_ns: i64
+    pub action: str
+}
+
+@derive(Eq, Show)
+pub struct DownloadRequest {
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub expected_size_bytes: u64
+    pub expected_checksum: str
+    pub checksum_algorithm: ChecksumAlgorithm
+    pub gated: bool
+    pub token: TokenSelector
+}
+
+@derive(Eq, Show)
+pub struct DownloadChunk {
+    pub data: Vec<u8>
+    pub done: bool
+    pub total_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct ModelDownload {
+    pub id: u64
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub token: TokenSelector
+    pub status: DownloadStatus
+    pub downloaded_bytes: u64
+    pub total_bytes: u64
+    pub expected_checksum: str
+    pub checksum_algorithm: ChecksumAlgorithm
+    pub checksum: Option<str>
+    pub error: Option<ModelsError>
+    pub updated_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct LibraryModel {
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub path: str
+    pub size_on_disk_bytes: u64
+    pub preset_ids: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct DeleteRequest {
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub force: bool
+    pub expected_preset_ids: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct DeleteResult {
+    pub deleted: bool
+    pub blocked_reason: Option<DeleteBlockReason>
+    pub preset_ids: Vec<str>
+}
+
+// Web-facing preset DTOs. These are intentionally independent of the presets
+// package so the web boundary remains a single application API dependency.
+@derive(Copy, Eq, Show)
+pub enum PresetError {
+    InvalidName
+    InvalidModel
+    InvalidSettings
+    DuplicatePreset
+    NotFound
+    VersionConflict
+    HandEditConflict
+    InvalidImport
+    InvalidYaml
+    ValidationFailed
+    Unsupported
+    Engine
+    PersistenceUnsupported
+}
+
+@derive(Copy, Eq, Show)
+pub enum PresetSource { Generated, Imported, HandEdited }
+
+@derive(Copy, Eq, Show)
+pub enum ValidationStatus { Valid, Invalid, Unsupported, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum ApplyMode { HotReload, RestartRequired, Unsupported, Blocked }
+
+@derive(Eq, Show)
+pub struct SamplingDefaults {
+    pub temperature: Option<f64>
+    pub top_p: Option<f64>
+    pub top_k: Option<u64>
+    pub min_p: Option<f64>
+    pub max_tokens: Option<u64>
+}
+
+@derive(Eq, Show)
+pub struct DrafterSettings {
+    pub enabled: bool
+    pub model: Option<str>
+    pub speculative_tokens: u64
+    pub window: str
+    pub coupling: bool
+}
+
+@derive(Eq, Show)
+pub struct ParkingSettings {
+    pub load_at_startup: bool
+    pub keep_pinned: bool
+    pub unload_after_idle_seconds: Option<u64>
+    pub park_mode: str
+}
+
+@derive(Eq, Show)
+pub enum PluginValue {
+    Text(str)
+    Number(u64)
+    Boolean(bool)
+}
+
+@derive(Eq, Show)
+pub struct PluginOption {
+    pub key: str
+    pub value: PluginValue
+}
+
+@derive(Eq, Show)
+pub struct PresetSettings {
+    pub slots: u64,
+    pub kv_dtype: str,
+    pub replicas: bool,
+    pub engine_flags: Vec<PluginOption>,
+    pub context_length: u64
+    pub tensor_parallel_width: u64
+    pub cards: Vec<str>
+    pub sampling: SamplingDefaults
+    pub drafter: DrafterSettings
+    pub parking: ParkingSettings
+    pub vram_headroom_bytes: u64
+    pub plugin_options: Vec<PluginOption>
+}
+
+/// A deterministic starting point for web forms. Callers must explicitly select
+/// cards and tensor parallelism before creating or updating a preset.
+pub fn default_preset_settings() -> PresetSettings {
+    PresetSettings {
+        slots: 8u64,
+        kv_dtype: "bf16".clone(),
+        replicas: false,
+        engine_flags: [],
+        context_length: 4096u64,
+        tensor_parallel_width: 1u64,
+        cards: [],
+        sampling: SamplingDefaults {
+            temperature: .Some(1.0),
+            top_p: .Some(1.0),
+            top_k: .Some(64u64),
+            min_p: .None,
+            max_tokens: .None,
+        },
+        drafter: DrafterSettings {
+            enabled: false,
+            model: .None,
+            speculative_tokens: 0u64,
+            window: "fixed".clone(),
+            coupling: false,
+        },
+        parking: ParkingSettings {
+            load_at_startup: false,
+            keep_pinned: false,
+            unload_after_idle_seconds: .None,
+            park_mode: "ram".clone(),
+        },
+        vram_headroom_bytes: 100_663_296u64,
+        plugin_options: [],
+    }
+}
+
+@derive(Eq, Show)
+pub struct Preset {
+    pub model: str
+    pub name: str
+    pub version: u64
+    pub settings: PresetSettings
+    pub raw_yaml: str
+    pub source: PresetSource
+}
+
+@derive(Eq, Show)
+pub struct PresetVersion {
+    pub version: u64
+    pub settings: PresetSettings
+    pub raw_yaml: str
+    pub source: PresetSource
+}
+
+@derive(Eq, Show)
+pub struct PresetImport {
+    pub format_version: u64
+    pub model: str
+    pub name: str
+    pub settings: PresetSettings
+    pub raw_yaml: str
+}
+
+@derive(Eq, Show)
+pub struct PresetExport {
+    pub format_version: u64
+    pub model: str
+    pub name: str
+    pub version: u64
+    pub settings: PresetSettings
+    pub raw_yaml: str
+    pub source: PresetSource
+}
+
+@derive(Eq, Show)
+pub struct PresetDiff {
+    pub changed: bool
+    pub unified: str
+    pub added: u64
+    pub deleted: u64
+}
+
+@derive(Eq, Show)
+pub struct ValidationReport {
+    pub status: ValidationStatus
+    pub command_status: ValidationStatus
+    pub reload_status: ValidationStatus
+    pub detail: str
+    pub hot_reload_possible: bool
+    pub restart_required: bool
+}
+
+@derive(Eq, Show)
+pub struct ApplyResult {
+    pub mode: ApplyMode
+    pub applied: bool
+    pub detail: str
+    pub version: u64
+}
+
+@derive(Copy, Eq, Show)
+pub enum PresetFieldKind { Integer, Float, String, Boolean, StringList, PluginOptions }
+
+@derive(Eq, Show)
+pub struct PresetFieldSchema {
+    pub key: str
+    pub label: str
+    pub kind: PresetFieldKind
+    pub required: bool
+}
+
+@derive(Eq, Show)
+pub struct PresetSchema {
+    pub api_version: u64
+    pub fields: Vec<PresetFieldSchema>
+}

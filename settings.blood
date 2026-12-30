@@ -1,0 +1,218 @@
+namespace radyard.web.runtime
+
+priv fn settings_page(req: http.Request) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let context = match authorize_request(req, .ReadDashboard) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    let mode = form_value(query, "mode")
+    if mode == "basic" || mode == "advanced" {
+        return add_cookie(redirect("/settings"), "radyard_mode", mode, .None)
+    }
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted("<section><h1>Settings</h1><div class='split'>")
+    let manage_users = may(context, .ManageUsers)
+    if context.role == "Admin" || manage_users {
+        b.raw_trusted("<div class='panel'><h2>Access</h2>")
+        if context.role == "Admin" { settings_link(mut b, "/settings/users", "Users and workspaces", "Accounts, roles, model permissions and project folders") }
+        if manage_users { settings_link(mut b, "/connect", "API keys", "For Playground and Benchmarks in Radyard. Other apps can’t connect yet.") }
+        b.raw_trusted("</div>")
+    }
+    b.raw_trusted("<div class='panel'><h2>Server</h2>")
+    if may(context, .ReadMetrics) { settings_link(mut b, "/settings/system", "Versions and hardware", "Installed software, available updates, CPU, memory and GPU addresses") }
+    if may(context, .ViewEngineLogs) { settings_link(mut b, "/settings/logs", "Engine logs", "Search recent output and copy it for support") }
+    if may(context, .UseHarnesses) { settings_link(mut b, "/harnesses", "Harnesses", "Install coding tools and run tasks in your workspace") }
+    // List a page only where it works. Name the rest once instead of linking to a dead end.
+    let missing: Vec<str> = []
+    if may(context, .ManagePlugins) {
+        if feature_works(radyard.app.api.v1.AppApi.plugins_view()) { settings_link(mut b, "/plugins", "Plugins", "Engine plugins and their compatibility") }
+        else { missing.push("Plugin installation") }
+    }
+    if may(context, .ManageRestores) {
+        if feature_works(radyard.app.api.v1.AppApi.restore_view()) { settings_link(mut b, "/restore", "Restore points", "Go back to earlier settings") }
+        else { missing.push("restore points") }
+        if feature_works(radyard.app.api.v1.AppApi.backups_view()) { settings_link(mut b, "/backups", "Backups", "Export or import a backup") }
+        else { missing.push("backups") }
+    }
+    b.raw_trusted("</div></div>")
+    if !missing.is_empty() {
+        b.raw_trusted("<h2>Not available on this server</h2><p>")
+        b.text("${std.text.join(missing, ", ")}.")
+        if missing.contains("backups") { b.text(" Back up your data folder by hand until backups work here.") }
+        b.raw_trusted("</p>")
+    }
+    b.raw_trusted("</section>")
+    render_page(200, context, "/settings", "Settings", b.finish())
+}
+
+priv fn may(context: PageContext, permission: radyard.app.api.v1.Permission) -> bool needs { radyard.app.api.v1.AppApi } {
+    radyard.app.api.v1.AppApi.authorize(context.session_token, permission, .None).allowed
+}
+
+priv fn feature_works(view: radyard.app.api.v1.ViewModel) -> bool {
+    !(view.status is .Unsupported) && !(view.status is .Unimplemented)
+}
+
+priv fn settings_link(mut b: html.Buffer, href: str, title: str, detail: str) {
+    b.raw_trusted("<a class='settings-tile'")
+    let _ = b.attr("href", href)
+    b.raw_trusted("><strong>")
+    b.text(title)
+    b.raw_trusted("</strong><small>")
+    b.text(detail)
+    b.raw_trusted("</small></a>")
+}
+
+priv fn change_member(token: str, pairs: [(str, str)]) needs { radyard.app.api.v1.AppApi } fails { radyard.app.api.v1.AuthError } {
+    let id = form_u64(pairs, "id", 0u64)
+    let op = form_value(pairs, "op")
+    let change: radyard.app.api.v1.AccessChange = if op == "create" || op == "role" {
+        let role: radyard.app.api.v1.Role = match form_value(pairs, "role") {
+            "Admin" => .Admin, "Operator" => .Operator, "Viewer" => .Viewer, "User" => .User,
+            _ => fail radyard.app.api.v1.AuthError.InvalidInput,
+        }
+        if op == "create" {
+            .Create(form_value(pairs, "username"), form_value(pairs, "password"), role)
+        } else { .RoleChange(id, role) }
+    } else if op == "grant" {
+        let permission: radyard.app.api.v1.Permission = match form_value(pairs, "permission") {
+            "ReadDashboard" => .ReadDashboard,
+            "ReadModels" => .ReadModels,
+            "ManageModels" => .ManageModels,
+            "ReadPresets" => .ReadPresets,
+            "ManagePresets" => .ManagePresets,
+            "UseModels" => .UseModels,
+            "LoadModels" => .LoadModels,
+            "ManageUsers" => .ManageUsers,
+            "ManageRoles" => .ManageRoles,
+            "ManagePermissions" => .ManagePermissions,
+            "ManagePlugins" => .ManagePlugins,
+            "ManageUpdates" => .ManageUpdates,
+            "ManageRestores" => .ManageRestores,
+            "ManageHarnesses" => .ManageHarnesses,
+            "ManageBenchmarks" => .ManageBenchmarks,
+            "UseHarnesses" => .UseHarnesses,
+            "ReadAudit" => .ReadAudit,
+            "ViewEngineLogs" => .ViewEngineLogs,
+            "ReadMetrics" => .ReadMetrics,
+            _ => fail radyard.app.api.v1.AuthError.InvalidInput,
+        }
+        .Grant(id, permission, optional_form_value(pairs, "model"))
+    } else if op == "revoke" { .Revoke(id) }
+    else if op == "enable" || op == "disable" { .Active(id, op == "enable") }
+    else if op == "end" { .EndSessions(id) }
+    else if op == "root" { .Root(id, form_value(pairs, "root")) }
+    else { fail radyard.app.api.v1.AuthError.InvalidInput }
+    radyard.app.api.v1.AppApi.change_access(token, change)?
+}
+
+priv fn member_form(mut b: html.Buffer, context: PageContext, id: u64) {
+    b.raw_trusted(r#"<form method="post" class="actions" action="/settings/users"><input type="hidden" name="id""#)
+    let _ = b.attr("value", std.text.show(id))
+    b.raw_trusted(">")
+    push_hidden_csrf(mut b, context.csrf_token)
+}
+
+priv fn roles(mut b: html.Buffer, current: str) {
+    b.raw_trusted(r#"<label class="field">Role<select name="role">"#)
+    for name in ["Viewer", "User", "Operator", "Admin"] {
+        b.raw_trusted("<option")
+        if name == current { b.raw_trusted(" selected") }
+        b.raw_trusted(">")
+        b.text(name)
+        b.raw_trusted("</option>")
+    }
+    b.raw_trusted("</select></label>")
+}
+
+priv fn access_page(req: http.Request, post: bool) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let context = match authorize_request(req, .ManageUsers) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if context.role != "Admin" { return render_message(403, context, "Access denied", "Administrator required.") }
+    if post {
+        let pairs = form_pairs(req)
+        if !session_csrf_ok(req, context, pairs) { return render_message(403, context, "CSRF check failed", "Refresh settings.") }
+        change_member(context.session_token, pairs) catch {
+            e => return render_message(400, context, "Access unchanged", std.text.show(e)),
+        }
+        if form_value(pairs, "op") == "root" {
+            let id = form_u64(pairs, "id", 0u64)
+            return redirect("/settings/users?workspace=${id}#workspace-${id}")
+        }
+        return redirect("/settings/users")
+    }
+    let selected = form_u64(http.Form.parse(std.bytes.to_str(req.query()) ?? ""), "workspace", 0u64)
+    let members = radyard.app.api.v1.AppApi.members(context.session_token) catch {
+        e => return render_message(403, context, "Access unavailable", std.text.show(e)),
+    }
+    let b = html.Buffer.with_capacity(4096)
+    b.raw_trusted(r#"<section><h1>Users and workspaces</h1><details class="panel"><summary>Add user</summary>"#)
+    member_form(mut b, context, 0u64)
+    b.raw_trusted(r#"<label class="field">Username<input name="username" required></label><label class="field">Password<input type="password" autocomplete="new-password" name="password" minlength="12" required></label>"#)
+    roles(mut b, "Viewer")
+    b.raw_trusted(r#"<button name="op" value="create">Create account</button></form></details>"#)
+    for member in members {
+        let user = member.user
+        let role = role_name(user.role)
+        b.raw_trusted(r#"<details class="panel""#)
+        if selected == user.id { b.raw_trusted(" open") }
+        b.raw_trusted("><summary>")
+        b.text(user.username)
+        b.text(" · ${role} · ")
+        b.text(if user.active { "Active" } else { "Disabled" })
+        b.raw_trusted("</summary>")
+        b.text("User ${user.id} · ${member.sessions} active sessions")
+        if member.sessions > 0u64 {
+            member_form(mut b, context, user.id)
+            b.raw_trusted(r#"<button name="op" value="end">Sign out all sessions</button></form>"#)
+        }
+        b.raw_trusted("<h3>Role permissions</h3><p>")
+        b.text(std.text.join(member.inherited, " · "))
+        b.raw_trusted("</p>")
+        member_form(mut b, context, user.id)
+        roles(mut b, role)
+        b.raw_trusted(r#"<button name="op" value="role">Save role</button>"#)
+        if user.active { b.raw_trusted(r#"<button name="op" value="disable">Disable account</button>"#) }
+        else { b.raw_trusted(r#"<button name="op" value="enable">Enable account</button>"#) }
+        b.raw_trusted("</form><h3>Additional permissions</h3><p>Grants add access. For a single model, start with Viewer and grant UseModels for its exact ID.</p>")
+        for grant in member.grants {
+            member_form(mut b, context, grant.id)
+            b.text(grant.label)
+            b.raw_trusted(r#"<button name="op" value="revoke">Revoke</button></form>"#)
+        }
+        member_form(mut b, context, user.id)
+        b.raw_trusted(r#"<label class="field">Permission<select name="permission"><option>ReadDashboard</option><option>ReadModels</option><option>ManageModels</option><option>ReadPresets</option><option>ManagePresets</option><option>UseModels</option><option>LoadModels</option><option>ManageUsers</option><option>ManageRoles</option><option>ManagePermissions</option><option>ManagePlugins</option><option>ManageUpdates</option><option>ManageRestores</option><option>ManageHarnesses</option><option>ManageBenchmarks</option><option>UseHarnesses</option><option>ReadAudit</option><option>ReadMetrics</option><option>ViewEngineLogs</option></select></label><label class="field">Model scope<input name="model" placeholder="Global if blank"></label><button name="op" value="grant">Grant</button></form><h3"#)
+        let _ = b.attr("id", "workspace-${user.id}")
+        b.raw_trusted(r#">Harness workspace</h3><p>Absolute server directory. Clear to unassign. Isolated runs require an existing direct child of the configured workspace directory.</p>"#)
+        member_form(mut b, context, user.id)
+        b.raw_trusted(r#"<label class="field">Directory<input name="root" placeholder="/srv/projects/team""#)
+        let _ = b.attr("value", member.root)
+        b.raw_trusted(r#"></label><button name="op" value="root">Save workspace</button></form><a href="/harnesses">Return to harnesses →</a></details>"#)
+    }
+    let entries = radyard.app.api.v1.AppApi.access_log(context.session_token) catch { _ => [] }
+    b.raw_trusted("<details class='panel'><summary>Recent access events · since restart</summary>")
+    for entry in entries {
+        b.raw_trusted("<div class='bar'><strong>")
+        b.text(entry.label)
+        b.raw_trusted("</strong>")
+        b.text(entry.value)
+        b.raw_trusted("</div>")
+    }
+    b.raw_trusted("</details></section>")
+    render_page(200, context, "/settings/users", "Users and workspaces", b.finish())
+}
+
+priv fn settings_result(status: u16, context: PageContext, title: str, detail: str, back: str) -> http.Response {
+    let b = html.Buffer.with_capacity(512)
+    b.raw_trusted("<section class='panel'><h1>")
+    b.text(title)
+    b.raw_trusted("</h1><p role='status'>")
+    b.text(detail)
+    b.raw_trusted("</p><a class='button'")
+    let _ = b.attr("href", back)
+    b.raw_trusted(">Back to updates</a></section>")
+    render_page(status, context, back, title, b.finish())
+}

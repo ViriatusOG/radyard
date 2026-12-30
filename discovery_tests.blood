@@ -1,0 +1,42 @@
+namespace radyard.server
+
+priv fn sample_hub() -> str {
+    r#"[
+        {"id":"a/open","sha":"1","private":false,"gated":false,"downloads":5,"lastModified":"2026-12-02T00:00:00.000Z","tags":["gguf","license:mit"],"siblings":[{"rfilename":"README.md"},{"rfilename":"m.gguf"}]},
+        {"id":"a/manual","sha":"2","private":false,"gated":"manual","downloads":90,"lastModified":"2026-12-01T00:00:00.000Z","tags":[],"siblings":[{"rfilename":"m.rad"}]},
+        {"id":"a/weights","sha":"3","private":false,"gated":false,"downloads":900,"lastModified":"2026-12-03T00:00:00.000Z","tags":[],"siblings":[{"rfilename":"m.safetensors"}]},
+        {"id":"a/plain","sha":"4","siblings":[{"rfilename":"m.safetensors"},{"rfilename":"m.gguf"}]}
+    ]"#.clone()
+}
+
+priv fn sample_results(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.models.api.v1.ModelSearchResult> fails { std.json.Bad } {
+    let entries: Vec<HubRepo> = std.json.decode(sample_hub())?
+    let results: Vec<radyard.models.api.v1.ModelSearchResult> = []
+    collect_hub_results(mut results, entries.clone(), query)
+    collect_hub_results(mut results, entries, query)
+    order_hub_results(mut results, query)
+    results
+}
+
+test "Hugging Face results keep gated models and leave out files Radyard cannot run" {
+    let found = sample_results(radyard.models.api.v1.SearchQuery { query: "a", limit: 10u64, runnable_only: true })?
+    assert found.len() == 3u64
+    assert found[0].repo_id == "a/manual" && found[0].gated && found[0].downloads == 90u64
+    assert found[1].repo_id == "a/open" && !found[1].gated && found[1].licence == "mit"
+    assert found[2].repo_id == "a/plain" && !found[2].gated && found[2].format is .Gguf
+}
+
+test "Hugging Face results sort by date, honour the limit and can include every format" {
+    let found = sample_results(radyard.models.api.v1.SearchQuery { query: "a", limit: 2u64, recent_first: true })?
+    assert found.len() == 2u64
+    assert found[0].repo_id == "a/weights" && found[1].repo_id == "a/open"
+}
+
+test "log lines use the component Radiance names and guess only without one" {
+    let named = log_row("E loader: not enough VRAM for demo", 1u64)
+    assert named.level == "ERROR" && named.component == "loader" && named.message == "not enough VRAM for demo"
+    let plain = log_row("VRAM pressure is high", 1u64)
+    assert plain.component == "memory" && plain.message == "VRAM pressure is high"
+    let secret = log_row("I gateway: authorization: abc", 1u64)
+    assert secret.message == "[sensitive line hidden]"
+}

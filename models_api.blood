@@ -1,0 +1,394 @@
+namespace radyard.models.api.v1
+
+/// Contract lifecycle, independent of the api/v1 schema version.
+@derive(Copy, Eq, Show)
+pub enum OperationStatus { Ready, Unimplemented, Simulated }
+
+/// Durable persistence is never inferred from an in-memory implementation.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile }
+
+@derive(Copy, Eq, Show)
+pub enum ModelFormat { Rad, Gguf, CheckpointDirectory, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum DownloadStatus { Queued, Downloading, Paused, Verifying, Completed, Failed, Cancelled }
+
+@derive(Copy, Eq, Show)
+pub enum SupportStatus { Supported, Unsupported, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum FitStatus { Fits, DoesNotFit, Unknown }
+
+@derive(Copy, Eq, Show)
+pub enum TokenScope { Server, User }
+
+@derive(Copy, Eq, Show)
+pub enum ChecksumAlgorithm { Blake3, Sha256 }
+
+@derive(Copy, Eq, Show)
+pub enum DeleteBlockReason { PresetInUse, DownloadActive }
+
+/// Closed errors make unsupported adapters and invalid transitions explicit to callers.
+@derive(Copy, Eq, Show)
+pub enum ModelsError {
+    InvalidInput
+    InvalidRevision
+    InvalidPath
+    MissingChecksum
+    ChecksumMismatch
+    SizeMismatch
+    NotFound
+    AlreadyQueued
+    InvalidTransition
+    PresetInUse
+    DownloadActive
+    Unsupported
+    HttpFailed
+    IoFailed
+    TokenMissing
+    TokenRejected
+    CipherFailed
+}
+
+@derive(Eq, Show)
+pub struct ModelFile {
+    pub path: str
+    pub size_bytes: u64
+    pub format: ModelFormat
+    pub checksum: Option<str>
+    pub checksum_algorithm: Option<ChecksumAlgorithm>
+}
+
+/// A search or resolution result. `commit` is always the resolved commit revision.
+@derive(Eq, Show)
+pub struct ModelSearchResult {
+    pub repo_id: str
+    pub commit: str
+    pub licence: str
+    pub format: ModelFormat
+    pub architecture: Option<str>
+    pub files: Vec<ModelFile>
+    pub size_bytes: u64
+    pub gated: bool
+    pub downloads: u64 = 0u64
+    /// ISO 8601 time of the last change, or empty when unknown.
+    pub updated: str = ""
+}
+
+@derive(Eq, Show)
+pub struct SearchQuery {
+    pub query: str
+    pub limit: u64
+    pub rad_only: bool = false
+    /// Leave out repositories without a RAD or GGUF file.
+    pub runnable_only: bool = false
+    pub recent_first: bool = false
+}
+
+/// Engine-owned inventory crosses the module boundary as data, not as engine internals.
+@derive(Eq, Show)
+pub struct EngineInventory {
+    pub supported_architectures: Vec<str>
+    pub installed_plugins: Vec<str>
+    pub disk_free_bytes: u64
+    pub vram_free_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct SupportEstimate {
+    pub status: SupportStatus
+    pub plugin_required: bool
+    pub reasons: Vec<str>
+}
+
+@derive(Copy, Eq, Show)
+pub struct CapacityEstimate {
+    pub status: FitStatus
+    pub required_bytes: u64
+    pub available_bytes: u64
+}
+
+/// Every field is an estimate; `is_estimate` is intentional and must remain true.
+@derive(Eq, Show)
+pub struct FitEstimate {
+    pub support: SupportEstimate
+    pub disk: CapacityEstimate
+    pub vram: CapacityEstimate
+    pub is_estimate: bool
+}
+
+@derive(Copy, Eq, Show)
+pub struct TokenSelector {
+    pub scope: TokenScope
+    pub user_id: Option<u64>
+}
+
+/// Public token metadata contains no plaintext token and no ciphertext.
+@derive(Copy, Eq, Show)
+pub struct TokenStatus {
+    pub configured: bool
+    pub scope: TokenScope
+    pub user_id: Option<u64>
+    pub encrypted: bool
+    pub updated_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct TokenAuditEntry {
+    pub id: u64
+    pub at_ns: i64
+    pub action: str
+}
+
+@derive(Eq, Show)
+pub struct DownloadRequest {
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub expected_size_bytes: u64
+    pub expected_checksum: str
+    pub checksum_algorithm: ChecksumAlgorithm
+    pub gated: bool
+    pub token: TokenSelector
+}
+
+@derive(Eq, Show)
+pub struct DownloadChunk {
+    pub data: Vec<u8>
+    pub done: bool
+    pub total_bytes: u64
+}
+
+@derive(Eq, Show)
+pub struct ModelDownload {
+    pub id: u64
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub token: TokenSelector
+    pub status: DownloadStatus
+    pub downloaded_bytes: u64
+    pub total_bytes: u64
+    pub expected_checksum: str
+    pub checksum_algorithm: ChecksumAlgorithm
+    pub checksum: Option<str>
+    pub error: Option<ModelsError>
+    pub updated_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct LibraryModel {
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    pub path: str
+    pub size_on_disk_bytes: u64
+    pub preset_ids: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct DeleteRequest {
+    pub repo_id: str
+    pub commit: str
+    pub file_path: str
+    /// Force deletion requires an exact, current preset-id snapshot.
+    pub force: bool
+    pub expected_preset_ids: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct DeleteResult {
+    pub deleted: bool
+    pub blocked_reason: Option<DeleteBlockReason>
+    pub preset_ids: Vec<str>
+}
+
+/// Narrow HTTP seam. Live adapters can use Blood http.Client without leaking it into the API.
+pub service ModelTransport {
+    fn search(query: SearchQuery) -> Vec<ModelSearchResult> fails { ModelsError }
+    fn resolve(repo_id: str, revision: str) -> ModelSearchResult fails { ModelsError }
+    fn download(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        token: Option<str>,
+        offset: u64,
+        max_bytes: u64,
+    ) -> DownloadChunk fails { ModelsError }
+}
+
+/// Filesystem seam; paths are always validated relative paths before reaching an adapter.
+pub service ModelFileSystem {
+    fn read(path: str) -> Vec<u8> fails { ModelsError }
+    fn write(path: str, data: [u8]) fails { ModelsError }
+    fn append(path: str, data: [u8]) fails { ModelsError }
+    fn remove(path: str) -> bool fails { ModelsError }
+    fn size(path: str) -> u64 fails { ModelsError }
+}
+
+pub service ChecksumService {
+    fn digest(algorithm: ChecksumAlgorithm, data: [u8]) -> str fails { ModelsError }
+}
+
+/// Encryption is injected so no unaudited cryptography is silently claimed.
+pub service TokenCipher {
+    fn encrypt(token: str) -> str fails { ModelsError }
+    fn decrypt(ciphertext: str) -> str fails { ModelsError }
+}
+
+pub service ModelService {
+    fn status() -> OperationStatus
+    fn persistence() -> PersistenceStatus
+    fn network() -> OperationStatus
+    fn search(query: SearchQuery) -> Vec<ModelSearchResult> fails { ModelsError }
+    fn resolve(repo_id: str, revision: str) -> ModelSearchResult fails { ModelsError }
+    fn estimate(result: ModelSearchResult, inventory: EngineInventory) -> FitEstimate
+}
+
+pub service ModelDownloadService {
+    fn queue(request: DownloadRequest) -> ModelDownload fails { ModelsError }
+    fn get_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn list_downloads() -> Vec<ModelDownload>
+    fn start_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn pause_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn resume_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn advance_download(download_id: u64, max_bytes: u64) -> ModelDownload fails { ModelsError }
+    fn cancel_download(download_id: u64) -> ModelDownload fails { ModelsError }
+}
+
+pub service ModelTokenService {
+    fn set_token(selector: TokenSelector, token: str) -> TokenStatus fails { ModelsError }
+    fn token_status(selector: TokenSelector) -> TokenStatus
+    fn clear_token(selector: TokenSelector) -> TokenStatus fails { ModelsError }
+    fn token_audit() -> Vec<TokenAuditEntry>
+}
+
+pub service ModelLibrary {
+    fn list_library() -> Vec<LibraryModel> fails { ModelsError }
+    fn register_preset(repo_id: str, commit: str, file_path: str, preset_id: str) fails { ModelsError }
+    fn unregister_preset(repo_id: str, commit: str, file_path: str, preset_id: str) fails { ModelsError }
+    fn delete(request: DeleteRequest) -> DeleteResult fails { ModelsError }
+}
+
+pub fn valid_commit_revision(revision: str) -> bool {
+    if revision.len() != 40u64 { return false }
+    for i in 0u64..revision.len() {
+        let b = revision.byte(i)
+        let hex = (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !hex { return false }
+    }
+    true
+}
+
+pub fn valid_repo_id(repo_id: str) -> bool {
+    if repo_id.len() == 0u64 || repo_id.starts_with("/") || repo_id.ends_with("/") { return false }
+    if repo_id.contains("..") || repo_id.contains("\\") { return false }
+    let slashes: u64 = 0u64
+    for i in 0u64..repo_id.len() {
+        let b = repo_id.byte(i)
+        if b <= ' ' || b == 127u8 { return false }
+        if b == '/' {
+            if i == 0u64 || i + 1u64 == repo_id.len() || repo_id.byte(i - 1u64) == '/' { return false }
+            slashes += 1u64
+        }
+    }
+    slashes == 1u64
+}
+
+/// Reject absolute paths, empty segments, dot segments, and Windows separators.
+pub fn valid_relative_path(path: str) -> bool {
+    if path.len() == 0u64 || path.starts_with("/") || path.ends_with("/") { return false }
+    if path.contains("\\") || path.contains("\0") { return false }
+    let segments = path.split("/")
+    for segment in segments {
+        if segment.len() == 0u64 || segment == "." || segment == ".." { return false }
+    }
+    true
+}
+
+pub fn format_from_path(path: str) -> ModelFormat {
+    if path.ends_with(".rad") { return .Rad }
+    if path.ends_with(".gguf") { return .Gguf }
+    if path.ends_with(".safetensors") || path.ends_with(".bin") { return .CheckpointDirectory }
+    .Unknown
+}
+
+priv fn has_plugin(inventory: EngineInventory, name: str) -> bool {
+    for plugin in inventory.installed_plugins {
+        if plugin == name { return true }
+    }
+    false
+}
+
+priv fn has_architecture(inventory: EngineInventory, architecture: str) -> bool {
+    for supported in inventory.supported_architectures {
+        if supported == architecture { return true }
+    }
+    false
+}
+
+/// Conservative estimates use the reported file size for both disk and VRAM.
+pub fn estimate_fit(result: ModelSearchResult, inventory: EngineInventory) -> FitEstimate {
+    let reasons: Vec<str> = []
+    let support_status: SupportStatus = .Supported
+    let plugin_required = false
+    match result.format {
+        ModelFormat.Rad => (),
+        ModelFormat.Gguf => {
+            plugin_required = true
+            if !has_plugin(inventory, "gguf") && !has_plugin(inventory, "radiance-ktq") {
+                support_status = .Unsupported
+                reasons.push("estimate: GGUF requires the gguf or radiance-ktq plugin")
+            }
+        }
+        ModelFormat.CheckpointDirectory => {
+            plugin_required = true
+            if !has_plugin(inventory, "checkpoint") && !has_plugin(inventory, "radiance-ktq") {
+                support_status = .Unsupported
+                reasons.push("estimate: checkpoint directories require a checkpoint plugin")
+            }
+        }
+        ModelFormat.Unknown => {
+            support_status = .Unknown
+            reasons.push("estimate: format is unknown")
+        }
+    }
+    if result.architecture is .Some(architecture) {
+        if !has_architecture(inventory, architecture) {
+            support_status = .Unsupported
+            reasons.push("estimate: architecture is not in the engine inventory")
+        }
+    } else {
+        if support_status is .Supported { support_status = .Unknown }
+        reasons.push("estimate: architecture was not reported")
+    }
+    let disk_status: FitStatus = if result.size_bytes == 0u64 {
+        .Unknown
+    } else if result.size_bytes <= inventory.disk_free_bytes {
+        .Fits
+    } else {
+        .DoesNotFit
+    }
+    let vram_status: FitStatus = if result.size_bytes == 0u64 {
+        .Unknown
+    } else if result.size_bytes <= inventory.vram_free_bytes {
+        .Fits
+    } else {
+        .DoesNotFit
+    }
+    FitEstimate {
+        support: SupportEstimate { status: support_status, plugin_required, reasons },
+        disk: CapacityEstimate {
+            status: disk_status,
+            required_bytes: result.size_bytes,
+            available_bytes: inventory.disk_free_bytes,
+        },
+        vram: CapacityEstimate {
+            status: vram_status,
+            required_bytes: result.size_bytes,
+            available_bytes: inventory.vram_free_bytes,
+        },
+        is_estimate: true,
+    }
+}

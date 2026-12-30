@@ -1,0 +1,670 @@
+namespace radyard.app.api.v1
+
+/// Shared façade status. The server combines engine and monitor statuses for the dashboard;
+/// other domain workflows remain explicitly unimplemented until their modules are composed.
+@derive(Copy, Eq, Show)
+pub enum OperationStatus {
+    Ready
+    Unimplemented
+    Simulated
+    Unsupported
+}
+
+// Web-facing authentication DTOs. The server adapter translates these to the
+// public auth API, so web never needs a direct auth package dependency.
+@derive(Copy, Eq, Show)
+pub enum AuthError {
+    InvalidInput
+    InvalidCredentials
+    InvalidSession
+    SessionExpired
+    SessionRevoked
+    Forbidden
+    NotFound
+    AlreadyExists
+    SetupComplete
+    PasswordFailed
+    RandomFailed
+    StorageFailed
+    RateLimited
+}
+
+/// Restore persistence is part of the web-facing contract so a volatile or
+/// simulated snapshot is never presented as a durable restore point.
+@derive(Copy, Eq, Show)
+pub enum PersistenceStatus { Unsupported, Volatile, Durable }
+
+@derive(Copy, Eq, Show)
+pub enum SnapshotStatus { Capturing, Ready, Failed }
+
+@derive(Copy, Eq, Show)
+pub enum RestoreStatus { Pending, Running, Completed, RolledBack, Failed, Interrupted }
+
+/// Errors crossing the application façade's restore boundary.
+@derive(Copy, Eq, Show)
+pub enum RestoreError {
+    InvalidInput
+    NotFound
+    InvalidTransition
+    SnapshotFailed
+    BackupUnsupported
+    BackupTooLarge
+    BackupBusy
+    BackupTransaction
+    BackupVerification
+    BackupFailed
+    HealthGateFailed
+    ParticipantFailed
+    PersistenceUnsupported
+    RetentionBlocked
+    ArtifactFailed
+}
+
+@derive(Copy, Eq, Show)
+pub enum SetupState { Required, Complete }
+
+@derive(Copy, Eq, Show)
+pub enum Role { Admin, Operator, User, Viewer }
+
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    ReadDashboard
+    ReadModels
+    ManageModels
+    ReadPresets
+    ManagePresets
+    UseModels
+    LoadModels
+    ManageUsers
+    ManageRoles
+    ManagePermissions
+    ManagePlugins
+    ManageUpdates
+    ManageRestores
+    ManageHarnesses
+    ManageBenchmarks
+    UseHarnesses
+    ReadAudit
+    ReadMetrics
+    ViewEngineLogs
+}
+
+@derive(Eq, Show)
+pub struct User {
+    pub id: u64
+    pub username: str
+    pub role: Role
+    pub active: bool
+    pub created_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct SetupResult {
+    pub setup_token: str
+    pub expires_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct SetupCompletion {
+    pub setup_token: str
+    pub username: str
+    pub password: str
+}
+
+@derive(Eq, Show)
+pub struct LoginResult {
+    pub session_token: str
+    pub csrf_token: str
+    pub user: User
+    pub expires_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct SessionInfo {
+    pub user_id: u64
+    pub username: str
+    pub role: Role
+    pub csrf_token: str
+    pub expires_at_ns: i64
+}
+
+@derive(Copy, Eq, Show)
+pub enum AuthorizationReason {
+    Allowed
+    NoSession
+    InactiveUser
+    ExpiredSession
+    RevokedSession
+    PermissionDenied
+}
+
+@derive(Copy, Eq, Show)
+pub struct Authorization {
+    pub allowed: bool
+    pub reason: AuthorizationReason
+}
+
+// Web-facing restore DTOs. The server translates these to and from the restore
+// API; web code never depends on a domain package directly.
+@derive(Eq, Show)
+pub struct FileReference {
+    pub path: str
+    pub revision: str
+    pub checksum: str
+}
+
+@derive(Eq, Show)
+pub struct PluginReference {
+    pub name: str
+    pub version: str
+    pub files: Vec<FileReference>
+}
+
+@derive(Eq, Show)
+pub struct HarnessReference {
+    pub name: str
+    pub version: str
+    pub runtime: str
+    pub plugins: Vec<PluginReference>
+    pub lockfiles: Vec<FileReference>
+    pub config: str
+}
+
+/// Caller-supplied installed-set facts for a snapshot request.
+@derive(Eq, Show)
+pub struct SnapshotRequest {
+    pub app_version: str
+    pub engine_commit: str
+    pub engine_build_dir: str
+    pub rocm_version: str
+    pub compiler_version: str
+    pub kernel_version: str
+    pub generated_config: str
+    pub handwritten_config: str
+    pub presets: Vec<str>
+    pub model_revisions: Vec<str>
+    pub plugins: Vec<PluginReference>
+    pub harnesses: Vec<HarnessReference>
+    pub database_path: str
+}
+
+/// The presentation-safe subset of a snapshot manifest.
+@derive(Eq, Show)
+pub struct RestorePoint {
+    pub id: u64
+    pub status: SnapshotStatus
+    pub last_known_good: bool
+    pub database_bytes: u64
+    pub database_path: str
+    pub created_at_ns: i64
+}
+
+@derive(Eq, Show)
+pub struct RestoreResult {
+    pub operation_id: u64
+    pub snapshot_id: u64
+    pub status: RestoreStatus
+    pub persistence: PersistenceStatus
+}
+
+/// A small presentation-neutral row supplied by an application use case.
+pub struct ViewRow {
+    pub label: str
+    pub value: str
+}
+
+/// A view model for one server-rendered workspace page. Empty rows are valid;
+/// `status` tells the UI whether the underlying domain operation is available.
+pub struct ViewModel {
+    pub status: OperationStatus
+    pub title: str
+    pub description: str
+    pub rows: Vec<ViewRow>
+}
+
+@derive(Copy, Eq, Show)
+pub enum ModelCommand { Load, Unload }
+
+@derive(Copy, Eq, Show)
+pub enum ControlError { InvalidModel, Forbidden, NotFound, Conflict, Unavailable }
+
+/// Public application façade used by web; module internals stay behind this contract.
+pub struct Device {
+    pub pci: str, pub index: u64, pub name: str, pub capacity: u64, pub used: Option<u64>,
+    pub status: str, pub utilization: Option<f64>, pub temperature: Option<f64>,
+}
+
+// Allowlist counters only. Session IDs and request content never enter this view.
+@derive(std.Json)
+pub struct Slot {
+    pub state: str = "",
+    pub slot: i64 = -1i64,
+    pub ctx: u64 = 0u64,
+    pub prompt: Option<u64> = .None,
+    pub cached: Option<u64> = .None,
+    pub kv_blocks: Option<u64> = .None,
+    pub kv_tokens: u64 = 0u64,
+    pub output: u64 = 0u64,
+    pub tps: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct Tier { pub name: str, pub units: u64, pub bytes: u64 }
+
+@derive(std.Json)
+pub struct Experts {
+    pub n_units: u64,
+    pub tiers: Vec<Tier> = [],
+    pub layer_units: Vec<u64> = [],
+    pub layer_resident: Vec<u64> = [],
+}
+
+@derive(std.Json)
+pub struct ModelLinkStats { pub ssd_read_bytes: Option<u64> = .None }
+
+@derive(std.Json)
+pub struct ModelStats {
+    pub in_flight: Option<u64> = .None,
+    pub decode_tps: Option<f64> = .None,
+    pub now_ms: Option<u64> = .None,
+    pub link: Option<ModelLinkStats> = .None,
+    pub model: str,
+    pub kv_bytes_used: Option<f64> = .None,
+    pub kv_bytes_total: Option<f64> = .None,
+    pub kv_tokens_used: Option<u64> = .None,
+    pub kv_tokens_total: Option<u64> = .None,
+    pub max_num_seqs: Option<u64> = .None,
+    pub waiting: Option<u64> = .None,
+    pub experts: Option<Experts> = .None,
+    pub requests: Vec<Slot> = [],
+}
+
+pub struct Activity {
+    pub pinned: Option<u64> = .None, pub host: Option<u64>, pub drive: Option<u64>, pub waiting: Option<u64>,
+    pub model: str, pub cards: Vec<str>, pub bytes_per_card: u64, pub requests: u64,
+    pub progress: u64, pub status: str,
+}
+
+pub struct Fleet { pub devices: Vec<Device>, pub activity: Vec<Activity> }
+
+@derive(std.Json)
+pub struct LogPolicy {
+    pub level: str = "INFO"
+    pub days: u64 = 7u64
+    pub mib: u64 = 100u64
+}
+
+@derive(std.Json)
+pub struct EngineLine {
+    pub at_ms: u64
+    pub level: str
+    pub component: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct LogPage {
+    pub policy: LogPolicy
+    pub lines: Vec<EngineLine> = []
+    pub older: u64 = 0u64
+    pub problem: str = ""
+}
+
+pub struct AccessGrant { pub id: u64, pub label: str }
+pub struct Member {
+    pub user: User
+    pub sessions: u64
+    pub inherited: Vec<str>
+    pub grants: Vec<AccessGrant>
+    pub root: str
+}
+
+pub enum AccessChange {
+    Create(str, str, Role)
+    RoleChange(u64, Role)
+    Active(u64, bool)
+    Grant(u64, Permission, Option<str>)
+    Revoke(u64)
+    Root(u64, str)
+    EndSessions(u64)
+}
+
+pub service AppApi {
+    fn dashboard() -> OperationStatus
+    fn models() -> OperationStatus
+    fn presets() -> OperationStatus
+    fn keys() -> OperationStatus
+    fn updates() -> OperationStatus
+    fn plugins() -> OperationStatus
+    fn restore() -> OperationStatus
+    fn benchmark() -> OperationStatus
+    fn harness() -> OperationStatus
+
+    // Phase 6 persistence and migration status stays separate from readiness.
+    fn gateway_persistence() -> PersistenceStatus
+    fn migrate_gateway() fails { GatewayError }
+    fn plugin_persistence() -> PersistenceStatus
+    fn plugin_durable_status() -> OperationStatus
+    fn migrate_plugins() fails { PluginError }
+    fn update_persistence() -> PersistenceStatus
+    fn update_durable_status() -> OperationStatus
+    fn migrate_updates() fails { UpdateError }
+
+    // Restore use cases expose persistence separately from operation readiness.
+    fn restore_persistence() -> PersistenceStatus
+    fn restore_durable_status() -> OperationStatus
+    fn create_snapshot(request: SnapshotRequest) -> RestorePoint fails { RestoreError }
+    fn list_restore_points() -> Vec<RestorePoint>
+    fn restore_snapshot(snapshot_id: u64) -> RestoreResult fails { RestoreError }
+    fn rollback() -> RestoreResult fails { RestoreError }
+
+    // Phase 8 portable backup use cases cross the façade as application-owned
+    // DTOs. BackupService remains behind the server composition root.
+    fn backup() -> OperationStatus
+    fn backup_persistence() -> PersistenceStatus
+    fn export_backup(snapshot_id: u64) -> BackupExport fails { BackupError }
+    fn inspect_backup(bytes: [u8]) -> BackupMetadata fails { BackupError }
+    fn import_backup(request: BackupImportRequest) -> BackupImportResult fails { BackupError }
+
+    // Benchmark use cases cross the façade as application-owned DTOs. Operation,
+    // live-adapter, durable, restore, and persistence statuses remain separate.
+    fn benchmark_persistence() -> PersistenceStatus
+    fn benchmark_live_status() -> OperationStatus
+    fn benchmark_durable_status() -> OperationStatus
+    fn benchmark_restore_status() -> OperationStatus
+    fn migrate_benchmarks() fails { BenchmarkError }
+    fn benchmark_environment() -> BenchmarkEnvironment fails { BenchmarkError }
+    fn prepare_benchmark_run(
+        request: BenchmarkRunRequest,
+        affected: BenchmarkQuietGpuContext,
+    ) -> BenchmarkRun fails { BenchmarkError }
+    fn confirm_benchmark_run(
+        run_id: u64,
+        confirmation: BenchmarkQuietGpuConfirmation,
+    ) -> BenchmarkRun fails { BenchmarkError }
+    fn execute_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn cancel_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn get_benchmark_run(run_id: u64) -> BenchmarkRun fails { BenchmarkError }
+    fn list_benchmark_runs() -> Vec<BenchmarkRun>
+    fn benchmark_history(model: str, limit: u64) -> Vec<BenchmarkRun>
+    fn get_benchmark_reports(run_id: u64) -> Vec<BenchmarkRetainedReport> fails { BenchmarkError }
+    fn admit_benchmark_request(
+        request: BenchmarkAdmissionRequest,
+    ) -> BenchmarkRequestDecision
+    fn compare_benchmark_runs(
+        left_run_id: u64,
+        right_run_id: u64,
+    ) -> BenchmarkComparison fails { BenchmarkError }
+    fn run_benchmark_ab(request: BenchmarkAbRequest) -> BenchmarkRun fails { BenchmarkError }
+    fn benchmark_tuning_queue(
+        requests: Vec<BenchmarkRunRequest>,
+        affected: BenchmarkQuietGpuContext,
+        confirmed_by: str,
+    ) -> BenchmarkTuningResult fails { BenchmarkError }
+
+    // Gateway use cases cross the façade as web-facing DTOs. The composition root
+    // supplies the authenticated user ID and translates all domain errors.
+    fn create_gateway_key(request: GatewayCreateApiKeyRequest) -> GatewayIssuedApiKey fails { GatewayError }
+    fn list_gateway_keys(user_id: u64) -> Vec<GatewayApiKey> fails { GatewayError }
+    fn resolve_gateway_key(raw_key: str) -> GatewayApiKey fails { GatewayError }
+    fn revoke_gateway_key(key_id: u64, user_id: u64) -> GatewayApiKey fails { GatewayError }
+    fn update_gateway_key_policy(
+        key_id: u64,
+        user_id: u64,
+        policy: GatewayApiKeyPolicy,
+    ) -> GatewayApiKey fails { GatewayError }
+    fn connect_gateway_app(request: GatewayConnectAppRequest) -> GatewayConnectAppResult fails { GatewayError }
+    fn proxy_gateway(request: GatewayProxyRequest) -> GatewayProxyResponse fails { GatewayError }
+    fn next_gateway_chunk(request_id: str) -> Option<GatewayProxyChunk> fails { GatewayError }
+    fn finish_gateway(request_id: str) fails { GatewayError }
+    fn cancel_gateway(request_id: str) fails { GatewayError }
+    fn set_gateway_content_storage(enabled: bool)
+    fn gateway_content_storage() -> bool
+    fn list_gateway_usage_for_user(user_id: u64, limit: u64) -> Vec<GatewayUsageRecord> fails { GatewayError }
+    fn list_gateway_usage_for_key(key_id: u64, limit: u64) -> Vec<GatewayUsageRecord> fails { GatewayError }
+    fn gateway_usage_summary_for_user(user_id: u64) -> GatewayUsageSummary fails { GatewayError }
+    fn gateway_usage_summary_for_key(key_id: u64) -> GatewayUsageSummary fails { GatewayError }
+    fn set_gateway_user_quota(user_id: u64, quota: GatewayQuota) -> GatewayQuota fails { GatewayError }
+    fn gateway_user_quota(user_id: u64) -> GatewayQuota fails { GatewayError }
+
+    // Phase 8 playground use cases reuse the public gateway proxy contract.
+    // The server resolves the session and checks UseModels for the selected
+    // model before any upstream request is sent.
+    fn playground() -> OperationStatus
+    fn playground_persistence() -> PersistenceStatus
+    fn playground_chat(
+        request: PlaygroundChatRequest,
+    ) -> PlaygroundChatResponse fails { PlaygroundError }
+    fn playground_next(
+        session_token: str,
+        request_id: str,
+    ) -> Option<PlaygroundChunk> fails { PlaygroundError }
+    fn playground_finish(session_token: str, request_id: str) fails { PlaygroundError }
+    fn playground_cancel(
+        session_token: str,
+        request_id: str,
+    ) -> PlaygroundCancellation fails { PlaygroundError }
+    fn playground_view(session_token: str) -> ViewModel
+
+    // Plugin mutations accept a principal resolved by the server from the session,
+    // rather than trusting an admin flag supplied by a browser form.
+    fn plugin_principal(session_token: str) -> PluginPrincipal fails { AuthError }
+    fn add_plugin_source(principal: PluginPrincipal, source: PluginSource) -> PluginSource fails { PluginError }
+    fn trust_plugin_source(principal: PluginPrincipal, source_id: str) -> PluginSource fails { PluginError }
+    fn list_plugin_sources() -> Vec<PluginSource>
+    fn plan_plugin_install(request: PluginInstallRequest) -> PluginInstallPlan fails { PluginError }
+    fn install_plugin(principal: PluginPrincipal, request: PluginInstallRequest) -> PluginInstallation fails { PluginError }
+    fn list_plugin_installations() -> Vec<PluginInstallation>
+    fn active_plugin_installation() -> Option<PluginInstallation>
+    fn check_plugin_compatibility(
+        installation_id: u64,
+        request: PluginActivationRequest,
+    ) -> PluginCompatibility fails { PluginError }
+    fn activate_plugin(
+        principal: PluginPrincipal,
+        installation_id: u64,
+        request: PluginActivationRequest,
+    ) -> PluginActivationResult fails { PluginError }
+
+    // Harness use cases use a server-resolved principal. Install, configuration,
+    // plugin, snapshot, and restore mutations additionally require admin; start,
+    // stop, health, version, detection, and data use require UseHarnesses.
+    fn harness_persistence() -> PersistenceStatus
+    fn harness_live_status() -> OperationStatus
+    fn harness_durable_status() -> OperationStatus
+    fn migrate_harnesses() fails { HarnessError }
+    fn harness_principal(session_token: str) -> HarnessPrincipal fails { AuthError }
+    fn register_harness_adapter(
+        principal: HarnessPrincipal,
+        manifest: HarnessAdapterManifest,
+    ) -> HarnessAdapterManifest fails { HarnessError }
+    fn detect_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessDetectionResult fails { HarnessError }
+    fn install_harness(
+        principal: HarnessPrincipal,
+        request: HarnessInstallRequest,
+    ) -> HarnessInstallation fails { HarnessError }
+    fn list_harness_installations() -> Vec<HarnessInstallation>
+    fn active_harness_installation(harness_id: str) -> Option<HarnessInstallation>
+    fn configure_harness(
+        principal: HarnessPrincipal,
+        request: HarnessConfigureRequest,
+    ) -> HarnessProfile fails { HarnessError }
+    fn start_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessOperationReceipt fails { HarnessError }
+    fn stop_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessOperationReceipt fails { HarnessError }
+    fn harness_health(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessHealth fails { HarnessError }
+    fn harness_version(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessVersionResult fails { HarnessError }
+    fn list_harness_releases(harness_id: str) -> Vec<HarnessRelease> fails { HarnessError }
+    fn update_harness(
+        principal: HarnessPrincipal,
+        request: HarnessUpdateRequest,
+    ) -> HarnessUpdateResult fails { HarnessError }
+    fn harness_plugin_operation(
+        principal: HarnessPrincipal,
+        request: HarnessPluginOperationRequest,
+    ) -> HarnessPluginOperationResult fails { HarnessError }
+    fn list_harness_plugins(harness_id: str) -> Vec<HarnessPlugin>
+    fn list_harness_profiles(harness_id: str) -> Vec<HarnessProfile>
+    fn record_harness_data(
+        principal: HarnessPrincipal,
+        data: HarnessData,
+    ) -> HarnessData fails { HarnessError }
+    fn list_harness_data(harness_id: str) -> Vec<HarnessData>
+    fn snapshot_harness(
+        principal: HarnessPrincipal,
+        harness_id: str,
+    ) -> HarnessSnapshot fails { HarnessError }
+    fn restore_harness_snapshot(
+        principal: HarnessPrincipal,
+        request: HarnessRestoreRequest,
+    ) -> HarnessRestoreResult fails { HarnessError }
+
+    // Update use cases retain candidate/run status and persistence distinctions.
+    fn configure_update_channel(config: UpdateSourceConfig) -> UpdateChannel fails { UpdateError }
+    fn set_update_schedule(channel_id: str, schedule: UpdateSchedule) -> UpdateChannel fails { UpdateError }
+    fn check_updates(channel_id: str) -> Vec<UpdateCandidate> fails { UpdateError }
+    fn check_scheduled_updates() -> Vec<UpdateCandidate> fails { UpdateError }
+    fn list_update_candidates() -> Vec<UpdateCandidate>
+    fn approve_update(candidate_id: u64) -> UpdateCandidate fails { UpdateError }
+    fn run_update(candidate_id: u64) -> UpdateRun fails { UpdateError }
+    fn get_update_run(run_id: u64) -> UpdateRun fails { UpdateError }
+    fn list_update_runs() -> Vec<UpdateRun>
+    fn active_update_set() -> UpdateActiveComponentSet fails { UpdateError }
+
+    // Authentication use cases use the exact public auth signatures through
+    // aliases above. The composition root supplies the corresponding services.
+    fn activity_stats(model: str) -> Option<ModelStats>
+    fn fleet() -> Option<Fleet>
+    fn preview(model: str, name: str, settings: PresetSettings) -> str fails { PresetError }
+    fn engine_logs(token: str, before: u64) -> LogPage fails { AuthError }
+    fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { AuthError }
+    fn check_radiance_release(token: str) -> str fails { AuthError }
+    fn system_inventory(token: str, check: bool) -> str fails { AuthError }
+    fn host_cpu(token: str) -> str fails { AuthError }
+    fn host_library(token: str) -> str fails { AuthError }
+    /// Free bytes where downloads are stored, or none when the host helper is absent.
+    fn host_space(token: str) -> Option<u64>
+    fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError }
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { AuthError }
+    fn check_candidate(token: str, yaml: str) -> str fails { AuthError }
+    fn save_log_policy(token: str, policy: LogPolicy) fails { AuthError }
+    fn access_log(token: str) -> Vec<ViewRow> fails { AuthError }
+    fn harness_adapters() -> Vec<HarnessAdapterManifest>
+    fn members(token: str) -> Vec<Member> fails { AuthError }
+    fn change_access(token: str, change: AccessChange) fails { AuthError }
+    fn workspace_root(token: str, id: u64) -> str fails { AuthError }
+    fn setup_status() -> SetupState
+    fn begin_setup() -> SetupResult fails { AuthError }
+    fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError }
+    fn login(username: str, password: str) -> LoginResult fails { AuthError }
+    fn logout(session_token: str) fails { AuthError }
+    fn resolve_session(session_token: str) -> SessionInfo fails { AuthError }
+    fn verify_csrf(session_token: str, csrf_token: str) -> bool
+    fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
+
+    // Presentation use cases. The dashboard combines engine and monitor services;
+    // Phase 6 views expose the composed gateway, plugin, and update statuses.
+    fn control_model(session_token: str, model: str, command: ModelCommand) -> str fails { ControlError }
+    fn dashboard_view() -> ViewModel
+    fn models_view() -> ViewModel
+    fn presets_view() -> ViewModel
+    fn updates_view() -> ViewModel
+    fn plugins_view() -> ViewModel
+    fn restore_view() -> ViewModel
+    fn backups_view() -> ViewModel
+    fn connect_view() -> ViewModel
+    fn benchmark_view() -> ViewModel
+    fn harness_view() -> ViewModel
+
+    // Model and preset use cases cross the façade as web-facing DTOs. The server
+    // owns all domain imports and translations; web never imports a domain API.
+    fn model_persistence() -> PersistenceStatus
+    fn model_network_status() -> OperationStatus
+    fn search_models(query: SearchQuery) -> Vec<ModelSearchResult> fails { ModelsError }
+    fn resolve_model(repo_id: str, revision: str) -> ModelSearchResult fails { ModelsError }
+    fn estimate_model(result: ModelSearchResult, inventory: EngineInventory) -> FitEstimate
+    fn queue_model_download(request: DownloadRequest) -> ModelDownload fails { ModelsError }
+    fn get_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn list_model_downloads() -> Vec<ModelDownload>
+    fn start_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn pause_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn resume_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn advance_model_download(download_id: u64, max_bytes: u64) -> ModelDownload fails { ModelsError }
+    fn cancel_model_download(download_id: u64) -> ModelDownload fails { ModelsError }
+    fn set_model_token(selector: TokenSelector, token: str) -> TokenStatus fails { ModelsError }
+    fn model_token_status(selector: TokenSelector) -> TokenStatus
+    fn clear_model_token(selector: TokenSelector) -> TokenStatus fails { ModelsError }
+    fn model_token_audit() -> Vec<TokenAuditEntry>
+    fn list_model_library() -> Vec<LibraryModel> fails { ModelsError }
+    fn register_model_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { ModelsError }
+    fn unregister_model_preset(
+        repo_id: str,
+        commit: str,
+        file_path: str,
+        preset_id: str,
+    ) fails { ModelsError }
+    fn delete_model(request: DeleteRequest) -> DeleteResult fails { ModelsError }
+
+    fn preset_persistence() -> PersistenceStatus
+    fn migrate_presets() fails { PresetError }
+    fn create_preset(model: str, name: str, settings: PresetSettings) -> Preset fails { PresetError }
+    fn get_preset(model: str, name: str) -> Preset fails { PresetError }
+    fn list_presets(model: str) -> Vec<Preset>
+    fn update_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: PresetSettings,
+    ) -> Preset fails { PresetError }
+    fn hand_edit_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        raw_yaml: str,
+        settings: PresetSettings,
+    ) -> Preset fails { PresetError }
+    fn clone_preset(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> Preset fails { PresetError }
+    fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError }
+    fn compare_presets(
+        source_model: str,
+        source_name: str,
+        target_model: str,
+        target_name: str,
+    ) -> PresetDiff fails { PresetError }
+    fn import_preset(import: PresetImport) -> Preset fails { PresetError }
+    fn export_preset(model: str, name: str) -> PresetExport fails { PresetError }
+    fn validate_preset_yaml(candidate_yaml: str) -> ValidationReport fails { PresetError }
+    fn apply_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+        expected_raw_yaml: str,
+        settings: PresetSettings,
+    ) -> ApplyResult fails { PresetError }
+    fn preset_schema() -> PresetSchema
+}
