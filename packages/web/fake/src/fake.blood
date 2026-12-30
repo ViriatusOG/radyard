@@ -515,6 +515,7 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { radyard.app.api.v1.AuthError } { "{}".clone() }
     fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn host_space(token: str) -> Option<u64> { .None }
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
@@ -775,7 +776,7 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn connect_view() -> radyard.app.api.v1.ViewModel {
         radyard.app.api.v1.ViewModel {
             status: .Simulated,
-            title: "Connect an app",
+            title: "API keys",
             description: "Simulated gateway state; persistence=Volatile; not live transport data.",
             rows: [
                 radyard.app.api.v1.ViewRow { label: "Gateway status", value: "Simulated" },

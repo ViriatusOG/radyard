@@ -650,6 +650,8 @@ test "fake Phase 8 playground enforces model and key permissions" {
         assert payload.contains("\"role\":\"user\"")
         assert payload.contains("hello \\\"world\\\"")
         assert payload.contains("\"stream\":true")
+        let timeout = playground_timeout()
+        assert timeout.headers_ms > 60_000u64 && timeout.total_ms > 60_000u64 && timeout.connect_ms == 10_000u64
 
         let denied_model = try {
             let _ = radyard.app.api.v1.AppApi.playground_chat(phase8_chat_request(

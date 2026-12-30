@@ -90,45 +90,58 @@ pub const WORKSPACE_SCRIPT: str = r#"
       }
     }
   }
-  const refresh = get('refresh')
   const monitor = get('model-telemetry')
-  if (refresh || monitor) {
+  if (monitor || get('fleet')) {
     const pause = get('telemetry-pause')
-    const status = get(monitor ? 'telemetry-status' : 'overview-telemetry-status')
+    const status = get('telemetry-status')
     const region = monitor ? 'model-telemetry' : 'fleet'
     const interval = monitor ? 1000 : 2000
-    let pending = false, paused = false, peak = 0, previous
+    let pending = false, paused = false, previous
     const rates = []
     function updateSample() {
       const sample = get('model-sample')
       if (!sample) return
-      const {kv,output,disk,sampleTime} = sample.dataset
-      if (kv !== undefined) {
-        peak = Math.max(peak, Number(kv))
-        get('telemetry-peak').textContent = (peak / 1048576).toFixed(1) + ' MiB'
-      }
+      const {output,disk,sampleTime} = sample.dataset
       if (disk !== undefined && sampleTime !== undefined && previous &&
           Number(sampleTime) > previous.time && Number(disk) >= previous.bytes && get('telemetry-disk-rate')) {
-        get('telemetry-disk-rate').textContent =
-          ((Number(disk) - previous.bytes) / (Number(sampleTime) - previous.time) * 1000 / 1048576).toFixed(1) + ' MiB/s'
+        const rate = (Number(disk) - previous.bytes) / (Number(sampleTime) - previous.time) * 1000 / 1048576
+        get('telemetry-disk-rate').textContent = rate >= 0.05 ? 'reading ' + rate.toFixed(1) + ' MiB/s' : ''
       }
       if (disk !== undefined && sampleTime !== undefined) previous = {time:Number(sampleTime),bytes:Number(disk)}
-      const plot = get('telemetry-spark')
-      if (plot && output !== undefined) {
+      if (output !== undefined) {
         rates.push(Number(output))
         if (rates.length > 40) rates.shift()
-        const ceiling = Math.max(1,...rates)
-        plot.hidden = false
-        for (const value of rates) {
-          const bar = document.createElement('span')
-          bar.style.height = Math.max(3, 100 * value / ceiling) + '%'
-          bar.title = value + ' tok/s'
-          plot.append(bar)
-        }
+        drawSpeed(get('telemetry-chart'))
       }
     }
+    function drawSpeed(plot) {
+      if (!plot) return
+      const node = (tag, attributes, text = '') => {
+        const element = document.createElementNS('http://www.w3.org/2000/svg', tag)
+        for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value)
+        element.textContent = text
+        return element
+      }
+      const step = 10 ** Math.floor(Math.log10(Math.max(1, ...rates)))
+      const top = Math.ceil(Math.max(1, ...rates) / step) * step
+      const x = index => 40 + index * 960 / 39
+      const y = value => 140 - 120 * value / top
+      const svg = node('svg', {viewBox:'0 0 1080 170'})
+      for (const mark of [0, top / 2, top]) svg.append(
+        node('line', {x1:40,x2:1000,y1:y(mark),y2:y(mark),stroke:'var(--line)'}),
+        node('text', {x:32,y:y(mark) + 4,'text-anchor':'end'}, String(mark)))
+      const first = 40 - rates.length
+      svg.append(node('polyline', {points:rates.map((value, index) => x(first + index) + ',' + y(value)).join(' '),
+        fill:'none',stroke:'var(--accent)','stroke-width':2,'stroke-linejoin':'round'}),
+        node('circle', {cx:1000,cy:y(rates.at(-1)),r:4,fill:'var(--accent)'}),
+        node('text', {x:1010,y:y(rates.at(-1)) + 4,class:'now'}, rates.at(-1).toFixed(1)),
+        node('text', {x:1000,y:164,'text-anchor':'end'}, 'Now'))
+      if (first === 0) svg.append(node('text', {x:40,y:164}, '40 s ago'))
+      plot.setAttribute('aria-label', 'Output speed, now ' + rates.at(-1).toFixed(1) + ' tokens per second')
+      plot.replaceChildren(svg)
+    }
     async function pollTelemetry() {
-      if (paused || (refresh && !refresh.checked) || pending || document.hidden) return
+      if (paused || pending || document.hidden) return
       pending = true
       try {
         const response = await fetch(monitor ? location.pathname + location.search : '/', {cache:'no-store',redirect:'error'})
@@ -136,24 +149,24 @@ pub const WORKSPACE_SCRIPT: str = r#"
         const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
         const replacement = doc.getElementById(region)
         if (!replacement) throw Error()
-        if (paused || (refresh && !refresh.checked)) return
+        if (paused) return
+        const current = get(region)
+        const focused = current.contains(document.activeElement) && document.activeElement.getAttribute('aria-label')
         if (get('expert-layers')?.open) replacement.querySelector('#expert-layers')?.setAttribute('open','')
-        get(region).replaceWith(replacement)
+        current.replaceWith(replacement)
+        // Keep the keyboard position on the same control.
+        if (focused) replacement.querySelector('[aria-label="' + CSS.escape(focused) + '"]')?.focus({preventScroll:true})
         status.textContent = 'Updated ' + new Date().toLocaleTimeString()
         updateSample()
       } catch {
-        status.textContent = 'Last sample · reconnecting'
+        status.textContent = 'Reconnecting…'
       } finally { pending = false }
     }
     if (pause) pause.onclick = () => {
       paused = !paused
-      pause.textContent = paused ? 'Resume live updates' : 'Pause live updates'
+      pause.textContent = paused ? 'Resume' : 'Pause'
       status.textContent = paused ? 'Paused' : 'Live'
       if (!paused) pollTelemetry()
-    }
-    if (refresh) refresh.onchange = () => {
-      status.textContent = refresh.checked ? 'Live' : 'Paused'
-      if (refresh.checked) pollTelemetry()
     }
     updateSample()
     setInterval(pollTelemetry, interval)
@@ -161,7 +174,6 @@ pub const WORKSPACE_SCRIPT: str = r#"
   if (get('download-rows')) {
     let updating = false
     let samples = new Map()
-    const liveStatus = get('download-live-status')
     function timeRemaining(seconds) {
       const minutes = Math.ceil(seconds / 60)
       if (minutes <= 1) return 'Less than 1 min remaining'
@@ -214,16 +226,18 @@ pub const WORKSPACE_SCRIPT: str = r#"
       updating = true
       let active = true
       try {
-        const response = await fetch('/models?tab=downloads', {cache:'no-store',redirect:'error'})
+        const response = await fetch('/models?tab=library', {cache:'no-store',redirect:'error'})
         if (!response.ok) throw Error()
         const doc = new DOMParser().parseFromString(await response.text(),'text/html')
         const rows = doc.getElementById('download-rows')
         if (!rows) throw Error()
         active = updateDownloadRows(rows)
-        get('download-rows').replaceWith(rows)
-        liveStatus.textContent = ''
+        for (const id of ['downloads', 'ready-files']) {
+          const fresh = doc.getElementById(id)
+          if (fresh) get(id)?.replaceWith(fresh)
+        }
       } catch {
-        liveStatus.textContent = 'Could not refresh downloads. Retrying…'
+        get('download-live-status').textContent = 'Could not refresh downloads. Retrying…'
       } finally {
         updating = false
         schedule(active)
@@ -235,18 +249,8 @@ pub const WORKSPACE_SCRIPT: str = r#"
     })
     schedule(updateDownloadRows(get('download-rows')))
   }
-  const filter = get('filter')
-  if (filter) {
-    const results = Array.from(document.querySelectorAll('[data-result]'))
-    const update = () => {
-      for (const result of results) {
-        result.hidden = !result.textContent.toLowerCase().includes(filter.value.toLowerCase()) ||
-          (get('format').value && result.dataset.result !== get('format').value)
-      }
-      get('count').textContent = results.filter(r => !r.hidden).length + ' matches'
-    }
-    filter.oninput = get('format').onchange = update
-    update()
+  for (const select of document.querySelectorAll('#model-search select')) {
+    select.onchange = () => { if (select.form.elements.query.value.trim()) select.form.requestSubmit() }
   }
   for (const button of document.querySelectorAll('[data-install]')) {
     button.onclick = () => {
@@ -300,6 +304,10 @@ pub const WORKSPACE_SCRIPT: str = r#"
     if ((await deployRequest(step.item,step.expected,load)) !== step.to) throw Error('Unexpected activation response. Check fleet state.')
     get('deploy-status').textContent = (load ? 'Loaded · ' : 'Active configuration · ')+step.item.name+' v'+step.item.version
   }
+  if (get('overview-preset') && params.get('preset')) {
+    get('overview-preset').value = params.get('preset')
+    get('load-preset').scrollIntoView()
+  }
   if (get('deploy')) get('deploy').onclick = async event => {
     const button = event.currentTarget
     button.disabled = true
@@ -315,7 +323,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
       if (picker) {
         const response = await fetch('/', {cache:'no-store',redirect:'error'})
         const overview = new DOMParser().parseFromString(await response.text(),'text/html')
-        for (const id of ['fleet','configured-model']) {
+        for (const id of ['fleet']) {
           const replacement = overview.getElementById(id)
           if (replacement) get(id)?.replaceWith(replacement)
         }
@@ -426,8 +434,9 @@ pub const WORKSPACE_SCRIPT: str = r#"
   if (get('engine-logs')) {
     const el = key => get('log-' + key)
     const size = 14, selected = new Set()
+    const levels = Array.from(document.querySelectorAll('#engine-logs [data-level]'))
     let rows = [], matches = [], visible = [], older = 0, offset = 0
-    let live = true, request, latest
+    let live = true, request, latest, level = ''
     const stamp = row => new Date(row.at_ms).toISOString()
     const format = row => stamp(row) + ' ' + row.level + ' [' + row.component + '] ' + row.message
     const status = text => el('status').textContent = text
@@ -440,22 +449,30 @@ pub const WORKSPACE_SCRIPT: str = r#"
     }
     function render() {
       const query = el('search').value.trim().toLowerCase()
-      matches = rows.filter(row => (!el('level').value || row.level === el('level').value)
+      matches = rows.filter(row => (!level || row.level === level)
         && (!el('source').value || row.component === el('source').value)
         && (!query || format(row).toLowerCase().includes(query)))
       const end = Math.max(0, matches.length - offset)
       visible = matches.slice(Math.max(0, end - size), end)
-      el('total').textContent = (end ? (end - visible.length + 1) + '–' + end + ' of ' : '') + matches.length + ' matches · ' + rows.length + ' loaded'
+      el('total').textContent = matches.length > visible.length ? 'Lines ' + (end - visible.length + 1) + ' to ' + end + ' of ' + matches.length : matches.length + (matches.length === 1 ? ' line' : ' lines')
       el('prev').disabled = end <= size && !older
       el('next').disabled = !offset
       el('all').disabled = !visible.length
       el('all').checked = !!visible.length && visible.every(row => selected.has(row))
       el('all').indeterminate = !el('all').checked && visible.some(row => selected.has(row))
-      el('copy').textContent = selected.size ? 'Copy selected (' + selected.size + ')' : 'Copy filtered (' + matches.length + ')'
+      el('copy').textContent = selected.size ? 'Copy selected (' + selected.size + ')' : 'Copy ' + matches.length + (matches.length === 1 ? ' line' : ' lines')
       el('copy').disabled = el('report').disabled = !matches.length
       latest = rows.findLast(row => row.level === 'ERROR')
-      el('error').textContent = latest ? format(latest) : 'No errors in loaded history.'
-      el('context').disabled = !latest
+      el('context').hidden = !latest || level !== 'ERROR'
+      for (const button of levels) {
+        const count = rows.filter(row => row.level === button.dataset.level).length
+        if (button.dataset.level) button.textContent = count + (button.dataset.level === 'ERROR' ? ' error' : ' warning') + (count === 1 ? '' : 's')
+        button.setAttribute('aria-pressed', String(button.dataset.level === level))
+      }
+      const source = el('source')
+      for (const name of new Set(rows.map(row => row.component))) {
+        if (!Array.from(source.options).some(option => option.value === name)) source.add(new Option(name, name))
+      }
       const list = el('lines')
       list.replaceChildren()
       if (!visible.length) list.textContent = rows.length ? 'No matching lines. Change filters or load older history.' : 'No captured output yet. Check the engine log feed.'
@@ -474,7 +491,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
         }
         node.append(box)
         node.title = stamp(row)
-        for (const [tag, text] of [['time',stamp(row).slice(11,23)],['b',row.level],['code','[' + row.component + '] ' + row.message]]) {
+        for (const [tag, text] of [['time',stamp(row).slice(11,19)],['b',{ERROR:'Error',WARN:'Warning'}[row.level] || ''],['span',row.component],['code',row.message]]) {
           const part = document.createElement(tag)
           part.textContent = text
           node.append(part)
@@ -494,7 +511,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
         if (page.problem) throw Error()
         rows = before ? page.lines.concat(rows) : page.lines
         older = page.older
-        if (live) el('live').textContent = 'Live · 4s'
+        if (live) el('live').textContent = 'Live'
         render()
         if (before && matches.length > offset + size) {
           offset += size
@@ -524,7 +541,13 @@ pub const WORKSPACE_SCRIPT: str = r#"
       render()
       refresh()
     }
-    for (const key of ['search','level','source']) el(key).oninput = () => {
+    for (const button of levels) button.onclick = () => {
+      level = button.dataset.level
+      selected.clear()
+      offset = 0
+      render()
+    }
+    for (const key of ['search','source']) el(key).oninput = () => {
       selected.clear()
       offset = 0
       render()
@@ -546,13 +569,13 @@ pub const WORKSPACE_SCRIPT: str = r#"
     }
     el('context').onclick = () => {
       pause()
-      for (const key of ['search','level','source']) el(key).value = ''
+      for (const key of ['search','source']) el(key).value = ''
+      level = ''
       offset = Math.max(0, rows.length - rows.indexOf(latest) - size / 2)
       selected.clear()
       render()
       el('lines').scrollIntoView({block:'center'})
     }
-    el('preset').onchange = () => el('config').textContent = el('preset').value
     const excerpt = () => matches.filter(row => !selected.size || selected.has(row)).map(format).join('\n')
     function review(text, feedback = '') {
       pause()
@@ -571,7 +594,9 @@ pub const WORKSPACE_SCRIPT: str = r#"
       }
     }
     el('copy').onclick = () => copy(excerpt(), 'status')
-    el('report').onclick = () => review(['Radyard · Engine logs (UTC)',el('preset').value,excerpt()].filter(Boolean).join('\n'))
+    const report = () => ['Radyard engine logs (UTC)',el('preset').value,excerpt()].filter(Boolean).join('\n')
+    el('report').onclick = () => review(report())
+    el('preset').onchange = () => { el('text').value = report() }
     el('final').onclick = () => copy(el('text').value,'feedback')
     el('close').onclick = () => { el('review').hidden = true; el('text').value = '' }
     refresh()
@@ -598,7 +623,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
     fields.name.setCustomValidity(modelId && /[^A-Za-z0-9_.:\-]/.test(modelId)
       ? 'Use letters, numbers, spaces, hyphens, underscores, dots or colons.' : '')
     get('preset-name-note').textContent = modelId && modelId !== enteredName
-      ? 'Model ID · ' + modelId : 'Spaces become hyphens in the model ID.'
+      ? 'Apps will see this as ' + modelId : ''
     revision++
     get('preview').hidden = true
     if (event?.target.hasAttribute('data-device')) {
@@ -609,30 +634,17 @@ pub const WORKSPACE_SCRIPT: str = r#"
     const ids = addressList()
     for (const d of devices) d.checked = ids.includes(d.value)
     const copies = fields.placement.value === 'copies'
-    const tp = fields.tensor_parallel_width
-    tp.disabled = copies
     const n = ids.length
-    const valid = copies || ([1,2,3,4,8].includes(n) && (tp.value === 'auto' || Number(tp.value) === n))
-    const issue = new Set(ids).size !== n ? 'Select each GPU once.' : n && !valid ? 'Match TP to the card count (1, 2, 3, 4 or 8).' : ''
-    get('layout').textContent = issue || (!n ? 'Choose GPUs' : copies ? ids.map(()=>'1').join(' + ') + ' · copies' : 'TP ' + n + ' · one instance')
+    const issue = new Set(ids).size !== n ? 'Each GPU can be used only once.'
+      : n && !copies && ![1,2,3,4,8].includes(n) ? 'Radiance can split a model across 1, 2, 3, 4 or 8 GPUs.' : ''
     const slots = Number(fields.slots.value)
     const context = Number(fields.context_length.value)
-    get('slots').replaceChildren()
-    for (let i=1; i<=Math.min(slots,32); i++) {
-      const slot = document.createElement('span')
-      slot.textContent = i
-      get('slots').append(slot)
-    }
-    get('capacity').textContent = slots + ' slots × ' + context.toLocaleString() + ' tokens per instance'
-    get('placement-help').textContent = copies
-      ? 'Each GPU runs a full copy and has its own slots. Every selected GPU must fit the model.'
-      : 'The selected GPUs share one copy of the model and one set of slots. With one GPU, it runs on that GPU alone.'
-    renderBudget(ids, copies, context, slots)
+    renderBudget(ids, copies, context, slots, issue)
   }
   function numberFrom(input) {
     return input.value !== '' && input.validity.valid ? Number(input.value) : null
   }
-  function renderBudget(ids, copies, context, slots) {
+  function renderBudget(ids, copies, context, slots, issue) {
     const model = fields.model.selectedOptions[0]
     const fileBytes = Number(model?.dataset.bytes)
     const measured = numberFrom(get('weights'))
@@ -650,80 +662,85 @@ pub const WORKSPACE_SCRIPT: str = r#"
     const rows = ids.map(id => {
       const card = devices.find(device => device.value === id)
       const capacity = Number(card?.dataset.total) / unit
-      const used = Number(card?.dataset.used) / unit
-      return {label:card ? 'GPU ' + card.dataset.index : id, capacity, used}
+      const inUse = Number(card?.dataset.used) / unit
+      const held = Math.min(inUse, Number(card?.dataset.held ?? 0) / unit)
+      return {id, label:card ? 'GPU ' + card.dataset.index : id, capacity, used:inUse - held, held}
     })
     const capacityKnown = count > 0 && rows.every(row => row.capacity > 0 && Number.isFinite(row.used))
     const estimateKnown = weights !== null && kv !== null && runtime !== null
-    const total = capacityKnown ? gib(rows.reduce((sum,row)=>sum+row.capacity,0)) : '—'
-    get('budget-total').textContent = count && (estimateKnown || planned > 0)
-      ? (estimateKnown ? '' : 'Partial · ') + gib(planned * count) + ' / ' + total : '— / ' + total
-    get('budget-kv').textContent = kv === null || !count ? '—' : gib(kv * (copies ? count : 1))
-    const budget = get('budget')
-    budget.replaceChildren()
+    get('budget-kv').textContent = kv === null || !count ? '' : gib(kv * (copies ? count : 1))
     let limiting
-    for (const card of rows) {
-      const row = document.createElement('div')
-      row.className = 'vram-row'
-      const heading = document.createElement('div')
-      heading.className = 'bar'
-      const label = document.createElement('strong')
-      const detail = document.createElement('small')
-      label.textContent = card.label
-      heading.append(label,detail)
-      row.append(heading)
-      if (!(card.capacity > 0) || !Number.isFinite(card.used)) detail.textContent = 'Live VRAM unavailable'
-      else {
-        const left = card.capacity - card.used - planned - reserve
-        if (!limiting || left < limiting.left) limiting = {...card,left}
-        detail.textContent = left < 0 ? gib(-left) + ' short' : gib(left) + (estimateKnown ? ' free after reserve' : ' available for remaining costs')
-        if (left < 0) detail.className = 'negative'
-        const bar = document.createElement('div')
-        bar.className = 'vram-bar'
-        bar.setAttribute('aria-label', card.label + ' memory breakdown')
-        let remaining = card.capacity
-        for (const [part,value] of [['used',card.used],['weights',weightsPerGpu],['kv',kvPerGpu],['runtime',runtime ?? 0],['reserve',reserve],['free',Math.max(left,0)]]) {
-          if (!(value > 0) || !(remaining > 0)) continue
-          const segment = document.createElement('span')
-          segment.className = part
-          segment.style.width = Math.min(remaining,value) / card.capacity * 100 + '%'
-          segment.title = part + ' · ' + gib(value)
-          bar.append(segment)
-          remaining -= value
-        }
-        row.append(bar)
+    for (const device of devices) {
+      const line = device.closest('tr')
+      const bar = line.querySelector('.vram-bar')
+      const leftover = line.querySelector('[data-left]')
+      bar.replaceChildren()
+      leftover.textContent = ''
+      leftover.className = ''
+      const card = rows.find(row => row.id === device.value)
+      if (!card) continue
+      if (!(card.capacity > 0) || !Number.isFinite(card.used)) { leftover.textContent = 'Not known'; continue }
+      const left = card.capacity - card.used - planned - reserve
+      if (!limiting || left < limiting.left) limiting = {...card,left}
+      leftover.textContent = left < 0 ? gib(-left) + ' short' : gib(left)
+      if (left < 0) leftover.className = 'negative'
+      bar.setAttribute('role', 'img')
+      bar.setAttribute('aria-label', card.label + ' memory: ' + leftover.textContent + (left < 0 ? '' : ' left over'))
+      let remaining = card.capacity
+      for (const [part,name,value] of [['used','Other programs',card.used],['weights','Model',weightsPerGpu],['kv','Context cache',kvPerGpu],['runtime','Runtime',runtime ?? 0],['reserve','Kept spare',reserve]]) {
+        if (!(value > 0) || !(remaining > 0)) continue
+        const segment = document.createElement('span')
+        segment.className = part
+        segment.style.width = Math.min(remaining,value) / card.capacity * 100 + '%'
+        segment.title = name + ': ' + gib(value)
+        bar.append(segment)
+        remaining -= value
       }
-      budget.append(row)
     }
     const status = get('budget-status')
-    const note = get('budget-note')
-    status.classList.toggle('bad', Boolean(limiting?.left < 0))
-    note.classList.toggle('negative', Boolean(limiting?.left < 0))
-    status.textContent = !count ? 'Choose GPUs' : limiting?.left < 0 ? 'Over VRAM budget'
-      : !estimateKnown || !capacityKnown ? 'Partial estimate' : 'Within VRAM estimate'
-    const estimateNote = [
-      measured === null && weights !== null ? 'Weights use the verified file size as a proxy.' : '',
-      !estimateKnown ? 'Add missing costs under Estimation assumptions for a fit estimate.' : '',
-      !capacityKnown && count ? 'Live VRAM is unavailable for some GPUs.' : ''
+    const short = Boolean(limiting?.left < 0)
+    const complete = estimateKnown && capacityKnown
+    status.className = issue || short ? 'negative' : complete && count ? 'fit-good' : ''
+    status.textContent = !count ? 'Choose GPUs' : issue ? issue
+      : short ? 'Won’t fit. ' + limiting.label + ' is ' + gib(-limiting.left) + ' short.'
+      : complete ? 'Should fit. ' + limiting.label + ' has the least room.' : 'Can’t confirm that it fits yet.'
+    get('budget-note').textContent = !count ? '' : [
+      rows.some(row => row.held > 0) ? 'Leaves out the models loaded now, because loading a preset replaces them.' : '',
+      weights === null ? 'The size of this model isn’t known.' : '',
+      weights !== null && !estimateKnown ? 'Counts the model but not everything it needs to run. Add the missing figures under Advanced settings, Memory estimate.' : '',
+      !capacityKnown ? 'Radiance isn’t reporting memory for some of these GPUs.' : ''
     ].filter(Boolean).join(' ')
-    note.textContent = !count ? 'Select GPUs to see their available memory.'
-      : (limiting ? limiting.label + (limiting.left < 0 ? ' is short by ' + gib(-limiting.left)
-        : ' limits this preset with ' + gib(limiting.left) + ' remaining') + ' after reserving ' + reserve + ' MiB. ' : '') + estimateNote
-
   }
-  for (const button of document.querySelectorAll('[data-load]')) {
-    button.onclick = () => {
-      form.reset()
-      for (const field of fields) {
-        if (!field.name || field.name === 'csrf_token' || field.name === 'studio') continue
-        const value = button.dataset[field.name]
-        if (field.type === 'checkbox') field.checked = value === 'on'
-        else if (field.name === 'model') setField(form, 'model', value)
-        else if (value !== undefined || ['idle','max_tokens'].includes(field.name)) field.value = value ?? ''
-      }
-      fields.expected_raw_yaml.closest('details').open = true
-      update()
-      fields.name.focus()
+  const reveal = field => {
+    for (let node = field.closest('details'); node; node = node.parentElement?.closest('details')) node.open = true
+  }
+  const picker = get('preset-picker')
+  function editPreset() {
+    const saved = picker.selectedOptions[0]
+    const editing = Boolean(picker.value)
+    form.reset()
+    if (editing) for (const field of fields) {
+      if (!field.name || ['csrf_token','studio','tensor_parallel_width'].includes(field.name)) continue
+      const value = saved.dataset[field.name]
+      if (field.type === 'checkbox') field.checked = value === 'on'
+      else if (field.name === 'model') setField(form, 'model', value)
+      else if (value !== undefined || ['idle','max_tokens'].includes(field.name)) field.value = value ?? ''
+    }
+    const save = get('preset-save')
+    save.hidden = save.disabled = !editing
+    get('preset-create').textContent = editing ? 'Save as a new preset' : 'Create preset'
+    get('preset-create').classList.toggle('primary', !editing)
+    const load = get('preset-load')
+    load.hidden = !editing
+    load.hash = new URLSearchParams({preset:picker.value})
+    update()
+  }
+  if (picker) {
+    picker.onchange = editPreset
+    // A link from a model page names the model, which is the preset it was loaded from.
+    if (Array.from(picker.options).some(option => option.value && option.value === params.get('model'))) {
+      picker.value = params.get('model')
+      editPreset()
     }
   }
   get('import-flags').onclick = () => {
@@ -777,7 +794,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
     if (['draft-window','draft-coupling','draft-depth','draft-verify','num-speculative-tokens'].some(key => parsed.has(key)) &&
         !fields.drafter.value) fields.embedded_drafter.checked = true
     fields.flags.value = extras.join('\n')
-    fields.top_k.closest('details').open = true
+    reveal(fields.top_k)
     output.textContent = 'Imported '+parsed.size+' options. Preview YAML to review them.'
     update()
   }
@@ -786,15 +803,17 @@ pub const WORKSPACE_SCRIPT: str = r#"
     for (const id of ['weights','cost','runtime']) get(id).value = ''
   })
   form.addEventListener('input', update)
+  form.addEventListener('invalid', event => reveal(event.target), true)
   form.addEventListener('submit', async event => {
     const ids = addressList()
-    if (!ids.length || new Set(ids).size !== ids.length || (fields.placement.value !== 'copies' &&
-        (![1,2,3,4,8].includes(ids.length) || (fields.tensor_parallel_width.value !== 'auto' && Number(fields.tensor_parallel_width.value) !== ids.length)))) {
+    if (!ids.length || new Set(ids).size !== ids.length ||
+        (fields.placement.value !== 'copies' && ![1,2,3,4,8].includes(ids.length))) {
       event.preventDefault()
-      get('layout').textContent = ids.length ? 'Select distinct GPUs and match tensor parallelism to the GPU count.' : 'Select at least one GPU.'
-      const picker = devices.find(device => !device.disabled)
-      if (picker) picker.focus()
-      else { get('gpu-order').open = true; cards.focus() }
+      get('budget-status').className = 'negative'
+      if (!ids.length) get('budget-status').textContent = 'Choose at least one GPU.'
+      const first = devices.find(device => !device.disabled)
+      if (first) first.focus()
+      else { reveal(cards); cards.focus() }
       return
     }
     const target = event.submitter?.getAttribute('formaction')

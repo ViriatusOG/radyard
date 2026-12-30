@@ -1,7 +1,10 @@
 namespace radyard.web.runtime
 
 @derive(std.Json)
-priv struct HostItem { id: str = "", name: str, path: str, size: u64, status: str, received: u64 = 0u64 }
+priv struct HostItem {
+    id: str = "", name: str, path: str, size: u64, status: str, received: u64 = 0u64,
+    repo: str = "", commit: str = "", file: str = "", mode: str = "public",
+}
 
 priv fn host_input(mut b: html.Buffer, key: str, value: str) {
     b.raw_trusted("<input type='hidden'")
@@ -25,7 +28,7 @@ priv fn host_request(req: http.Request, download: bool) -> http.Response needs {
             radyard.app.api.v1.AuthError.Forbidden => return render_message(403, context, "Download unavailable", "An administrator must queue downloads that require the server’s Hugging Face token."),
             _ => return render_message(400, context, "Download unavailable", "For gated files, request access on the Hugging Face model card and check that the server token has read access. Downloads require a RAD or GGUF file with SHA-256 metadata."),
         }
-        return redirect("/models?tab=downloads")
+        return redirect("/models?tab=library")
     }
     let result = radyard.app.api.v1.AppApi.deploy_saved(context.session_token, form_value(pairs,"model"), form_value(pairs,"name"), form_u64(pairs,"version",0u64), form_value(pairs,"expected"), form_bool(pairs,"load")) catch {
         _ => return secure_response(http.Response.text(409, "Could not validate or activate. Check the saved version, GPU mapping, managed configuration and engine logs. Verify fleet state before retrying.")),
@@ -69,7 +72,7 @@ priv fn host_options(mut b: html.Buffer, context: PageContext, bench: bool) need
 priv fn dashboard_presets(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
     if context.role != "Admin" { return }
     let presets = radyard.app.api.v1.AppApi.list_presets("".clone())
-    b.raw_trusted("<div class='panel'><h3>Load a saved preset</h3>")
+    b.raw_trusted("<div class='panel' id='load-preset'><h2>Load a preset</h2>")
     if presets.is_empty() {
         b.raw_trusted("<p>Save a preset with your model and GPUs first.</p><a class='button' href='/presets'>Configure a preset</a></div>")
         return
@@ -86,6 +89,6 @@ priv fn dashboard_presets(mut b: html.Buffer, context: PageContext) needs { rady
         b.text("${preset.name} · v${preset.version} · ${preset.settings.cards.len()} GPU(s)")
         b.raw_trusted("</option>")
     }
-    b.raw_trusted("</select></label><p class='muted'>Loads the model with this preset. You’ll review any changes to the running configuration first.</p><button class='primary' id='deploy' type='button'>Load preset</button><p id='deploy-status' role='status'></p></div>")
+    b.raw_trusted("</select></label><p class='muted'>Replaces the models running now. You review the changes first.</p><button class='primary' id='deploy' type='button'>Load preset</button><p id='deploy-status' role='status'></p></div>")
     preset_review_dialog(mut b)
 }

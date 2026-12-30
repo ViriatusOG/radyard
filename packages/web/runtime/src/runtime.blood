@@ -191,7 +191,7 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
     if page is .Models {
         let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
         let tab = form_value(query, "tab")
-        if tab == "library" || tab == "downloads" { context.model_tab = tab.clone() }
+        if tab == "library" || tab == "downloads" { context.model_tab = "library".clone() }
     }
     let model = match page {
         .Dashboard => radyard.app.api.v1.AppApi.dashboard_view(),
@@ -533,19 +533,23 @@ priv fn handle_model_search(req: http.Request) -> http.Response
         return render_message(403, context, "CSRF check failed", "The model search did not pass its CSRF check.")
     }
     let input = form_value(pairs, "query").trim()
-    let model_query = if input.starts_with("https://huggingface.co/") { input[23u64..input.len()].clone() } else { input.clone() }
-    let format = form_value(pairs, "format")
-    let limit = form_u64(pairs, "limit", 10u64)
+    let model_query = hub_query(input)
+    let form = SearchForm {
+        query: input.clone(), format: form_value(pairs, "format"),
+        sort: form_value(pairs, "sort"), back: form_value(pairs, "back"),
+    }
     let query = radyard.app.api.v1.SearchQuery {
         query: model_query,
-        limit,
-        rad_only: format == "RAD",
+        limit: form_u64(pairs, "limit", 25u64),
+        rad_only: form.format == "RAD",
+        runnable_only: form.format != "RAD" && form.format != "ALL",
+        recent_first: form.sort == "updated",
     }
     let outcome: Result<Vec<radyard.app.api.v1.ModelSearchResult>, radyard.app.api.v1.ModelsError> =
         try radyard.app.api.v1.AppApi.search_models(query)
     match outcome {
-        .Ok(results) => discovery(context, input, format, limit, results, 200u16),
-        .Err(error) => discovery(context, input, format, limit, [], models_error_status(error)),
+        .Ok(results) => discovery(context, form, results, 200u16),
+        .Err(error) => discovery(context, form, [], models_error_status(error)),
     }
 }
 
@@ -581,6 +585,13 @@ priv fn handle_model_download(req: http.Request) -> http.Response
     }
 }
 
+priv fn validation_message(report: radyard.app.api.v1.ValidationReport) -> str {
+    let result: str = match std.text.show(report.status) {
+        "Valid" => "This YAML is valid.", "Invalid" => "This YAML is not valid.", _ => "Radyard could not check this YAML.",
+    }
+    if report.detail.is_empty() { result.clone() } else { "${result} ${report.detail}" }
+}
+
 priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Response
     needs { radyard.app.api.v1.AppApi }
 {
@@ -600,7 +611,7 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
                 200,
                 context,
                 "Preset validation",
-                "status=${std.text.show(report.status)}; command=${std.text.show(report.command_status)}; reload=${std.text.show(report.reload_status)}; detail=${report.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}",
+                validation_message(report),
             ),
             .Err(error) => render_message(
                 presets_error_status(error),
@@ -647,7 +658,7 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
                     .InvalidName => "Enter a name with letters, numbers, spaces, hyphens, underscores, dots or colons.",
                     .DuplicatePreset => "A preset with this name already exists for this model. Edit it or use a different name.",
                     .InvalidModel => "Select an existing model from the list.",
-                    .InvalidSettings => "Check GPU selection, context, slots and reserve before saving.",
+                    .InvalidSettings => "Check the GPUs, context, requests at once and spare memory before saving.",
                     _ => "Radyard could not save this preset. Return to the editor and try again.",
                 }
                 b.text(detail)
@@ -1211,6 +1222,14 @@ priv fn benchmark_run_request_from_pairs(
     }
 }
 
+/// "Completed" reads as "completed" in the middle of a sentence.
+priv fn benchmark_state(status: str) -> str {
+    match status {
+        "Queued" => "queued", "Running" => "running", "Completed" => "finished", "Failed" => "stopped by a problem",
+        "Cancelled" => "cancelled", _ => status.clone(),
+    }
+}
+
 priv fn benchmark_run_response(
     context: PageContext,
     outcome: Result<radyard.app.api.v1.BenchmarkRun, radyard.app.api.v1.BenchmarkError>,
@@ -1222,7 +1241,7 @@ priv fn benchmark_run_response(
             200,
             context,
             "Benchmark run updated",
-            "run_id=${run.id}; status=${std.text.show(run.status)}; kind=${std.text.show(run.kind)}; results=${run.results.len()}; reports=${run.reports.len()}; error=${std.text.show(run.error)}; persistence=${std.text.show(radyard.app.api.v1.AppApi.benchmark_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.benchmark_live_status())}",
+            "Benchmark ${run.id} is ${benchmark_state(std.text.show(run.status))}, with ${run.results.len()} results.${if run.error.is_some() { " It reported a problem: ${std.text.show(run.error)}." } else { "" }}",
         ),
         .Err(error) => render_message(
             benchmark_error_status(error),
@@ -1455,7 +1474,7 @@ priv fn handle_harness_mutation(
         let outcome: Result<radyard.app.api.v1.HarnessInstallation, radyard.app.api.v1.HarnessError> =
             try radyard.app.api.v1.AppApi.install_harness(principal, request)
         return match outcome {
-            .Ok(result) => render_message(200, context, "Harness installed", "installation_id=${result.id}; status=${std.text.show(result.status)}; version=${result.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
+            .Ok(result) => render_message(200, context, "Harness installed", "Version ${result.version} is installed. Its installation ID is ${result.id}."),
             .Err(error) => render_message(harness_error_status(error), context, "Harness installation failed", std.text.show(error)),
         }
     }

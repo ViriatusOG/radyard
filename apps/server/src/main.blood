@@ -2281,6 +2281,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { fail .Forbidden }
         HostBridge.run("library", []) ?? "[]".clone()
     }
+    fn host_space(token: str) -> Option<u64> {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { return .None }
+        let raw = HostBridge.run("space", []) ?? return .None
+        try { .Some(std.num.parse_u64(raw.trim())?) } catch { _ => .None }
+    }
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { radyard.app.api.v1.AuthError } {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageModels, .None).allowed { fail .Forbidden }
         if authenticated {
@@ -2655,7 +2660,7 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         rows.push(view_row("API key", "".clone()))
         radyard.app.api.v1.ViewModel {
             status,
-            title: "Connect an app",
+            title: "API keys",
             description,
             rows,
         }

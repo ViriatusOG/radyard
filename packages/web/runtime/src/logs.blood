@@ -32,21 +32,15 @@ priv fn handle_logs(req: http.Request, operation: str) -> http.Response needs { 
 priv fn render_logs(context: PageContext, policy: radyard.app.api.v1.LogPolicy) -> http.Response needs { radyard.app.api.v1.AppApi } {
     let b = html.Buffer.with_capacity(4096)
     b.raw_trusted(r#"<section id="engine-logs">
-<div class="bar"><h1>Engine logs</h1><div class="actions"><span id="log-live" class="badge">Connecting…</span><button id="log-pause">Pause</button></div></div>
-<div class="log-grid"><div class="panel log-list">
+<div class="page-head"><h1>Engine logs</h1><div class="row-actions"><span id="log-live" class="muted" role="status">Connecting…</span><button id="log-pause">Pause</button><button id="log-report" disabled>Copy for support</button></div></div>
 <div class="log-tools">
-<input type="search" id="log-search" aria-label="Search logs" placeholder="Search messages, GPU, model…">
-<select id="log-level" aria-label="Severity"><option value="">All levels</option><option value="ERROR">Errors</option><option value="WARN">Warnings</option><option value="INFO">Info</option></select>
-<select id="log-source" aria-label="Component"><option value="">All components</option><option>loader</option><option>memory</option><option>scheduler</option><option>gateway</option><option>engine</option></select>
+<input type="search" id="log-search" aria-label="Search logs" placeholder="Search messages">
+<button data-level="" aria-pressed="true">All</button><button data-level="ERROR" aria-pressed="false">0 errors</button><button data-level="WARN" aria-pressed="false">0 warnings</button>
+<select id="log-source" aria-label="Component"><option value="">All components</option></select>
 </div>
-<div class="log-tools"><label><input type="checkbox" id="log-all"> Select page</label><small id="log-total"></small></div>
-<div id="log-lines"></div>
-<div class="log-tools"><button id="log-prev" disabled>← Older</button><button id="log-next" disabled>Newer →</button><button class="primary" id="log-copy" disabled>Copy filtered</button></div>
-</div>
-<aside class="panel"><h3>Latest error</h3><p id="log-error">Checking…</p>
-<button id="log-context" disabled>Show surrounding lines</button><hr>
-<h3>Copy for support</h3><p class="muted">Sensitive lines are filtered during capture. Review the excerpt for private data before sharing.</p>
-<label class="field">Include saved configuration<select id="log-preset"><option value="">Logs only</option>"#)
+<div class="panel" id="log-review" hidden><div class="page-head"><h2>Copy for support</h2><button id="log-close">Close</button></div>
+<p class="muted">Radyard hides lines that look sensitive when it captures them. Check for anything else private before you share this.</p>
+<label class="field">Include a preset<select id="log-preset"><option value="">Logs only</option>"#)
     if radyard.app.api.v1.AppApi.authorize(context.session_token, .ReadPresets, .None).allowed {
         for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
             let s = preset.settings
@@ -59,13 +53,13 @@ priv fn render_logs(context: PageContext, policy: radyard.app.api.v1.LogPolicy) 
             b.raw_trusted("</option>")
         }
     }
-    b.raw_trusted(r#"</select></label><p id="log-config"></p><button id="log-report" disabled>Preview support report</button>
-<p role="status" id="log-status"></p><hr>
-<small>UTC capture time · Filters apply to loaded history. Selecting lines pauses the live view.</small></aside></div>
-<div class="panel" id="log-review" hidden><div class="bar"><h3>Review excerpt</h3><button id="log-close">Close</button></div>
-<textarea rows="10" id="log-text" aria-label="Editable log excerpt" spellcheck="false"></textarea><div class="log-tools"><small id="log-feedback" role="status"></small><button class="primary" id="log-final">Copy text</button></div></div>"#)
+    b.raw_trusted(r#"</select></label>
+<textarea rows="10" id="log-text" aria-label="Text to copy" spellcheck="false"></textarea><div class="actions"><button class="primary" id="log-final">Copy text</button><small id="log-feedback" role="status"></small></div></div>
+<div class="panel log-list"><div class="log-line log-head"><input type="checkbox" id="log-all" aria-label="Select every line shown"><span>Captured (UTC)</span><span></span><span>Component</span><span>Message</span></div>
+<div id="log-lines"></div></div>
+<div class="log-tools"><small id="log-total"></small><span id="log-status" role="status"></span><button id="log-context" hidden>Show lines around the latest error</button><button id="log-copy" disabled>Copy lines</button><button id="log-prev" disabled>Older</button><button id="log-next" disabled>Newer</button></div>"#)
     if context.role == "Admin" {
-        b.raw_trusted(r#"<details class="panel"><summary>Log capture &amp; retention · Admin</summary>
+        b.raw_trusted(r#"<details class="panel"><summary>Capture and retention settings</summary>
 <p>Pipe engine output into Radyard capture mode on the server. Retention applies to captured segments. The original engine or system journal has its own policy.</p>
 <pre>journalctl -u radiance.service -f -n 0 -o cat | RADYARD_CAPTURE_LOGS=1 radyard-server</pre>
 <p>Use the same private RADYARD_DATA_DIR as the web server. Capture time uses the collector clock. Lower limits can expire older segments immediately.</p>

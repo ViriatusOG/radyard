@@ -71,6 +71,9 @@ pub struct ModelSearchResult {
     pub files: Vec<ModelFile>
     pub size_bytes: u64
     pub gated: bool
+    pub downloads: u64 = 0u64
+    /// ISO 8601 time of the last change, or empty when unknown.
+    pub updated: str = ""
 }
 
 @derive(Eq, Show)
@@ -78,6 +81,9 @@ pub struct SearchQuery {
     pub query: str
     pub limit: u64
     pub rad_only: bool = false
+    /// Leave out repositories without a RAD or GGUF file.
+    pub runnable_only: bool = false
+    pub recent_first: bool = false
 }
 
 /// Engine-owned inventory crosses the module boundary as data, not as engine internals.

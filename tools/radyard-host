@@ -68,7 +68,7 @@ transfer() {
   touch "$part"
   local have
   have=$(wc -c < "$part")
-  (( available * 1024 > size - have + 67108864 )) || die 'Insufficient space'
+  (( available * 1024 > size - have + 67108864 )) || die "Not enough disk space. It needs $(awk -v n="$((size - have))" 'BEGIN {printf "%.1f", n/1073741824}') GiB."
   if (( have < size )); then
     mode=$(jq -er '.mode // "public"' "$job.json")
     if [[ $mode == authenticated ]]; then
@@ -91,9 +91,26 @@ worker() {
     job=${job%.json}
     [[ $(cat "$job.status" 2>/dev/null || :) =~ ^(Queued|Downloading)$ ]] || continue
     printf 'Downloading\n' > "$job.status"
-    if ! "$0" transfer "$job"; then printf 'Failed · queue again to retry\n' > "$job.status"; fi
+    local problem
+    if ! problem=$("$0" transfer "$job" 2>&1 >/dev/null); then
+      printf '%s\n' "$problem" >&2
+      printf 'Failed · %s\n' "$(failure_reason "$problem")" > "$job.status"
+    fi
   done
 }
+# Only fixed text reaches the page. Raw curl output stays in the service log.
+failure_reason() {
+  case $1 in
+    *'Not enough disk space'*) grep -o 'Not enough disk space.*' <<< "$1" | tail -1 ;;
+    *'error: 401'*|*'error: 403'*|*'token'*) echo 'Hugging Face refused access. Check the model approval and the server token.' ;;
+    *'error: 404'*) echo 'Hugging Face no longer has this file.' ;;
+    *'Hub offline'*) echo 'Hugging Face downloads are turned off on this server.' ;;
+    *'Checksum mismatch'*) echo 'The file did not match its checksum. Retry starts it again.' ;;
+    *'curl:'*|*'Incomplete download'*) echo 'The connection to Hugging Face failed. Retry carries on from where it stopped.' ;;
+    *) echo 'The download stopped unexpectedly. Check the server log.' ;;
+  esac
+}
+space() { df -Pk "$base" | awk 'END {printf "%.0f\n", $4 * 1024}'; }
 library() {
   for job in "$base"/jobs/*.json; do
     [[ -f $job ]] || continue
@@ -109,13 +126,18 @@ library() {
       file=''
     fi
     jq -cr --arg id "${job##*/}" --arg status "$status" --arg path "$file" --argjson received "$received" '
-      {id:$id,name:(.repo+" / "+.file),size,path:$path,received:$received,
+      {id:$id,name:(.repo+" / "+.file),repo,commit,file,mode:(.mode // "public"),size,path:$path,received:$received,
        status:(if $status=="Downloading" and $received >= .size then "Verifying" else $status end)}' "$job.json"
   done | jq -sc .
 }
 
 engine() {
   curl -q -fsS --noproxy '*' --connect-timeout 3 --max-time 60 "$@"
+}
+# A cold load reads the whole model from disk and can take many minutes.
+# The last --max-time wins, so this replaces the limit in engine().
+load_model() {
+  engine --max-time 1800 -X POST "$1/admin/models/$2/load?wait=1" >/dev/null
 }
 reload() {
   local status waiting previous='' count=0
@@ -132,7 +154,7 @@ reload() {
     waiting=$(jq -er 'select(.status=="loading") | .waiting_for | strings | @uri' "$stage/health") || return 1
     [[ -n $waiting && $waiting != "$previous" && $waiting != . && $waiting != .. ]] || return 1
     previous=$waiting
-    engine -X POST "$url/admin/models/$waiting/load?wait=1" >/dev/null || return 1
+    load_model "$url" "$waiting" || return 1
   done
   return 1
 }
@@ -140,7 +162,7 @@ load_models() {
   local names=$1 base_url=$2 name
   while IFS= read -r name; do
     [[ -n $name && $name != . && $name != .. ]] || return 1
-    engine -X POST "$base_url/admin/models/$name/load?wait=1" >/dev/null || return 1
+    load_model "$base_url" "$name" || return 1
   done <<< "$names"
 }
 activate() {
@@ -201,16 +223,18 @@ cpu() {
   local ticks start now rss old_start old_ticks old_time rate
   read -r ticks start < <(awk '{print $14+$15, $22}' "/proc/$pid/stat")
   now=$(awk '{print $1}' /proc/uptime)
-  rss=$(awk '/^VmRSS:/{printf "%.1f", $2/1024}' "/proc/$pid/status")
+  rss=$(awk '/^VmRSS:/{printf "%.1f", $2/1048576}' "/proc/$pid/status")
   [[ -n $rss ]] || die 'No memory sample'
-  rate='sampling…'
+  rate=''
   exec 9>"$base/cpu.lock"
   flock 9
   if [[ -r $base/cpu.last ]] && read -r old_start old_ticks old_time < "$base/cpu.last" && [[ $start == "$old_start" ]]; then
-    rate=$(awk -v a="$ticks" -v b="$old_ticks" -v t="$now" -v u="$old_time" -v hz="$(getconf CLK_TCK)" 'BEGIN {if (t>u && a>=b) printf "%.1f%%",(a-b)*100/hz/(t-u);else printf "sampling…"}')
+    rate=$(awk -v a="$ticks" -v b="$old_ticks" -v t="$now" -v u="$old_time" -v hz="$(getconf CLK_TCK)" 'BEGIN {if (t>u && a>=b) printf "%.1f",(a-b)/hz/(t-u)}')
   fi
   printf '%s %s %s\n' "$start" "$ticks" "$now" > "$base/cpu.last"
-  printf 'Radiance process · CPU %s (100%% per core) · resident memory %s MiB\n' "$rate" "$rss"
+  # The first reading has nothing to compare with, so it reports memory only.
+  if [[ -n $rate ]]; then printf 'Using %s CPU cores and %s GiB of system RAM\n' "$rate" "$rss"
+  else printf 'Using %s GiB of system RAM\n' "$rss"; fi
 }
 lock() {
   # flock is standard on the Linux host. macOS uses an exclusive directory in local tests.
@@ -413,6 +437,7 @@ case $1 in
   work) lock downloads; worker ;;
   transfer) transfer "$2" ;;
   library) library ;;
+  space) space ;;
   cpu) cpu ;;
   check|review|activate|activate-load) lock config; (activate "$1" "$2" "$3") ;;
   *) die 'Unknown action' ;;

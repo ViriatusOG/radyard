@@ -15,7 +15,9 @@ cat > curl <<'EOF'
 #!/bin/bash
 set -eu
 out=
+limit=
 for ((i=1;i<=$#;i++)); do
+ if [[ ${!i} == --max-time ]]; then j=$((i+1));limit=${!j};fi
  if [[ ${!i} == -o ]]; then j=$((i+1));out=${!j};fi
 done
 case ${!#} in
@@ -27,7 +29,7 @@ case ${!#} in
  */health)
  if [[ -f resident ]];then echo '{"status":"ok"}' > "$out";printf 200
  else echo '{"status":"loading","waiting_for":"test"}' > "$out";printf 503;fi ;;
- */admin/models/test/load?wait=1) touch resident ;;
+ */admin/models/test/load?wait=1) echo "$limit" > load-limit;touch resident ;;
  *) exit 2 ;;
 esac
 EOF
@@ -38,7 +40,8 @@ if "$host" queue local/model "$REV" ../bad.rad 2>/dev/null;then exit 1;fi
 "$host" queue local/model "$REV" model.rad
 PAYLOAD=other "$host" work 2>/dev/null
 test ! -f "host/models/$HASH.rad"
-"$host" library|jq -e '.[0].status|startswith("Failed")'
+"$host" library|jq -e '.[0] | (.status|startswith("Failed · The file did not match")) and .repo=="local/model" and .file=="model.rad"'
+[[ $("$host" space) =~ ^[1-9][0-9]*$ ]]
 "$host" queue local/model "$REV" model.rad
 "$host" work
 "$host" library|jq -e '.[0].status=="Verified"'
@@ -47,6 +50,8 @@ yaml=$'memory: {}\nmodels:\n  test:\n    cards: [0]'
 review=$("$host" review "$yaml" "")
 "$host" activate "$yaml" "${review%%$'\n'*}"
 test -f resident
+# Cold loads must outlast the 60 second limit on other engine calls.
+test "$(cat load-limit)" -ge 1800
 if "$host" activate "$yaml" "${review%%$'\n'*}" 2>/dev/null; then exit 1;fi
 cp radiance.yaml expected
 bad="$yaml # reject"
