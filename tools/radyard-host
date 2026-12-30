@@ -117,6 +117,11 @@ library() {
 engine() {
   curl -q -fsS --noproxy '*' --connect-timeout 3 --max-time 60 "$@"
 }
+# A cold load reads the whole model from disk and can take many minutes.
+# The last --max-time wins, so this replaces the limit in engine().
+load_model() {
+  engine --max-time 1800 -X POST "$1/admin/models/$2/load?wait=1" >/dev/null
+}
 reload() {
   local status waiting previous='' count=0
   engine -X POST "$url/admin/reload" >/dev/null || return 1
@@ -132,7 +137,7 @@ reload() {
     waiting=$(jq -er 'select(.status=="loading") | .waiting_for | strings | @uri' "$stage/health") || return 1
     [[ -n $waiting && $waiting != "$previous" && $waiting != . && $waiting != .. ]] || return 1
     previous=$waiting
-    engine -X POST "$url/admin/models/$waiting/load?wait=1" >/dev/null || return 1
+    load_model "$url" "$waiting" || return 1
   done
   return 1
 }
@@ -140,7 +145,7 @@ load_models() {
   local names=$1 base_url=$2 name
   while IFS= read -r name; do
     [[ -n $name && $name != . && $name != .. ]] || return 1
-    engine -X POST "$base_url/admin/models/$name/load?wait=1" >/dev/null || return 1
+    load_model "$base_url" "$name" || return 1
   done <<< "$names"
 }
 activate() {

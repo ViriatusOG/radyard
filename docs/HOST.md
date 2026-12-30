@@ -53,7 +53,7 @@ models:
     max-num-seqs: 8
 ```
 
-The helper runs `radiance --check` and `/admin/reload/check` before a managed change. Review shows the diff and binds confirmation to the old and new file digests. Activation saves one previous file, atomically replaces the managed file, calls reload and checks health. A named, required cold model is loaded before rechecking. Optional on-demand models may remain cold until a request. If reload or health fails, the helper restores the file and retries reload. Check engine state manually after any failure. Do not edit the file concurrently. The backup is not a crash recovery journal.
+The helper runs `radiance --check` and `/admin/reload/check` before a managed change. Review shows the diff and binds confirmation to the old and new file digests. Activation saves one previous file, atomically replaces the managed file, calls reload and checks health. A named, required cold model is loaded before rechecking. Each model load may take up to 30 minutes. Optional on-demand models may remain cold until a request. If reload or health fails, the helper restores the file and retries reload. Check engine state manually after any failure. Do not edit the file concurrently. The backup is not a crash recovery journal.
 
 In **Benchmarks**, select saved single-instance configurations to switch between tests. The key must allow every selected preset name. The last activated configuration stays in place even if a later benchmark fails. Pausing or closing the browser does not undo activation. Run comparisons on an idle server. Export before leaving the page.
 
