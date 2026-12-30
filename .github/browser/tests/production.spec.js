@@ -51,7 +51,7 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
       state = req.url.endsWith('/load?wait=0') ? 'loaded' : 'unloaded'
     }
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ status: 'ok', uptime_s: 38.457514189, models: [{ id: 'demo', state, cards:[0,2], host_bytes: 10485760, host_pinned_bytes: 2097152, drive_bytes: 0 }],
+    res.end(JSON.stringify({ status: 'ok', uptime_s: 38.457514189, models: [{ id: 'demo', state, cards:[0,2], vram_bytes_per_card: 536870912, host_bytes: 10485760, host_pinned_bytes: 2097152, drive_bytes: 0 }],
       cards: [0,1,2].map(card=>({card,name:'Test GPU',vram_bytes:17179869184,used_bytes:1073741824,busy:card === 0 ? 0 : 42,temp_c:card === 2 ? undefined : 31.5})) }))
   }).listen(0, host)
   await once(engine, 'listening')
@@ -211,6 +211,9 @@ esac
     await expect(page.locator('#budget-status')).toHaveText('Within VRAM estimate')
     await expect(page.locator('#budget .vram-bar')).toHaveCount(2)
     await expect(page.locator('#budget-kv')).toHaveText('0.25 GiB')
+    // Half of the 1 GiB in use belongs to the loaded model, which activation replaces.
+    await expect(page.locator('#budget .used').first()).toHaveAttribute('title', 'used · 0.50 GiB')
+    await expect(page.locator('#budget-note')).toContainText('Assumes the models now loaded on these GPUs are replaced.')
 
     await page.getByLabel('Reserve per GPU').fill('96')
     await expect(page.locator('#layout')).toContainText('TP 2')

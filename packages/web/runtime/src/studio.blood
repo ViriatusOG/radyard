@@ -21,6 +21,12 @@ priv fn devices(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>, pic
             let _ = b.attr("data-total", std.text.show(gpu.capacity))
             let _ = b.attr("data-index", std.text.show(gpu.index))
             if gpu.used is .Some(used) { let _ = b.attr("data-used", std.text.show(used)) }
+            // Activating a preset replaces every managed model, so the estimate can reuse this memory.
+            let held: u64 = 0u64
+            for item in snapshot.activity {
+                for pci in item.cards { if pci == gpu.pci { held += item.bytes_per_card } }
+            }
+            let _ = b.attr("data-held", std.text.show(held))
             if gpu.status != "Healthy" { b.raw_trusted(" disabled") }
             b.raw_trusted(">")
         }
@@ -338,9 +344,9 @@ priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api
 </div><aside><div class="panel"><p class="eyebrow">Placement plan</p><h3 id="layout">Choose GPUs</h3><div class="slots" id="slots"></div><p id="capacity"></p></div><div class="panel vram-panel">
 <div class="bar"><h3>VRAM at full context</h3><span id="budget-status" class="badge">Choose GPUs</span></div>
 <div class="vram-totals"><div><small>Estimated load / selected VRAM</small><strong id="budget-total">—</strong></div><div><small>KV cache across selected GPUs</small><strong id="budget-kv">—</strong></div></div>
-<div class="vram-legend"><span class="weights">Weights</span><span class="kv">KV cache</span><span class="runtime">Runtime</span><span class="used">Already used</span><span class="reserve">Reserve</span><span class="free">Free</span></div>
+<div class="vram-legend"><span class="weights">Weights</span><span class="kv">KV cache</span><span class="runtime">Runtime</span><span class="used">Other use</span><span class="reserve">Reserve</span><span class="free">Free</span></div>
 <div id="budget" aria-live="polite"></div><p id="budget-note" class="notice">Select GPUs to see their available memory.</p>
-<details><summary>Estimation assumptions</summary><p>For a verified model, the file size is a starting estimate for weights. Enter measured weights to override it. KV and runtime costs depend on model architecture, cache precision, and engine settings. This estimate assumes an even TP split and full context in every slot.</p><label class="field">Measured weights per instance (GiB)<input type="number" min="0" step="any" id="weights"></label><label class="field">KV per token at selected precision (KiB)<input type="number" min="0" step="any" id="cost"></label><label class="field">Runtime per GPU (MiB)<input type="number" min="0" step="any" id="runtime"></label></details>
+<details><summary>Estimation assumptions</summary><p>For a verified model, the file size is a starting estimate for weights. Enter measured weights to override it. KV and runtime costs depend on model architecture, cache precision, and engine settings. This estimate assumes an even TP split and full context in every slot. Memory held by loaded models counts as available, because activating a preset replaces them.</p><label class="field">Measured weights per instance (GiB)<input type="number" min="0" step="any" id="weights"></label><label class="field">KV per token at selected precision (KiB)<input type="number" min="0" step="any" id="cost"></label><label class="field">Runtime per GPU (MiB)<input type="number" min="0" step="any" id="runtime"></label></details>
 </div><div class="panel">
 <div class="actions"><button formaction="/presets/preview">Preview YAML</button>"#)
     if context.role == "Admin" {

@@ -650,8 +650,9 @@ pub const WORKSPACE_SCRIPT: str = r#"
     const rows = ids.map(id => {
       const card = devices.find(device => device.value === id)
       const capacity = Number(card?.dataset.total) / unit
-      const used = Number(card?.dataset.used) / unit
-      return {label:card ? 'GPU ' + card.dataset.index : id, capacity, used}
+      const inUse = Number(card?.dataset.used) / unit
+      const held = Math.min(inUse, Number(card?.dataset.held ?? 0) / unit)
+      return {label:card ? 'GPU ' + card.dataset.index : id, capacity, used:inUse - held, held}
     })
     const capacityKnown = count > 0 && rows.every(row => row.capacity > 0 && Number.isFinite(row.used))
     const estimateKnown = weights !== null && kv !== null && runtime !== null
@@ -702,6 +703,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
     status.textContent = !count ? 'Choose GPUs' : limiting?.left < 0 ? 'Over VRAM budget'
       : !estimateKnown || !capacityKnown ? 'Partial estimate' : 'Within VRAM estimate'
     const estimateNote = [
+      rows.some(row => row.held > 0) ? 'Assumes the models now loaded on these GPUs are replaced.' : '',
       measured === null && weights !== null ? 'Weights use the verified file size as a proxy.' : '',
       !estimateKnown ? 'Add missing costs under Estimation assumptions for a fit estimate.' : '',
       !capacityKnown && count ? 'Live VRAM is unavailable for some GPUs.' : ''

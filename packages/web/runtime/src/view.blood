@@ -227,7 +227,7 @@ progress { width:100%;accent-color:var(--accent) }
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-hHIcGO2oF0DktLuGt0FCfsyrbD0zvJh/zfhEgXThMN4='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-iCl2UbE1oHnRKagYBja8gXAR+J9CUlhWUVoiP1FPm5w='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
