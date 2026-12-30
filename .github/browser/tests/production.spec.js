@@ -19,6 +19,7 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
 
   const calls = []
   let state = 'unloaded'
+  let kvSample = 4096
   const chats = []
   let candidate = ""
   const engine = createServer(async (req, res) => {
@@ -30,7 +31,7 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     if (req.url.startsWith('/stats?')) {
       res.writeHead(200, { 'Content-Type': 'application/json' })
       res.end(JSON.stringify({
-        model: 'demo', max_num_seqs: 8, kv_bytes_used: 1048576, kv_bytes_total: 4194304,
+        model: 'demo', max_num_seqs: 8, kv_bytes_used: ++kvSample * 1048576, kv_bytes_total: 8388608000,
         waiting: 1, kv_tokens_used: 103, kv_tokens_total: 4096,
         requests: [{slot: 0, state: 'decode', ctx: 103, output: 3, kv_tokens: 103, tps: 20.2, session_id: 'private-test-session'}, {slot: 2, state: 'done', tps: 18.57}],
         experts: {n_units: 20, tiers: [{name: 'VRAM', units: 10, bytes: 10485760}], layer_units: [20], layer_resident: [10]}
@@ -104,6 +105,7 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await expect(page).toHaveURL(/\/setup$/)
     await signIn(true)
     for (const [label, result] of [['Load model', 'Loaded'], ['Unload model', 'Unloaded']]) {
+      await page.getByText('Manage currently configured models').click()
       await page.getByLabel('Configured model').selectOption('demo')
       await page.getByRole('button', { name: label, exact: true }).click()
       await expect(page.getByRole('alert')).toContainText('demo · ' + result)
@@ -116,6 +118,17 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
         await expect(page.locator('#fleet')).toContainText('Expert placement')
         await expect(page.locator('#fleet')).toContainText('KV cache')
         await expect(page.locator('#fleet')).not.toContainText('private-test-session')
+        await page.getByRole('link',{name:'Live sessions'}).click()
+        await expect(page.getByRole('row').filter({hasText:'Generating'})).toHaveCount(1)
+        await expect(page.locator('#model-telemetry')).not.toContainText('private-test-session')
+        const before = await page.locator('#model-sample').getAttribute('data-kv')
+        await expect(page.locator('#model-sample')).not.toHaveAttribute('data-kv',before)
+        await page.getByRole('button',{name:'Pause live updates'}).click()
+        await expect(page.locator('#telemetry-status')).toHaveText('Paused')
+        await page.getByRole('link',{name:'Monitor',exact:true}).click()
+        await expect(page.getByRole('heading',{name:'VRAM and context'})).toBeVisible()
+        await page.getByRole('link',{name:'← Overview'}).click()
+
       }
     }
     expect(calls).toEqual(['/admin/models/demo/load?wait=0', '/admin/models/demo/unload'])
@@ -313,6 +326,11 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await chat('demo')
     await expect(page.getByRole('alert')).toContainText('KeyRevoked')
     expect(chats).toHaveLength(9)
+    await page.getByLabel('Gateway API key').fill('')
+    await page.getByRole('button', { name:'Send through gateway' }).click()
+    await expect(page.locator('.chat-message.assistant pre')).toContainText('Hello <local> user')
+    expect(chats).toHaveLength(10)
+
     expect(chats.slice(0,1)).toEqual([{
       body: { model: 'demo', messages: [{ role: 'user', content: 'Hello' }], stream: false },
       authorization: undefined

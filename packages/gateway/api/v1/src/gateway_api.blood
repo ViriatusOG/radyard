@@ -189,6 +189,7 @@ pub service GatewayService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn migrate() fails { GatewayError }
+    fn proxy_session(request: ProxyRequest, user_id: u64) -> ProxyResponse fails { GatewayError }
     fn proxy(request: ProxyRequest) -> ProxyResponse fails { GatewayError }
     fn next(request_id: str) -> Option<ProxyChunk> fails { GatewayError }
     fn finish(request_id: str) fails { GatewayError }

@@ -91,21 +91,72 @@ pub const WORKSPACE_SCRIPT: str = r#"
     }
   }
   const refresh = get('refresh')
-  if (refresh) {
-    let pending = false
-    setInterval(async () => {
-      if (!refresh.checked || pending || document.hidden) return
+  const monitor = get('model-telemetry')
+  if (refresh || monitor) {
+    const pause = get('telemetry-pause')
+    const status = get(monitor ? 'telemetry-status' : 'overview-telemetry-status')
+    const region = monitor ? 'model-telemetry' : 'fleet'
+    const interval = monitor ? 1000 : 2000
+    let pending = false, paused = false, peak = 0, previous
+    const rates = []
+    function updateSample() {
+      const sample = get('model-sample')
+      if (!sample) return
+      const {kv,output,disk,sampleTime} = sample.dataset
+      if (kv !== undefined) {
+        peak = Math.max(peak, Number(kv))
+        get('telemetry-peak').textContent = (peak / 1048576).toFixed(1) + ' MiB'
+      }
+      if (disk !== undefined && sampleTime !== undefined && previous &&
+          Number(sampleTime) > previous.time && Number(disk) >= previous.bytes && get('telemetry-disk-rate')) {
+        get('telemetry-disk-rate').textContent =
+          ((Number(disk) - previous.bytes) / (Number(sampleTime) - previous.time) * 1000 / 1048576).toFixed(1) + ' MiB/s'
+      }
+      if (disk !== undefined && sampleTime !== undefined) previous = {time:Number(sampleTime),bytes:Number(disk)}
+      const plot = get('telemetry-spark')
+      if (plot && output !== undefined) {
+        rates.push(Number(output))
+        if (rates.length > 40) rates.shift()
+        const ceiling = Math.max(1,...rates)
+        plot.hidden = false
+        for (const value of rates) {
+          const bar = document.createElement('span')
+          bar.style.height = Math.max(3, 100 * value / ceiling) + '%'
+          bar.title = value + ' tok/s'
+          plot.append(bar)
+        }
+      }
+    }
+    async function pollTelemetry() {
+      if (paused || (refresh && !refresh.checked) || pending || document.hidden) return
       pending = true
       try {
-        const response = await fetch('/', {cache:'no-store'})
-        const fleet = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('fleet')
-        if (!fleet) throw Error()
-        get('fleet').replaceWith(fleet)
+        const response = await fetch(monitor ? location.pathname + location.search : '/', {cache:'no-store',redirect:'error'})
+        if (!response.ok) throw Error()
+        const doc = new DOMParser().parseFromString(await response.text(), 'text/html')
+        const replacement = doc.getElementById(region)
+        if (!replacement) throw Error()
+        if (paused || (refresh && !refresh.checked)) return
+        if (get('expert-layers')?.open) replacement.querySelector('#expert-layers')?.setAttribute('open','')
+        get(region).replaceWith(replacement)
+        status.textContent = 'Updated ' + new Date().toLocaleTimeString()
+        updateSample()
       } catch {
-        refresh.checked = false
-        get('fleet').textContent = 'Refresh failed. Reload the page to reconnect.'
+        status.textContent = 'Last sample · reconnecting'
       } finally { pending = false }
-    }, 5000)
+    }
+    if (pause) pause.onclick = () => {
+      paused = !paused
+      pause.textContent = paused ? 'Resume live updates' : 'Pause live updates'
+      status.textContent = paused ? 'Paused' : 'Live'
+      if (!paused) pollTelemetry()
+    }
+    if (refresh) refresh.onchange = () => {
+      status.textContent = refresh.checked ? 'Live' : 'Paused'
+      if (refresh.checked) pollTelemetry()
+    }
+    updateSample()
+    setInterval(pollTelemetry, interval)
   }
   if (get('download-active')) {
     let updating = false

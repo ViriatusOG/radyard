@@ -31,6 +31,106 @@ priv fn commit_keys(mut state: State, keys: Vec<ApiKeyRecord>) needs { KeyStore 
     state.keys = keys.clone()
 }
 
+// Only the composition root can supply an authenticated session actor.
+priv fn proxy_for_actor(state: std.sync.Shared<std.sync.Mutex<State>>, request: radyard.gateway.api.v1.ProxyRequest, actor: Option<u64>) -> radyard.gateway.api.v1.ProxyResponse
+    needs { radyard.gateway.api.v1.ApiKeyHashService, radyard.gateway.api.v1.GatewayTransport, std.sys.Clock }
+    fails { radyard.gateway.api.v1.GatewayError }
+{
+    if request.request_id.is_empty() || request.path.is_empty() { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
+    let key_hash = if actor.is_none() {
+        if request.api_key.is_empty() { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
+        radyard.gateway.api.v1.ApiKeyHashService.hash(request.api_key.clone())?
+    } else { "".clone() }
+    let at_ns = now_ns()
+    std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+        if find_active(st, request.request_id).is_some() { fail radyard.gateway.api.v1.GatewayError.Conflict }
+        let key = if actor is .Some(user_id) {
+            radyard.gateway.api.v1.ApiKey {
+                id: 0u64, user_id, app_name: "Playground", created_at_ns: at_ns, revoked_at_ns: .None,
+                policy: radyard.gateway.api.v1.ApiKeyPolicy { expires_at_ns: .None, allow_all_models: true, allowed_models: [],
+                    requests_per_minute: 0u64, max_concurrent: 0u64, quota: default_quota() },
+            }
+        } else {
+            let .Some(key_index) = find_key_by_hash(st, key_hash) else { fail radyard.gateway.api.v1.GatewayError.InvalidApiKey }
+            st.keys[key_index].key.clone()
+        }
+        if key.revoked_at_ns is .Some(_) { fail radyard.gateway.api.v1.GatewayError.KeyRevoked }
+        if key.policy.expires_at_ns is .Some(expiry) && expiry <= at_ns { fail radyard.gateway.api.v1.GatewayError.KeyExpired }
+        if !valid_route_path(key_route(request.route), request.protocol, request.path) {
+            fail radyard.gateway.api.v1.GatewayError.InvalidInput
+        }
+        if !model_allowed(key.clone(), request.model.clone()) { fail radyard.gateway.api.v1.GatewayError.Forbidden }
+        let request_tokens = estimate_tokens(request.body)
+        let key_requests = key_day_requests(st, key.id, at_ns) + 1u64
+        let key_tokens = key_day_tokens(st, key.id, at_ns) + request_tokens
+        if !quota_allows(key.policy.quota, key_requests, key_tokens) { fail radyard.gateway.api.v1.GatewayError.QuotaExceeded }
+        let user_quota = match find_user_quota(st, key.user_id) {
+            .Some(index) => st.user_quotas[index].quota,
+            .None => default_quota(),
+        }
+        let user_requests = user_day_requests(st, key.user_id, at_ns) + 1u64
+        let user_tokens = user_day_tokens(st, key.user_id, at_ns) + request_tokens
+        if !quota_allows(user_quota, user_requests, user_tokens) { fail radyard.gateway.api.v1.GatewayError.QuotaExceeded }
+        if key.policy.requests_per_minute != 0u64
+            && key_rate_count(st, key.id, at_ns) >= key.policy.requests_per_minute {
+            fail radyard.gateway.api.v1.GatewayError.RateLimited
+        }
+        if key.policy.max_concurrent != 0u64 && active_count(st, key.id) >= key.policy.max_concurrent {
+            fail radyard.gateway.api.v1.GatewayError.ConcurrencyLimited
+        }
+        let usage_id = next_id(mut st)
+        st.usage.push(radyard.gateway.api.v1.UsageRecord {
+            id: usage_id,
+            at_ns,
+            key_id: key.id,
+            user_id: key.user_id,
+            route: request.route,
+            model: request.model.clone(),
+            request_bytes: request.body.len(),
+            response_bytes: 0u64,
+            tokens: request_tokens,
+            prompt: if st.content_storage { .Some(request.body.clone()) } else { .None },
+            response: .None,
+            cancelled: false,
+        })
+        st.active.push(ActiveRequest {
+            request_id: request.request_id.clone(),
+            key_id: key.id,
+            user_id: key.user_id,
+            usage_id,
+        })
+    })
+    let response = try {
+        radyard.gateway.api.v1.GatewayTransport.send(make_upstream(request.clone()))?
+    } catch {
+        err => {
+            std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+                let .Some(index) = find_active(st, request.request_id.clone()) else { return }
+                let usage_id = st.active[index].usage_id
+                let .Some(usage_index) = find_usage(st, usage_id) else { return }
+                st.usage[usage_index].cancelled = true
+                remove_active(mut st, request.request_id.clone())
+            })
+            fail err
+        }
+    }
+    std.sync.Shared.with_mutex<State, radyard.gateway.api.v1.ProxyResponse>(
+        state,
+        |mut st: State| -> radyard.gateway.api.v1.ProxyResponse {
+            let .Some(active_index) = find_active(st, request.request_id.clone()) else {
+                fail radyard.gateway.api.v1.GatewayError.Transport
+            }
+            let usage_id = st.active[active_index].usage_id
+            let .Some(usage_index) = find_usage(st, usage_id) else { fail radyard.gateway.api.v1.GatewayError.Transport }
+            st.usage[usage_index].response_bytes = response_size(response.clone())
+            st.usage[usage_index].tokens = response_tokens(request.body.clone(), response.clone())
+            if st.content_storage { st.usage[usage_index].response = .Some(response.body.clone()) }
+            if response.done { remove_active(mut st, request.request_id.clone()) }
+            response.clone()
+        },
+    )
+}
+
 pub bundle Runtime = { MemoryKeys, StoredRuntime }
 
 pub layer StoredRuntime: radyard.gateway.api.v1.GatewayService,
@@ -299,89 +399,11 @@ pub layer StoredRuntime: radyard.gateway.api.v1.GatewayService,
     }
 
     fn proxy(request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
-        if request.request_id.is_empty() || request.api_key.is_empty() || request.path.is_empty() {
-            fail radyard.gateway.api.v1.GatewayError.InvalidInput
-        }
-        let key_hash = radyard.gateway.api.v1.ApiKeyHashService.hash(request.api_key.clone())?
-        let at_ns = now_ns()
-        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
-            let .Some(key_index) = find_key_by_hash(st, key_hash) else { fail radyard.gateway.api.v1.GatewayError.InvalidApiKey }
-            let key = st.keys[key_index].key.clone()
-            if key.revoked_at_ns is .Some(_) { fail radyard.gateway.api.v1.GatewayError.KeyRevoked }
-            if key.policy.expires_at_ns is .Some(expiry) && expiry <= at_ns { fail radyard.gateway.api.v1.GatewayError.KeyExpired }
-            if !valid_route_path(key_route(request.route), request.protocol, request.path) {
-                fail radyard.gateway.api.v1.GatewayError.InvalidInput
-            }
-            if !model_allowed(key.clone(), request.model.clone()) { fail radyard.gateway.api.v1.GatewayError.Forbidden }
-            let request_tokens = estimate_tokens(request.body)
-            let key_requests = key_day_requests(st, key.id, at_ns) + 1u64
-            let key_tokens = key_day_tokens(st, key.id, at_ns) + request_tokens
-            if !quota_allows(key.policy.quota, key_requests, key_tokens) { fail radyard.gateway.api.v1.GatewayError.QuotaExceeded }
-            let user_quota = match find_user_quota(st, key.user_id) {
-                .Some(index) => st.user_quotas[index].quota,
-                .None => default_quota(),
-            }
-            let user_requests = user_day_requests(st, key.user_id, at_ns) + 1u64
-            let user_tokens = user_day_tokens(st, key.user_id, at_ns) + request_tokens
-            if !quota_allows(user_quota, user_requests, user_tokens) { fail radyard.gateway.api.v1.GatewayError.QuotaExceeded }
-            if key.policy.requests_per_minute != 0u64
-                && key_rate_count(st, key.id, at_ns) >= key.policy.requests_per_minute {
-                fail radyard.gateway.api.v1.GatewayError.RateLimited
-            }
-            if key.policy.max_concurrent != 0u64 && active_count(st, key.id) >= key.policy.max_concurrent {
-                fail radyard.gateway.api.v1.GatewayError.ConcurrencyLimited
-            }
-            let usage_id = next_id(mut st)
-            st.usage.push(radyard.gateway.api.v1.UsageRecord {
-                id: usage_id,
-                at_ns,
-                key_id: key.id,
-                user_id: key.user_id,
-                route: request.route,
-                model: request.model.clone(),
-                request_bytes: request.body.len(),
-                response_bytes: 0u64,
-                tokens: request_tokens,
-                prompt: if st.content_storage { .Some(request.body.clone()) } else { .None },
-                response: .None,
-                cancelled: false,
-            })
-            st.active.push(ActiveRequest {
-                request_id: request.request_id.clone(),
-                key_id: key.id,
-                user_id: key.user_id,
-                usage_id,
-            })
-        })
-        let response = try {
-            radyard.gateway.api.v1.GatewayTransport.send(make_upstream(request.clone()))?
-        } catch {
-            err => {
-                std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
-                    let .Some(index) = find_active(st, request.request_id.clone()) else { return }
-                    let usage_id = st.active[index].usage_id
-                    let .Some(usage_index) = find_usage(st, usage_id) else { return }
-                    st.usage[usage_index].cancelled = true
-                    remove_active(mut st, request.request_id.clone())
-                })
-                fail err
-            }
-        }
-        std.sync.Shared.with_mutex<State, radyard.gateway.api.v1.ProxyResponse>(
-            state,
-            |mut st: State| -> radyard.gateway.api.v1.ProxyResponse {
-                let .Some(active_index) = find_active(st, request.request_id.clone()) else {
-                    fail radyard.gateway.api.v1.GatewayError.Transport
-                }
-                let usage_id = st.active[active_index].usage_id
-                let .Some(usage_index) = find_usage(st, usage_id) else { fail radyard.gateway.api.v1.GatewayError.Transport }
-                st.usage[usage_index].response_bytes = response_size(response.clone())
-                st.usage[usage_index].tokens = response_tokens(request.body.clone(), response.clone())
-                if st.content_storage { st.usage[usage_index].response = .Some(response.body.clone()) }
-                if response.done { remove_active(mut st, request.request_id.clone()) }
-                response.clone()
-            },
-        )
+        proxy_for_actor(state, request, .None)?
+    }
+    fn proxy_session(request: radyard.gateway.api.v1.ProxyRequest, user_id: u64) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        if user_id == 0u64 || !request.api_key.is_empty() { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
+        proxy_for_actor(state, request, .Some(user_id))?
     }
 
     fn next(request_id: str) -> Option<radyard.gateway.api.v1.ProxyChunk> fails { radyard.gateway.api.v1.GatewayError } {

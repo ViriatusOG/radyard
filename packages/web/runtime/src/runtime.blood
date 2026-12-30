@@ -801,7 +801,7 @@ priv fn plugin_install_request_from_pairs(
 priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
     let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
     let path = form_value(query, "return")
-    let valid_paths: Vec<str> = ["/", "/models", "/models?tab=library", "/models?tab=downloads", "/presets", "/benchmarks", "/playground", "/settings", "/settings/users", "/settings/logs", "/connect", "/updates", "/plugins", "/backups", "/restore", "/harnesses"]
+    let valid_paths: Vec<str> = ["/", "/models", "/models?tab=library", "/models?tab=downloads", "/presets", "/benchmarks", "/playground", "/settings", "/settings/users", "/settings/logs", "/connect", "/updates", "/plugins", "/backups", "/restore", "/harnesses", "/monitor"]
     let response = if valid_paths.contains(path) { redirect(path) }
         else { redirect("/settings") }
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
@@ -1578,6 +1578,7 @@ priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Re
                 return http.Response.text(403, "Benchmark access required")
             }
             if !form_bool(pairs, "confirm") { return http.Response.text(400, "Confirmation required") }
+            if form_value(pairs, "api_key").is_empty() { return http.Response.text(400, "A benchmark API key is required") }
         }
         let token = new_token()?
         let request_id: str = "playground-${token}"
@@ -1847,6 +1848,7 @@ priv fn dispatch(req: http.Request) -> http.Response
         79u32 => handle_preset_mutation(req, "check"),
         80u32 => host_request(req, true),
         81u32 => host_request(req, false),
+        82u32 => model_monitor(req),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -1948,6 +1950,7 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("POST", "/presets/check", .ManagePresets),
         protected_route("POST", "/models/public", .ManageModels),
         protected_route("POST", "/presets/managed", .ManagePresets),
+        protected_route("GET", "/monitor", .ReadMetrics),
     ]
 }
 

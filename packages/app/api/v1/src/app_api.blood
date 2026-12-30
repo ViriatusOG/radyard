@@ -240,6 +240,9 @@ pub struct Slot {
     pub state: str = "",
     pub slot: i64 = -1i64,
     pub ctx: u64 = 0u64,
+    pub prompt: Option<u64> = .None,
+    pub cached: Option<u64> = .None,
+    pub kv_blocks: Option<u64> = .None,
     pub kv_tokens: u64 = 0u64,
     pub output: u64 = 0u64,
     pub tps: f64 = 0.0,
@@ -257,7 +260,14 @@ pub struct Experts {
 }
 
 @derive(std.Json)
+pub struct ModelLinkStats { pub ssd_read_bytes: Option<u64> = .None }
+
+@derive(std.Json)
 pub struct ModelStats {
+    pub in_flight: Option<u64> = .None,
+    pub decode_tps: Option<f64> = .None,
+    pub now_ms: Option<u64> = .None,
+    pub link: Option<ModelLinkStats> = .None,
     pub model: str,
     pub kv_bytes_used: Option<f64> = .None,
     pub kv_bytes_total: Option<f64> = .None,

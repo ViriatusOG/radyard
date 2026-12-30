@@ -294,6 +294,9 @@ pub layer FakeGateway: radyard.gateway.api.v1.ApiKeyService, radyard.gateway.api
     fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Volatile }
     fn migrate() fails { radyard.gateway.api.v1.GatewayError } { fail radyard.gateway.api.v1.GatewayError.Unsupported }
 
+    fn proxy_session(request: radyard.gateway.api.v1.ProxyRequest, user_id: u64) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
     fn proxy(
         request: radyard.gateway.api.v1.ProxyRequest,
     ) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {

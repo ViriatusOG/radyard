@@ -198,9 +198,18 @@ progress { width:100%;accent-color:var(--accent) }
 .vram-row .bar {margin-bottom:6px}
 .vram-panel .negative {color:var(--bad)}
 
+.preset-identity {align-items:start}
+.preset-identity .field {align-content:start}
+.telemetry-totals {display:grid;grid-template-columns:repeat(auto-fit,minmax(110px,1fr));gap:12px}
+.telemetry-totals > div {display:grid;align-content:start;gap:4px;padding:10px;background:var(--panel-2);border-radius:10px}
+.telemetry-totals strong {font-size:1.3rem}
+.live-requests small {display:block;color:var(--muted)}
+.telemetry-spark {height:36px;display:flex;gap:3px;align-items:end;margin-bottom:14px}
+.telemetry-spark span {min-width:3px;flex:1;background:var(--accent);border-radius:2px 2px 0 0}
+
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-7+1+PxxNk9u+/8C3pcMRh2slsGOVO+qD8TZAeoSvnFQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-Szy6I+LKB64kNVEOti9JgZqgOxzpSa9KsI4cxOAEuR8='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -329,7 +338,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     b.raw_trusted(">")
     b.text(if context.theme == "dark" { "☀" } else { "☾" })
     b.raw_trusted("</a><nav aria-label=\"Primary navigation\">")
-    let primary: str = if active == "/presets" || active == "/benchmarks" { "/models" }
+    let primary: str = if active == "/presets" || active == "/benchmarks" || active == "/monitor" { "/models" }
         else if active == "/" || active == "/models" || active == "/playground" || active == "" { active }
         else { "/settings" }
     push_nav_link(mut b, primary, "/", "Overview")
@@ -423,7 +432,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
         .Dashboard => {
             dashboard_presets(mut b, context)
             if !radyard.app.api.v1.AppApi.authorize(context.session_token, .LoadModels, .None).allowed { return }
-            b.raw_trusted("<div class=\"panel\"><h3>Model controls</h3><p class=\"muted\">Load prepares a configured model to answer requests and uses GPU memory. Unload frees its memory. The model stays in your library.</p><form method=\"post\" action=\"/models/load\">")
+            b.raw_trusted("<details class=\"panel\"><summary>Manage currently configured models</summary><p class=\"muted\">Start or stop a model already configured in Radiance. This keeps its preset and GPU placement. Use the saved preset picker above to switch configurations.</p><form method=\"post\" action=\"/models/load\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class='field'>Configured model<select name='model' id='configured-model' required><option value=''>Choose a configured model</option>")
             if radyard.app.api.v1.AppApi.fleet() is .Some(fleet) {
@@ -436,7 +445,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                     b.raw_trusted("</option>")
                 }
             }
-            b.raw_trusted("</select></label><div class=\"actions\"><button type=\"submit\">Load model</button><button type=\"submit\" formaction=\"/models/unload\">Unload model</button></div></form></div>")
+            b.raw_trusted("</select></label><div class=\"actions\"><button type=\"submit\">Load model</button><button type=\"submit\" formaction=\"/models/unload\">Unload model</button></div></form></details>")
         },
         .Models => {
             let manage = radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageModels, .None).allowed
@@ -716,7 +725,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                     b.raw_trusted("></option>")
                 }
             }
-            b.raw_trusted(r#"</datalist><label class="field">Gateway API key<input type="password" name="api_key" autocomplete="off" required></label><label class="field wide">Prompt<textarea name="prompt" rows="4" required></textarea></label></div><div class="actions"><button type="submit" class="primary">Send through gateway</button><button type="button" id="chat-clear" hidden>Clear messages</button></div><p id="chat-progress" role="status"></p></form></section><aside class="panel"><h2>Connection</h2><p>Use a key that allows the selected model. Messages and keys entered here stay in this browser tab until you leave.</p>"#)
+            b.raw_trusted(r#"</datalist><label class="field">Gateway API key (optional)<input type="password" name="api_key" autocomplete="off"></label><label class="field wide">Prompt<textarea name="prompt" rows="4" required></textarea></label></div><div class="actions"><button type="submit" class="primary">Send through gateway</button><button type="button" id="chat-clear" hidden>Clear messages</button></div><p id="chat-progress" role="status"></p></form></section><aside class="panel"><h2>Connection</h2><p>Your signed-in account can use its allowed models. Enter a key only if you want to use that key’s model scope and limits.</p>"#)
             if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUsers, .None).allowed {
                 b.raw_trusted("<a href='/connect'>Manage API keys →</a>")
             }
@@ -755,11 +764,7 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
         b.raw_trusted("</nav>")
     }
     if page is .Dashboard {
-        b.raw_trusted("<div class='bar'><h2>Live model activity</h2><div class='actions'>")
-        if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
-            b.raw_trusted("<a class='button' href='/settings/logs'>Engine logs</a>")
-        }
-        b.raw_trusted("<label><input id='refresh' type='checkbox'> Refresh every 5s</label></div></div><div class='workspace'><div>")
+        b.raw_trusted("<div class='bar'><h2>Live model activity</h2><span class='badge' id='overview-telemetry-status'>Live</span></div><div class='workspace'><div>")
         inspector(mut b, context.session_token, radyard.app.api.v1.AppApi.fleet(), radyard.app.api.v1.AppApi.authorize(context.session_token, .ReadMetrics, .None).allowed)
         b.raw_trusted("</div><div>")
     }
@@ -773,8 +778,15 @@ pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, 
     }
     push_workspace_forms(mut b, page, context, model)
     if page is .Dashboard { b.raw_trusted("</div></div>") }
-    if context.advanced || model.status is .Simulated {
+    if page is .Dashboard || context.advanced || model.status is .Simulated {
         b.raw_trusted("<details class='panel'><summary>Diagnostics</summary>")
+        if page is .Dashboard {
+            b.raw_trusted("<div class='actions'><label><input id='refresh' type='checkbox' checked> Update live activity automatically</label>")
+            if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
+                b.raw_trusted("<a class='button' href='/settings/logs'>Engine logs</a>")
+            }
+            b.raw_trusted("</div><p class='muted'>Refresh updates GPU usage, request slots and KV cache while this tab is visible. Turn it off to freeze the display.</p>")
+        }
     b.raw_trusted("<p>")
     b.text(status_text(model.status))
     b.raw_trusted(" · ")

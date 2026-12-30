@@ -162,7 +162,12 @@ priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.
             let _ = b.attr("data-select", item.model)
             b.raw_trusted(">Configure preset</a><a class='button' href='/playground' data-model")
             let _ = b.attr("data-select", item.model)
-            b.raw_trusted(">Open playground</a></div></article>")
+            b.raw_trusted(">Open playground</a>")
+            if metrics {
+                monitor_link(mut b,item.model,false)
+                monitor_link(mut b,item.model,true)
+            }
+            b.raw_trusted("</div></article>")
         }
     }
     b.raw_trusted("</div>")
@@ -260,7 +265,7 @@ priv fn preset_models(mut b: html.Buffer, context: PageContext, fleet: Option<ra
 priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
     host_options(mut b, context, false)
     saved_choices(mut b)
-    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid">"#)
+    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid preset-identity">"#)
     let fleet = radyard.app.api.v1.AppApi.fleet()
     preset_models(mut b, context, fleet)
     b.raw_trusted(r#"<label class="field">Preset name<input name="name" placeholder="Team coding" required><small id="preset-name-note">Spaces become hyphens in the model ID.</small></label></div></div>

@@ -217,6 +217,14 @@ test "fake gateway enforces key and user daily quotas" {
             err => fail err,
         }
         assert user_rejected
+        let session_rejected = try {
+            let _ = radyard.gateway.api.v1.GatewayService.proxy_session(request("", "session-quota", .Some("model-a".clone())),6u64)?
+            false
+        } catch {
+            radyard.gateway.api.v1.GatewayError.QuotaExceeded => true,
+            err => fail err,
+        }
+        assert session_rejected
     }
 }
 
