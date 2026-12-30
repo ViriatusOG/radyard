@@ -2259,13 +2259,13 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageModels, .None).allowed { fail .Forbidden }
         HostBridge.run("queue", [repo.clone(), commit.clone(), file.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
     }
-    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str) -> str fails { radyard.app.api.v1.AuthError } {
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { radyard.app.api.v1.AuthError } {
         let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
         if !(session.role is .Admin) { fail .Forbidden }
         let preset = radyard.presets.api.v1.PresetService.get_preset(model, name) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
         if preset.version != version { fail .InvalidInput }
         let yaml = preview_yaml(model, name, app_preset_settings(preset.settings)) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
-        let action: str = if expected.is_empty() { "review" } else { "activate" }
+        let action: str = if expected.is_empty() { "review" } else if load { "activate-load" } else { "activate" }
         HostBridge.run(action, [yaml, expected.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
     }
     fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } {

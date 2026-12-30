@@ -263,22 +263,21 @@ priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api
     b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid">"#)
     let fleet = radyard.app.api.v1.AppApi.fleet()
     preset_models(mut b, context, fleet)
-    b.raw_trusted(r#"<label class="field">Preset name<input name="name" placeholder="Team coding" required></label></div></div>
+    b.raw_trusted(r#"<label class="field">Preset name<input name="name" placeholder="Team coding" required><small id="preset-name-note">Spaces become hyphens in the model ID.</small></label></div></div>
 <div class="panel"><h3>GPU placement</h3>"#)
     push_hidden_csrf(mut b, context.csrf_token)
     devices(mut b, fleet, true)
     b.raw_trusted(r#"<div class="field-grid">
 
 <label class="field">Deployment<select name="placement"><option value="split">One instance across selected GPUs</option><option value="copies">One replica per GPU</option></select></label>
-<p id="placement-help" class="muted wide"></p>
-<details class="wide" id="gpu-order"><summary>Advanced GPU order</summary><p>GPU selection fills this field automatically. Edit the order here only if you need to control which GPU is first.</p><label class="field">PCI addresses in placement order<input name="cards" placeholder="0000:01:00.0, 0000:03:00.0"></label></details>
 <label class="field">Tensor parallelism<select name="tensor_parallel_width"><option value="auto">Auto from selection</option><option value="1">TP 1</option><option value="2">TP 2</option><option value="3">TP 3</option><option value="4">TP 4</option><option value="8">TP 8</option></select></label>
-</div></div>
+</div><p id="placement-help" class="muted"></p>
+<details id="gpu-order"><summary>Advanced GPU order</summary><p>GPU selection fills this field automatically. Edit the order here only if you need to control which GPU is first.</p><label class="field">PCI addresses in placement order<input name="cards" placeholder="0000:01:00.0, 0000:03:00.0"></label></details></div>
 <div class="panel"><h3>Context &amp; concurrency</h3><div class="field-grid">
 <label class="field">Context per session<input type="number" min="1" name="context_length" value="8192" required></label>
 <label class="field">Concurrent slots per instance<input type="number" min="1" name="slots" value="8" required></label>
 <label class="field">KV cache precision<select name="kv"><option>bf16</option><option selected>i8</option><option>i6r</option><option>i4r</option><option>fp8</option></select></label>
-<label class="field">Reserve per GPU (MiB)<input type="number" min="96" name="reserve_mib" required value="256" list="reserves"><datalist id="reserves"><option>96</option><option>128</option><option>256</option><option>512</option><option>1024</option><option>2048</option></datalist></label>
+<label class="field">Reserve per GPU (MiB)<input type="number" min="96" name="reserve_mib" required value="256" inputmode="numeric"></label>
 </div></div>
 <details class="panel"><summary>Sampling &amp; lifecycle</summary><div class="field-grid">
 <label class="field">Temperature<input type="number" min="0" step="any" name="temp" value="0.7" required></label>

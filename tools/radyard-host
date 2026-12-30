@@ -106,6 +106,13 @@ reload() {
   done
   return 1
 }
+load_models() {
+  local names=$1 base_url=$2 name
+  while IFS= read -r name; do
+    [[ -n $name && $name != . && $name != .. ]] || return 1
+    engine -X POST "$base_url/admin/models/$name/load?wait=1" >/dev/null || return 1
+  done <<< "$names"
+}
 activate() {
   local config=${RADYARD_MANAGED_CONFIG:?} url=${RADIANCE_URL:-http://127.0.0.1:8000}
   local marker='# radyard-managed-fleet' mode=$1 yaml=$2 expected=$3 bin=${RADYARD_RADIANCE_BIN:?}
@@ -126,8 +133,9 @@ activate() {
       jq -er '.models | select(type=="array" and length>0) | join(", ")'
     return
   fi
-  engine --data-binary "@$stage/radiance.yaml" "$url/admin/reload/check" |
-    jq -e '.models | type=="array" and length>0' >/dev/null
+  local candidate_models
+  candidate_models=$(engine --data-binary "@$stage/radiance.yaml" "$url/admin/reload/check" |
+    jq -er '.models | select(type=="array" and length>0) | map(@uri) | .[]')
   if [[ $mode == review ]]; then
     printf '%s %s\n' "$current" "$next"
     sed '1,/^# radyard-managed-fleet$/d' "$config" > "$stage/before"
@@ -140,7 +148,7 @@ activate() {
   [[ $(sha "$stage/before") == "$current" ]] || die 'Configuration changed'
   mv "$stage/before" "$config.previous"
   mv "$stage/radiance.yaml" "$config"
-  if ! reload; then
+  if ! reload || { [[ $mode == activate-load ]] && ! load_models "$candidate_models" "$url"; }; then
     cp -p "$config.previous" "$stage/restore"
     mv "$stage/restore" "$config"
     reload || die 'Rollback reload failed, check engine'
@@ -273,6 +281,6 @@ case $1 in
   transfer) transfer "$2" ;;
   library) library ;;
   cpu) cpu ;;
-  check|review|activate) lock config; (activate "$1" "$2" "$3") ;;
+  check|review|activate|activate-load) lock config; (activate "$1" "$2" "$3") ;;
   *) die 'Unknown action' ;;
 esac

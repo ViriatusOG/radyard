@@ -152,8 +152,8 @@ pub const WORKSPACE_SCRIPT: str = r#"
     }
   }
   const selectedPresets = () => Array.from(document.querySelectorAll('#managed input:checked'),node=>({...node.dataset}))
-  async function deployRequest(preset, expected='') {
-    const body = new URLSearchParams({...preset,expected,csrf_token:document.querySelector('[name=csrf_token]').value})
+  async function deployRequest(preset, expected='', load=false) {
+    const body = new URLSearchParams({...preset,expected,load:String(load),csrf_token:document.querySelector('[name=csrf_token]').value})
     const res = await fetch('/presets/managed',{method:'POST',body,redirect:'error'})
     if (!res.ok) throw Error('Managed operation failed. Check the host settings, version, GPU mapping and engine logs before retrying.')
     return (await res.text()).trim()
@@ -172,17 +172,30 @@ pub const WORKSPACE_SCRIPT: str = r#"
     if (steps.length && !confirm('Replace the managed fleet in this order? The last configuration stays active. Changes compared with the current file:\n\n'+steps.map(step=>step.item.name+' v'+step.item.version+'\n'+step.diff).join('\n\n'))) throw Error('Cancelled before activation.')
     return steps
   }
-  async function activate(step) {
-    if ((await deployRequest(step.item,step.expected)) !== step.to) throw Error('Unexpected activation response. Check fleet state.')
-    get('deploy-status').textContent = 'Active configuration · '+step.item.name+' v'+step.item.version
+  async function activate(step, load=false) {
+    if ((await deployRequest(step.item,step.expected,load)) !== step.to) throw Error('Unexpected activation response. Check fleet state.')
+    get('deploy-status').textContent = (load ? 'Loaded · ' : 'Active configuration · ')+step.item.name+' v'+step.item.version
   }
   if (get('deploy')) get('deploy').onclick = async event => {
     const button = event.currentTarget
     button.disabled = true
     try {
-      const [step] = await reviewPlan(selectedPresets())
-      if (!step) throw Error('Select a saved preset first.')
-      await activate(step)
+      const picker = get('overview-preset')
+      const item = picker?.selectedOptions[0]
+      const choices = picker ? (item?.value ? [{...item.dataset}] : []) : selectedPresets()
+      if (!choices.length) throw Error('Select a saved preset first.')
+      get('deploy-status').textContent = 'Checking preset…'
+      const [step] = await reviewPlan(choices)
+      get('deploy-status').textContent = picker ? 'Loading model…' : 'Activating preset…'
+      await activate(step, Boolean(picker))
+      if (picker) {
+        const response = await fetch('/', {cache:'no-store',redirect:'error'})
+        const overview = new DOMParser().parseFromString(await response.text(),'text/html')
+        for (const id of ['fleet','configured-model']) {
+          const replacement = overview.getElementById(id)
+          if (replacement) get(id)?.replaceWith(replacement)
+        }
+      }
     } catch (err) { get('deploy-status').textContent = err.message }
     finally { button.disabled = false }
   }
@@ -441,6 +454,11 @@ pub const WORKSPACE_SCRIPT: str = r#"
     setInterval(() => { if (live && !document.hidden) refresh() },4000)
     return
   }
+  const returnDraft = document.querySelector('[data-return-draft]')
+  if (returnDraft && document.referrer && new URL(document.referrer).origin === location.origin
+      && new URL(document.referrer).pathname === '/presets') {
+    returnDraft.onclick = event => { event.preventDefault(); history.back() }
+  }
   const form = get('studio')
   if (!form) return
   const fields = form.elements
@@ -451,6 +469,12 @@ pub const WORKSPACE_SCRIPT: str = r#"
   const gib = value => (value / 1024).toFixed(2) + ' GiB'
   let revision = 0
   function update(event) {
+    const enteredName = fields.name.value.trim()
+    const modelId = enteredName.replace(/ +/g,'-')
+    fields.name.setCustomValidity(modelId && /[^A-Za-z0-9_.:\-]/.test(modelId)
+      ? 'Use letters, numbers, spaces, hyphens, underscores, dots or colons.' : '')
+    get('preset-name-note').textContent = modelId && modelId !== enteredName
+      ? 'Model ID · ' + modelId : 'Spaces become hyphens in the model ID.'
     revision++
     get('preview').hidden = true
     if (event?.target.hasAttribute('data-device')) {

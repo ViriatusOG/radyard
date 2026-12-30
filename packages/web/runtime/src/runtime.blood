@@ -593,7 +593,10 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
         }
     }
     let model = form_value(pairs, "model")
-    let name = form_value(pairs, "name")
+    let name = form_value(pairs, "name").trim()
+    let words: Vec<str> = []
+    for word in name.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    let name = std.text.join(words, "-")
     let settings = preset_settings_from_pairs(pairs)
     if operation == "preview" || operation == "check" {
         let yaml = radyard.app.api.v1.AppApi.preview(model, name, settings) catch {
@@ -612,7 +615,20 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
             try radyard.app.api.v1.AppApi.create_preset(model.clone(), name.clone(), settings.clone())
         return match outcome {
             .Ok(preset) => saved_preset(context, preset, "Preset created"),
-            .Err(error) => render_message(presets_error_status(error), context, "Preset creation failed", std.text.show(error)),
+                        .Err(error) => {
+                let b = html.Buffer.with_capacity(512)
+                b.raw_trusted("<section class='panel'><h1>Could not save preset</h1><p role='alert'>")
+                let detail: str = match error {
+                    .InvalidName => "Enter a name with letters, numbers, spaces, hyphens, underscores, dots or colons.",
+                    .DuplicatePreset => "A preset with this name already exists for this model. Edit it or use a different name.",
+                    .InvalidModel => "Select an existing model from the list.",
+                    .InvalidSettings => "Check GPU selection, context, slots and reserve before saving.",
+                    _ => "Radyard could not save this preset. Return to the editor and try again.",
+                }
+                b.text(detail)
+                b.raw_trusted("</p><a class='button' href='/presets' data-return-draft>Back to preset editor</a></section>")
+                render_page(presets_error_status(error), context, "/presets", "Could not save preset", b.finish())
+            },
         }
     } else if operation == "update" {
         let outcome: Result<radyard.app.api.v1.Preset, radyard.app.api.v1.PresetError> =

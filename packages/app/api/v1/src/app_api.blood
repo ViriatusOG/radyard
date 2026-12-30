@@ -546,7 +546,7 @@ pub service AppApi {
     fn host_cpu(token: str) -> str fails { AuthError }
     fn host_library(token: str) -> str fails { AuthError }
     fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { AuthError }
-    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str) -> str fails { AuthError }
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { AuthError }
     fn check_candidate(token: str, yaml: str) -> str fails { AuthError }
     fn save_log_policy(token: str, policy: LogPolicy) fails { AuthError }
     fn access_log(token: str) -> Vec<ViewRow> fails { AuthError }

@@ -200,7 +200,7 @@ progress { width:100%;accent-color:var(--accent) }
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-dSdV9gNYAVkcBFD67WCOdm+QR++Cgxmr27rJct3gVUc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-7+1+PxxNk9u+/8C3pcMRh2slsGOVO+qD8TZAeoSvnFQ='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -421,10 +421,22 @@ priv fn push_rows_table(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel)
 priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: PageContext, model: radyard.app.api.v1.ViewModel) needs { radyard.app.api.v1.AppApi } {
     match page {
         .Dashboard => {
+            dashboard_presets(mut b, context)
             if !radyard.app.api.v1.AppApi.authorize(context.session_token, .LoadModels, .None).allowed { return }
             b.raw_trusted("<div class=\"panel\"><h3>Model controls</h3><p class=\"muted\">Load prepares a configured model to answer requests and uses GPU memory. Unload frees its memory. The model stays in your library.</p><form method=\"post\" action=\"/models/load\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Radiance model ID<input name=\"model\" required autocomplete=\"off\"></label><div class=\"actions\"><button type=\"submit\">Load model</button><button type=\"submit\" formaction=\"/models/unload\">Unload model</button></div></form></div>")
+            b.raw_trusted("<label class='field'>Configured model<select name='model' id='configured-model' required><option value=''>Choose a configured model</option>")
+            if radyard.app.api.v1.AppApi.fleet() is .Some(fleet) {
+                for item in fleet.activity {
+                    if !radyard.app.api.v1.AppApi.authorize(context.session_token, .LoadModels, .Some(item.model.clone())).allowed { continue }
+                    b.raw_trusted("<option")
+                    let _ = b.attr("value", item.model)
+                    b.raw_trusted(">")
+                    b.text("${item.model} · ${item.status}")
+                    b.raw_trusted("</option>")
+                }
+            }
+            b.raw_trusted("</select></label><div class=\"actions\"><button type=\"submit\">Load model</button><button type=\"submit\" formaction=\"/models/unload\">Unload model</button></div></form></div>")
         },
         .Models => {
             let manage = radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageModels, .None).allowed
