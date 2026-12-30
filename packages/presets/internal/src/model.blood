@@ -1,5 +1,6 @@
 namespace radyard.presets.internal
 
+@derive(std.Json)
 priv struct PresetRecord {
     priv current: radyard.presets.api.v1.Preset,
     priv history: Vec<radyard.presets.api.v1.PresetVersion>,
@@ -7,6 +8,7 @@ priv struct PresetRecord {
 
 /// Volatile state shared by the runtime and deterministic fake. No SQL or host adapter is
 /// implied by this type; durable migration remains an explicit runtime capability.
+@derive(std.Json)
 pub struct PresetState {
     priv records: Vec<PresetRecord> = [],
 }
@@ -80,7 +82,7 @@ pub fn presets_get(
 pub fn presets_list(state: PresetState, model: str) -> Vec<radyard.presets.api.v1.Preset> {
     let out: Vec<radyard.presets.api.v1.Preset> = []
     for record in state.records {
-        if record.current.model == model { out.push(record.current.clone()) }
+        if model.is_empty() || record.current.model == model { out.push(record.current.clone()) }
     }
     out
 }

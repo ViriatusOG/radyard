@@ -277,3 +277,28 @@ test "failed account write never publishes the new administrator" {
         assert radyard.auth.api.v1.AuthService.setup_status() is .Required
     }
 }
+
+test "workspace assignments are admin only and reject ambiguous directories" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let admin = setup_admin()?
+        let user = radyard.auth.api.v1.AuthService.create_user(admin.session_token,
+            radyard.auth.api.v1.CreateUserRequest { username: "member", password: "example", role: .User })?
+        let login = radyard.auth.api.v1.AuthService.login("member", "example")?
+        for path in ["/", "../project", "/srv/../etc", "/srv//project", "/srv/./dir"] {
+            let rejected = try {
+                radyard.auth.api.v1.AuthService.assign_root(admin.session_token, user.id, path.clone())?
+                false
+            } catch { radyard.auth.api.v1.AuthError.InvalidInput => true, err => fail err }
+            assert rejected
+        }
+        radyard.auth.api.v1.AuthService.assign_root(admin.session_token, user.id, "/srv/project")?
+        let denied = try {
+            radyard.auth.api.v1.AuthService.assign_root(login.session_token, user.id, "/etc")?
+            false
+        } catch { radyard.auth.api.v1.AuthError.Forbidden => true, err => fail err }
+        assert denied
+        assert radyard.auth.api.v1.AuthService.workspace_root(login.session_token, user.id)? == "/srv/project"
+        radyard.auth.api.v1.AuthService.assign_root(admin.session_token, user.id, "")?
+        assert radyard.auth.api.v1.AuthService.workspace_root(login.session_token, user.id)?.is_empty()
+    }
+}

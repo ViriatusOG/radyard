@@ -17,7 +17,8 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 71u64
+        assert routes.len() == 82u64
+        assert routes[73].permission == .Some(.ManageUsers)
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
         assert routes[24].path == "/restore/rollback" && routes[24].permission == .Some(.ManageRestores)
@@ -159,6 +160,10 @@ test "model and preset mutations preserve CSRF permissions and honest labels" {
         assert applied.status == 200u16 && body_text(applied).contains("Preset apply") && body_text(applied).contains("HotReload")
         let validated = http.call(.Post, "/presets/validate", admin_headers(), "csrf_token=csrf-probe&yaml=models:%20%7B%7D")
         assert validated.status == 200u16 && body_text(validated).contains("Preset validation") && body_text(validated).contains("Valid")
+        assert http.call(.Post, "/models/public", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+        assert http.call(.Post, "/presets/managed", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+        assert http.call(.Post, "/presets/managed", admin_headers(), "csrf_token=wrong").status == 403u16
+        assert http.call(.Post, "/harnesses/start", viewer_headers(), "csrf_token=viewer-csrf&adapter=isolated-upi").status == 403u16
         let denied_download = http.call(.Post, "/models/download", viewer_headers(), "csrf_token=viewer-csrf")
         assert denied_download.status == 403u16
         let denied_preset = http.call(.Post, "/presets/create", viewer_headers(), "csrf_token=viewer-csrf")
@@ -195,6 +200,12 @@ test "Phase 7 routes preserve CSRF permissions and honest labels" {
         assert http.call(.Post, "/benchmarks/runs", admin_headers(), "csrf_token=wrong").status == 403u16
         let benchmark_mutation = http.call(.Post, "/benchmarks/runs", admin_headers(), "csrf_token=csrf-probe")
         assert benchmark_mutation.status == 503u16 && body_text(benchmark_mutation).contains("Unsupported")
+
+        assert http.call(.Get, "/settings/logs", viewer_headers()).status == 403u16
+        assert http.call(.Get, "/settings/logs/data", viewer_headers()).status == 403u16
+        assert http.call(.Post, "/settings/logs", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+        assert http.call(.Post, "/settings/logs", admin_headers(), "csrf_token=wrong").status == 403u16
+        assert body_text(http.call(.Get, "/settings/logs", admin_headers())).contains("Preview support report")
 
         let harnesses = http.call(.Get, "/harnesses", admin_headers())
         assert harnesses.status == 200u16
@@ -288,5 +299,17 @@ test "model controls require a model, CSRF and permission" {
         assert missing.status == 400u16
         let invalid = http.call(.Post, "/models/load", admin_headers(), "csrf_token=wrong&model=demo")
         assert invalid.status == 403u16
+    }
+}
+
+test "settings and candidate previews require access and CSRF" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        assert http.call(.Get, "/settings/users", viewer_headers()).status == 403u16
+        assert http.call(.Post, "/settings/users", admin_headers(), "csrf_token=wrong").status == 403u16
+        assert http.call(.Post, "/presets/preview", viewer_headers(), "csrf_token=viewer-csrf").status == 403u16
+        assert http.call(.Post, "/presets/preview", admin_headers(), "csrf_token=wrong").status == 403u16
+        let page = body_text(http.call(.Get, "/presets", admin_headers()))
+        assert page.contains("Reserve per GPU") && page.contains("Concurrent slots")
+        assert page.contains("Independent copies")
     }
 }

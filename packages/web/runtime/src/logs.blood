@@ -1,0 +1,103 @@
+namespace radyard.web.runtime
+
+priv fn handle_logs(req: http.Request, operation: str) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let context = match authorize_request(req, .ViewEngineLogs) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if operation == "policy" {
+        let pairs = form_pairs(req)
+        if context.role != "Admin" || !session_csrf_ok(req, context, pairs) {
+            return render_message(403, context, "Access denied", "Administrator and valid CSRF token required.")
+        }
+        let policy = radyard.app.api.v1.LogPolicy {
+            level: form_value(pairs, "level"), days: form_u64(pairs, "days", 0u64), mib: form_u64(pairs, "mib", 0u64),
+        }
+        radyard.app.api.v1.AppApi.save_log_policy(context.session_token, policy) catch {
+            e => return render_message(400, context, "Log policy unavailable", std.text.show(e)),
+        }
+        return redirect("/settings/logs")
+    }
+    let query = http.Form.parse(std.bytes.to_str(req.query()) ?? "")
+    let before = form_u64(query, "before", 0u64)
+    let page = radyard.app.api.v1.AppApi.engine_logs(context.session_token, before) catch {
+        _ => return render_message(403, context, "Access denied", "Log access is restricted."),
+    }
+    if operation == "data" {
+        return http.Response.text(200, std.json.encode(page)).with_header("Cache-Control", "private, no-store")
+    }
+    render_logs(context, page.policy).with_header("Cache-Control", "private, no-store")
+}
+
+priv fn render_logs(context: PageContext, policy: radyard.app.api.v1.LogPolicy) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let b = html.Buffer.with_capacity(4096)
+    b.raw_trusted(r#"<section id="engine-logs">
+<p class="eyebrow">Settings / System</p>
+<div class="bar"><h1>Engine logs</h1><div class="actions"><span id="log-live" class="badge">Connecting…</span><button id="log-pause">Pause</button></div></div>
+<div class="log-grid"><div class="panel log-list">
+<div class="log-tools">
+<input type="search" id="log-search" aria-label="Search logs" placeholder="Search messages, GPU, model…">
+<select id="log-level" aria-label="Severity"><option value="">All levels</option><option value="ERROR">Errors</option><option value="WARN">Warnings</option><option value="INFO">Info</option></select>
+<select id="log-source" aria-label="Component"><option value="">All components</option><option>loader</option><option>memory</option><option>scheduler</option><option>gateway</option><option>engine</option></select>
+</div>
+<div class="log-tools"><label><input type="checkbox" id="log-all"> Select page</label><small id="log-total"></small></div>
+<div id="log-lines"></div>
+<div class="log-tools"><button id="log-prev" disabled>← Older</button><button id="log-next" disabled>Newer →</button><button class="primary" id="log-copy" disabled>Copy filtered</button></div>
+</div>
+<aside class="panel"><h3>Latest error</h3><p id="log-error">Checking…</p>
+<button id="log-context" disabled>Show surrounding lines</button><hr>
+<h3>Copy for support</h3><p class="muted">Sensitive lines are filtered during capture. Review the excerpt for private data before sharing.</p>
+<label class="field">Include saved configuration<select id="log-preset"><option value="">Logs only</option>"#)
+    if radyard.app.api.v1.AppApi.authorize(context.session_token, .ReadPresets, .None).allowed {
+        for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
+            let s = preset.settings
+            let placement = if s.replicas { "Independent copies".clone() } else { "TP ${s.tensor_parallel_width}" }
+            let devices = std.text.join(s.cards, ", ")
+            b.raw_trusted("<option")
+            let _ = b.attr("value", "Saved preset ${preset.name} v${preset.version} · ${placement} · ${devices} · ${s.context_length} tokens × ${s.slots} slots · KV ${s.kv_dtype} · ${s.vram_headroom_bytes / 1048576u64} MiB reserve per GPU")
+            b.raw_trusted(">")
+            b.text("${preset.name} v${preset.version}")
+            b.raw_trusted("</option>")
+        }
+    }
+    b.raw_trusted(r#"</select></label><p id="log-config"></p><button id="log-report" disabled>Preview support report</button>
+<p role="status" id="log-status"></p><hr>
+<small>UTC capture time · Filters apply to loaded history. Selecting lines pauses the live view.</small></aside></div>
+<div class="panel" id="log-review" hidden><div class="bar"><h3>Review excerpt</h3><button id="log-close">Close</button></div>
+<textarea rows="10" id="log-text" aria-label="Editable log excerpt" spellcheck="false"></textarea><div class="log-tools"><small id="log-feedback" role="status"></small><button class="primary" id="log-final">Copy text</button></div></div>"#)
+    if context.role == "Admin" {
+        b.raw_trusted(r#"<details class="panel"><summary>Log capture &amp; retention · Admin</summary>
+<p>Pipe engine output into Radyard capture mode on the server. Retention applies to captured segments. The original engine or system journal has its own policy.</p>
+<pre>journalctl -u radiance.service -f -n 0 -o cat | RADYARD_CAPTURE_LOGS=1 radyard-server</pre>
+<p>Use the same private RADYARD_DATA_DIR as the web server. Capture time uses the collector clock. Lower limits can expire older segments immediately.</p>
+<form method="post" action="/settings/logs" class="actions">"#)
+        push_hidden_csrf(mut b, context.csrf_token)
+        b.raw_trusted("<label class='field'>Minimum level<select name='level'>")
+        for level in ["INFO", "WARN", "ERROR"] {
+            b.raw_trusted("<option")
+            if policy.level == level { b.raw_trusted(" selected") }
+            b.raw_trusted(">")
+            b.text(level)
+            b.raw_trusted("</option>")
+        }
+        b.raw_trusted("</select></label><label class='field'>Retention (days)<select name='days'>")
+        for n in [1u64, 7u64, 30u64] {
+            b.raw_trusted("<option")
+            if policy.days == n { b.raw_trusted(" selected") }
+            b.raw_trusted(">")
+            b.text(std.text.show(n))
+            b.raw_trusted("</option>")
+        }
+        b.raw_trusted("</select></label><label class='field'>Storage limit (MiB)<select name='mib'>")
+        for n in [100u64, 500u64, 1024u64] {
+            b.raw_trusted("<option")
+            if policy.mib == n { b.raw_trusted(" selected") }
+            b.raw_trusted(">")
+            b.text(std.text.show(n))
+            b.raw_trusted("</option>")
+        }
+        b.raw_trusted("</select></label><button>Save log policy</button></form></details>")
+    }
+    b.raw_trusted("</section>")
+    render_page(200, context, "/settings", "Engine logs", b.finish())
+}

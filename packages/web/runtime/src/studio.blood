@@ -1,0 +1,299 @@
+namespace radyard.web.runtime
+
+priv fn bytes_label(n: u64) -> str {
+    let tenths = n / 107_374_182u64
+    if tenths == 0u64 { return "${n / 1_048_576u64} MiB" }
+    "${tenths / 10u64}.${tenths % 10u64} GiB"
+}
+
+priv fn devices(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>, picker: bool) {
+    let .Some(snapshot) = fleet else {
+        b.raw_trusted("<p class='muted'>Radiance inventory unavailable. Check the engine connection and PCI mapping.</p>")
+        return
+    }
+    if snapshot.devices.is_empty() { b.raw_trusted("<p>No GPUs reported.</p>") }
+    b.raw_trusted("<div class='devices'>")
+    for gpu in snapshot.devices {
+        b.raw_trusted("<label class='device'>")
+        if picker {
+            b.raw_trusted("<input type='checkbox' data-device")
+            let _ = b.attr("value", gpu.pci)
+            let _ = b.attr("data-total", std.text.show(gpu.capacity))
+            if gpu.used is .Some(used) { let _ = b.attr("data-used", std.text.show(used)) }
+            if gpu.status != "Healthy" { b.raw_trusted(" disabled") }
+            b.raw_trusted(">")
+        }
+        b.raw_trusted("<strong>")
+        b.text("GPU ${gpu.index} · ${gpu.name}")
+        b.raw_trusted("</strong><small>")
+        b.text("${gpu.pci} · ${gpu.status}")
+        b.raw_trusted("</small>")
+        if gpu.used is .Some(used) && gpu.capacity > 0u64 {
+            b.raw_trusted("<progress aria-label='VRAM used'")
+            let _ = b.attr("value", std.text.show(used))
+            let _ = b.attr("max", std.text.show(gpu.capacity))
+            b.raw_trusted("></progress>")
+            b.text("${bytes_label(used)} / ${bytes_label(gpu.capacity)}")
+        } else { b.text("VRAM usage unknown") }
+        if gpu.temperature is .Some(temp) { b.text(" · ${temp} °C") }
+        if gpu.utilization is .Some(busy) { b.text(" · ${busy}% busy") }
+        b.raw_trusted("</label>")
+    }
+    b.raw_trusted("</div>")
+}
+
+priv fn meter(mut b: html.Buffer, label: str, used: u64, total: u64, bytes: bool) {
+    b.raw_trusted("<div class='bar'><span>")
+    b.text(label)
+    b.raw_trusted("</span><strong>")
+    if bytes { b.text("${bytes_label(used)} / ${bytes_label(total)}") }
+    else { b.text("${used} / ${total}") }
+    b.raw_trusted("</strong>")
+    if total > 0u64 {
+        b.raw_trusted("<progress")
+        let _ = b.attr("aria-label", label)
+        let _ = b.attr("value", std.text.show(used))
+        let _ = b.attr("max", std.text.show(total))
+        b.raw_trusted("></progress>")
+    }
+    b.raw_trusted("</div>")
+}
+
+priv fn memory_panel(mut b: html.Buffer, stats: radyard.app.api.v1.ModelStats) {
+    if stats.kv_bytes_used is .Some(used) && stats.kv_bytes_total is .Some(total) {
+        meter(mut b, "KV cache", used.to_u64(), total.to_u64(), true)
+    }
+    if stats.kv_tokens_used is .Some(used) && stats.kv_tokens_total is .Some(total) {
+        meter(mut b, "KV tokens", used, total, false)
+    }
+    if stats.experts is .Some(experts) {
+        b.raw_trusted("<h3>Expert placement</h3>")
+        for tier in experts.tiers {
+            meter(mut b, "${tier.name} · ${bytes_label(tier.bytes)}", tier.units, experts.n_units, false)
+        }
+        if !experts.layer_units.is_empty() && experts.layer_units.len() == experts.layer_resident.len() {
+            b.raw_trusted("<details><summary>Resident experts by layer</summary>")
+            for i in 0u64..experts.layer_units.len() {
+                meter(mut b, "Layer ${i}", experts.layer_resident[i], experts.layer_units[i], false)
+            }
+            b.raw_trusted("</details>")
+        }
+    }
+    if stats.max_num_seqs is .Some(limit) {
+        b.raw_trusted("<h3>")
+        b.text("${limit} concurrent slots")
+        b.raw_trusted("</h3><div class='slots'>")
+        for i in 0u64..limit {
+            if i >= 64u64 { break }
+            let busy = false
+            for request in stats.requests { if request.slot >= 0i64 && request.slot.to_u64() == i && request.state != "done" && request.state != "cancelled" && request.state != "failed" { busy = true } }
+            if busy { b.raw_trusted("<span class='busy'>● ") } else { b.raw_trusted("<span>") }
+            b.text(std.text.show(i))
+            b.raw_trusted("</span>")
+        }
+        b.raw_trusted("</div>")
+    }
+    if !stats.requests.is_empty() {
+        b.raw_trusted("<div class='table-wrap'><table><thead><tr><th>Slot</th><th>State</th><th>Context</th><th>KV tokens</th><th>Output</th><th>tok/s</th></tr></thead><tbody>")
+        for request in stats.requests {
+            b.raw_trusted("<tr><td>")
+            if request.slot < 0i64 { b.text("—") } else { b.text(std.text.show(request.slot)) }
+            b.raw_trusted("</td><td>")
+            b.text(request.state)
+            b.raw_trusted("</td><td>")
+            b.text(std.text.show(request.ctx))
+            b.raw_trusted("</td><td>")
+            b.text(std.text.show(request.kv_tokens))
+            b.raw_trusted("</td><td>")
+            b.text(std.text.show(request.output))
+            b.raw_trusted("</td><td>")
+            let rate = (request.tps * 10.0 + 0.5).to_u64()
+            b.text("${rate / 10u64}.${rate % 10u64}")
+            b.raw_trusted("</td></tr>")
+        }
+        b.raw_trusted("</tbody></table></div>")
+    }
+}
+
+priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.v1.Fleet>, metrics: bool) needs { radyard.app.api.v1.AppApi } {
+    b.raw_trusted("<div id='fleet'><div class='panel'><h3>GPU memory</h3>")
+    devices(mut b, fleet, false)
+    if metrics {
+        let cpu = radyard.app.api.v1.AppApi.host_cpu(token) catch { _ => "".clone() }
+        if !cpu.is_empty() { b.raw_trusted("<p>")
+            b.text(cpu)
+            b.raw_trusted("</p>") }
+    }
+    b.raw_trusted("</div>")
+    if fleet is .Some(snapshot) {
+        for item in snapshot.activity {
+            b.raw_trusted("<article class='panel'><div class='bar'><h3>")
+            b.text(item.model)
+            b.raw_trusted("</h3><span class='badge'>")
+            b.text(item.status)
+            b.raw_trusted("</span></div><p>")
+            if item.bytes_per_card > 0u64 { b.text("${bytes_label(item.bytes_per_card)} per GPU · ") }
+            b.text(std.text.join(item.cards, " + "))
+            b.raw_trusted("</p><strong>")
+            b.text("${item.requests} in flight")
+            b.raw_trusted("</strong>")
+            let stats: Option<radyard.app.api.v1.ModelStats> = if metrics && item.status == "Loaded" {
+                radyard.app.api.v1.AppApi.activity_stats(item.model.clone())
+            } else { .None }
+            let waiting = item.waiting
+            if stats is .Some(data) && data.waiting.is_some() { waiting = data.waiting }
+            if waiting is .Some(n) { b.text(" · ${n} queued") }
+            b.raw_trusted("<p class='muted'>")
+            if item.host is .Some(n) { b.text("RAM ${bytes_label(n)} · ") }
+            if item.pinned is .Some(n) { b.text("Pinned RAM ${bytes_label(n)} · ") }
+            if item.drive is .Some(n) { b.text("Disk ${bytes_label(n)} · ") }
+            b.text("CPU shared by the engine")
+            b.raw_trusted("</p>")
+            if stats is .Some(data) { memory_panel(mut b, data) }
+            else if item.status == "Loaded" { b.raw_trusted("<p class='muted'>No detailed statistics available.</p>") }
+            b.raw_trusted("<div class='actions'><a class='button' href='/presets' data-model")
+            let _ = b.attr("data-select", item.model)
+            b.raw_trusted(">Configure preset</a><a class='button' href='/playground' data-model")
+            let _ = b.attr("data-select", item.model)
+            b.raw_trusted(">Open playground</a></div></article>")
+        }
+    }
+    b.raw_trusted("</div>")
+}
+
+priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
+    let presets = radyard.app.api.v1.AppApi.list_presets("".clone())
+    if presets.is_empty() { return }
+    b.raw_trusted("<div class='panel'><h3>Saved presets</h3>")
+    for preset in presets {
+        let s = preset.settings
+        b.raw_trusted("<div class='bar'><strong>")
+        b.text("${preset.name} · v${preset.version}")
+        b.raw_trusted("</strong><small>")
+        b.text("${preset.model} · TP ${s.tensor_parallel_width} · ${s.slots} slots · ${s.kv_dtype}")
+        b.raw_trusted("</small><button type='button' data-load")
+        let _ = b.attr("data-model", preset.model)
+        let _ = b.attr("data-name", preset.name)
+        let _ = b.attr("data-expected_version", std.text.show(preset.version))
+        let _ = b.attr("data-expected_raw_yaml", preset.raw_yaml)
+        let _ = b.attr("data-cards", std.text.join(s.cards, ", "))
+        let _ = b.attr("data-placement", if s.replicas { "copies" } else { "split" })
+        let _ = b.attr("data-slots", std.text.show(s.slots))
+        let _ = b.attr("data-kv", s.kv_dtype)
+        let _ = b.attr("data-context_length", std.text.show(s.context_length))
+        let _ = b.attr("data-reserve_mib", std.text.show(s.vram_headroom_bytes / 1_048_576u64))
+        let _ = b.attr("data-temp", std.text.show(s.sampling.temperature ?? 1.0))
+        let _ = b.attr("data-top_p", std.text.show(s.sampling.top_p ?? 1.0))
+        if s.sampling.max_tokens is .Some(limit) { let _ = b.attr("data-max_tokens", std.text.show(limit)) }
+        if s.parking.unload_after_idle_seconds is .Some(idle) { let _ = b.attr("data-idle", std.text.show(idle)) }
+        if s.parking.keep_pinned { let _ = b.attr("data-pin", "on") }
+        if s.parking.load_at_startup { let _ = b.attr("data-preload", "on") }
+        if s.drafter.model is .Some(draft) {
+            let _ = b.attr("data-drafter", draft)
+            let _ = b.attr("data-speculative", std.text.show(s.drafter.speculative_tokens))
+        }
+        let flags: Vec<str> = []
+        for flag in s.engine_flags {
+            let value = match flag.value {
+                .Text(t) => t.clone(),
+                .Number(n) => std.text.show(n),
+                .Boolean(x) => std.text.show(x),
+            }
+            flags.push("${flag.key}=${value}")
+        }
+        let _ = b.attr("data-flags", std.text.join(flags, "\n"))
+        b.raw_trusted(">Edit preset</button></div>")
+    }
+    b.raw_trusted("</div>")
+}
+
+priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
+    host_options(mut b, context, false)
+    saved_choices(mut b)
+    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid"><label class="field">Model<input name="model" placeholder="/models/model.rad" required></label><label class="field">Preset name<input name="name" placeholder="Team coding" required></label></div></div>
+<div class="panel"><h3>GPU placement</h3>"#)
+    push_hidden_csrf(mut b, context.csrf_token)
+    devices(mut b, radyard.app.api.v1.AppApi.fleet(), true)
+    b.raw_trusted(r#"<div class="field-grid">
+<label class="field wide">PCI addresses in placement order<input name="cards" required placeholder="0000:01:00.0, 0000:03:00.0"></label>
+<label class="field">Deployment<select name="placement"><option value="split">Split one model</option><option value="copies">Independent copies</option></select></label>
+<label class="field">Tensor parallelism<select name="tensor_parallel_width"><option value="auto">Auto from selection</option><option value="1">TP 1</option><option value="2">TP 2</option><option value="3">TP 3</option><option value="4">TP 4</option><option value="8">TP 8</option></select></label>
+</div></div>
+<div class="panel"><h3>Context &amp; concurrency</h3><div class="field-grid">
+<label class="field">Context per session<input type="number" min="1" name="context_length" value="8192" required></label>
+<label class="field">Concurrent slots per instance<input type="number" min="1" name="slots" value="8" required></label>
+<label class="field">KV cache precision<select name="kv"><option>bf16</option><option selected>i8</option><option>i6r</option><option>i4r</option><option>fp8</option></select></label>
+<label class="field">Reserve per GPU (MiB)<input type="number" min="96" name="reserve_mib" required value="256" list="reserves"><datalist id="reserves"><option>96</option><option>128</option><option>256</option><option>512</option><option>1024</option><option>2048</option></datalist></label>
+</div></div>
+<details class="panel"><summary>Sampling &amp; lifecycle</summary><div class="field-grid">
+<label class="field">Temperature<input type="number" min="0" step="any" name="temp" value="0.7" required></label>
+<label class="field">Top P<input type="number" min="0" max="1" step="any" name="top_p" value="0.95" required></label>
+<input type="hidden" name="max_tokens"><small>Reply limits are set per request.</small>
+<label class="field">Unload after idle seconds<input type="number" min="1" name="idle" value="900"></label>
+<label><input type="checkbox" name="preload"> Load at startup</label><label><input type="checkbox" name="pin"> Keep pinned</label>
+<label class="field">Draft model<input name="drafter"></label><label class="field">Speculative tokens<input type="number" name="speculative" min="1" value="4"></label></div></details>
+<details class="panel"><summary>Extra engine flags</summary><p>One option per line. Supported keys are tp-wire, prefix-cache-mib and max-num-batched-tokens.</p><label class="field">Flags<textarea name="flags" placeholder="tp-wire=exact&#10;max-num-batched-tokens=2048"></textarea></label></details>
+</div><aside><div class="panel"><p class="eyebrow">Placement plan</p><h3 id="layout">Choose GPUs</h3><div class="slots" id="slots"></div><p id="capacity"></p><div id="budget" aria-live="polite"></div>
+<details><summary>Estimate memory</summary><p>Enter measured values for this model. Estimates assume even distribution.</p><label class="field">Weights per instance (GiB)<input type="number" min="0" step="any" id="weights"></label><label class="field">KV per token at selected precision (KiB)<input type="number" min="0" step="any" id="cost"></label><label class="field">Runtime per GPU (MiB)<input type="number" min="0" id="runtime"></label></details>
+<div class="actions"><button formaction="/presets/preview">Preview YAML</button>"#)
+    if context.role == "Admin" {
+        b.raw_trusted(r#"<button formaction="/presets/check" title="Test this preset as a standalone configuration without applying it">Check with Radiance</button>"#)
+    }
+    b.raw_trusted(r#"<button class="primary">Create preset</button></div>
+<small>Saved presets keep PCI addresses. Preview uses numeric card IDs when every selected GPU is available. Verify model compatibility before loading.</small><pre id="preview" hidden></pre></div>
+<details class="panel"><summary>Update saved version</summary><label class="field">Expected version<input name="expected_version" value="1" type="number" min="1"></label><label class="field">Expected raw YAML<textarea name="expected_raw_yaml"></textarea></label><div class="actions"><button formaction="/presets/update">Update preset</button></div></details></aside></div></form>"#)
+}
+
+priv fn saved_preset(context: PageContext, preset: radyard.app.api.v1.Preset, title: str) -> http.Response
+    needs { radyard.app.api.v1.AppApi }
+{
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted("<section><h1>")
+    b.text(title)
+    b.raw_trusted("</h1><div class='panel'><h3>")
+    b.text("${preset.name} · v${preset.version}")
+    b.raw_trusted("</h3><p>")
+    b.text("${preset.model} · ${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}")
+    b.raw_trusted("</p><pre>")
+    b.text(preset.raw_yaml)
+    b.raw_trusted("</pre><div class='actions'><a class='button' href='/presets'>Preset editor</a>")
+    if !preset.settings.replicas {
+        b.raw_trusted("<a class='button' href='/benchmarks'")
+        let _ = b.attr("data-bench", preset.model)
+        let _ = b.attr("data-name", preset.name)
+        let _ = b.attr("data-version", std.text.show(preset.version))
+        let _ = b.attr("data-slots", std.text.show(preset.settings.slots))
+        let _ = b.attr("data-cards", std.text.join(preset.settings.cards, ", "))
+        b.raw_trusted(">Benchmark this preset</a>")
+    }
+    b.raw_trusted("</div></div></section>")
+    render_page(200, context, "/presets", title, b.finish())
+}
+
+priv fn comparison_page(context: PageContext, comparison: radyard.app.api.v1.BenchmarkComparison) -> http.Response {
+    let b = html.Buffer.with_capacity(2048)
+    b.raw_trusted("<section><h1>Benchmark comparison</h1><div class='panel'><h3>")
+    b.text("${comparison.left_preset.name} vs ${comparison.right_preset.name}")
+    b.raw_trusted("</h3>")
+    for warning in comparison.warnings {
+        b.raw_trusted("<p class='notice'>")
+        b.text(warning)
+        b.raw_trusted("</p>")
+    }
+    b.raw_trusted("<div class='table-wrap'><table><thead><tr><th>Metric</th><th>Baseline</th><th>Candidate</th><th>Change</th><th>Noise</th></tr></thead><tbody>")
+    for row in comparison.rows {
+        b.raw_trusted("<tr><td>")
+        b.text("${std.text.show(row.phase)} · ${row.metric}")
+        b.raw_trusted("</td><td>")
+        b.text(std.text.show(row.left_value))
+        b.raw_trusted("</td><td>")
+        b.text(std.text.show(row.right_value))
+        b.raw_trusted("</td><td>")
+        b.text("${row.relative_delta_percent}%")
+        b.raw_trusted("</td><td>")
+        b.text(std.text.show(row.label))
+        b.raw_trusted("</td></tr>")
+    }
+    b.raw_trusted("</tbody></table></div><a href='/benchmarks'>Back to benchmarks</a></div></section>")
+    render_page(200, context, "/benchmarks", "Benchmark comparison", b.finish())
+}

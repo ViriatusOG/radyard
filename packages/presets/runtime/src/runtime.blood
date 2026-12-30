@@ -34,13 +34,64 @@ priv fn validate_with_adapter(candidate_yaml: str) -> radyard.presets.api.v1.Val
 
 /// Volatile domain runtime. The adapter is injected at the composition root; this layer does
 /// not claim a live `radiance --check`, HTTP reload, restart, or durable database operation.
-pub layer Runtime: radyard.presets.api.v1.PresetService
-    needs { radyard.presets.api.v1.RadiancePresetAdapter } {
-    let state: std.sync.Mutex<radyard.presets.internal.PresetState> =
-        std.sync.Mutex.new(radyard.presets.internal.presets_state_new())
+pub service PresetStore {
+    fn read_state() -> Option<str>
+    fn persistence() -> radyard.presets.api.v1.PersistenceStatus
+    fn save_state(data: str) -> bool
+}
 
-    fn status() -> radyard.presets.api.v1.OperationStatus { .Simulated }
+priv layer VolatileStore: PresetStore {
+    fn read_state() -> Option<str> { .None }
     fn persistence() -> radyard.presets.api.v1.PersistenceStatus { .Volatile }
+    fn save_state(data: str) -> bool { true }
+}
+
+priv fn load_saved() -> radyard.presets.internal.PresetState needs { PresetStore }
+    fails { radyard.presets.api.v1.PresetError }
+{
+    if PresetStore.read_state() is .Some(data) {
+        let state = std.json.decode<radyard.presets.internal.PresetState>(data) ?? fail radyard.presets.api.v1.PresetError.InvalidImport
+        for preset in radyard.presets.internal.presets_list(state, "".clone()) {
+            if radyard.presets.api.v1.validate_settings(preset.settings).is_err() {
+                fail radyard.presets.api.v1.PresetError.InvalidImport
+            }
+        }
+        return state
+    }
+    radyard.presets.internal.presets_state_new()
+}
+
+priv fn state_mutex(initial: radyard.presets.internal.PresetState) -> std.sync.Mutex<radyard.presets.internal.PresetState> {
+    std.sync.Mutex.new(initial.clone())
+}
+
+// Commit the new snapshot before exposing it to readers. A write failure
+// must leave both the visible version and the optimistic edit guard intact.
+priv fn commit_change(
+    mut state: radyard.presets.internal.PresetState,
+    move candidate: radyard.presets.internal.PresetState,
+    change: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError>,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> needs { PresetStore } {
+    if change.is_ok() {
+        if PresetStore.persistence() is .Durable && !PresetStore.save_state(std.json.encode(candidate)) {
+            return .Err(radyard.presets.api.v1.PresetError.PersistenceUnsupported)
+        }
+        state = candidate
+    }
+    change.clone()
+}
+
+pub layer StoredRuntime: radyard.presets.api.v1.PresetService
+    needs { radyard.presets.api.v1.RadiancePresetAdapter, PresetStore }
+    fails { radyard.presets.api.v1.PresetError } {
+    let initial: radyard.presets.internal.PresetState = load_saved()?
+    let state: std.sync.Mutex<radyard.presets.internal.PresetState> =
+        state_mutex(initial)
+
+    fn status() -> radyard.presets.api.v1.OperationStatus {
+        if PresetStore.persistence() is .Durable { .Ready } else { .Simulated }
+    }
+    fn persistence() -> radyard.presets.api.v1.PersistenceStatus { PresetStore.persistence() }
     fn migrate() fails { radyard.presets.api.v1.PresetError } {
         fail radyard.presets.api.v1.PresetError.PersistenceUnsupported
     }
@@ -52,7 +103,9 @@ pub layer Runtime: radyard.presets.api.v1.PresetService
     ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
         let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
             state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
-                radyard.presets.internal.presets_create(mut st, model, name, settings)
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_create(mut candidate, model, name, settings)
+                commit_change(mut st, move candidate, change)
             })
         result?
     }
@@ -83,9 +136,11 @@ pub layer Runtime: radyard.presets.api.v1.PresetService
     ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
         let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
             state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
-                radyard.presets.internal.presets_update(
-                    mut st, model, name, expected_version, expected_raw_yaml, settings,
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_update(
+                    mut candidate, model, name, expected_version, expected_raw_yaml, settings,
                 )
+                commit_change(mut st, move candidate, change)
             })
         result?
     }
@@ -99,9 +154,11 @@ pub layer Runtime: radyard.presets.api.v1.PresetService
     ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
         let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
             state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
-                radyard.presets.internal.presets_hand_edit(
-                    mut st, model, name, expected_version, raw_yaml, settings,
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_hand_edit(
+                    mut candidate, model, name, expected_version, raw_yaml, settings,
                 )
+                commit_change(mut st, move candidate, change)
             })
         result?
     }
@@ -114,9 +171,11 @@ pub layer Runtime: radyard.presets.api.v1.PresetService
     ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
         let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
             state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
-                radyard.presets.internal.presets_clone(
-                    mut st, source_model, source_name, target_model, target_name,
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_clone(
+                    mut candidate, source_model, source_name, target_model, target_name,
                 )
+                commit_change(mut st, move candidate, change)
             })
         result?
     }
@@ -152,7 +211,9 @@ pub layer Runtime: radyard.presets.api.v1.PresetService
     ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
         let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
             state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
-                radyard.presets.internal.presets_import(mut st, import)
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_import(mut candidate, import)
+                commit_change(mut st, move candidate, change)
             })
         result?
     }
@@ -221,9 +282,11 @@ pub layer Runtime: radyard.presets.api.v1.PresetService
         }
         let updated_result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
             state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
-                radyard.presets.internal.presets_update(
-                    mut st, model, name, expected_version, expected_raw_yaml, settings,
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_update(
+                    mut candidate, model, name, expected_version, expected_raw_yaml, settings,
                 )
+                commit_change(mut st, move candidate, change)
             })
         let updated = updated_result?
         radyard.presets.api.v1.ApplyResult {
@@ -275,4 +338,6 @@ priv layer UnsupportedRadianceAdapter: radyard.presets.api.v1.RadiancePresetAdap
     }
 }
 
+pub bundle Runtime = { VolatileStore, StoredRuntime }
 pub bundle RuntimeWithoutEngine = { Runtime, UnsupportedRadianceAdapter }
+pub bundle SavedPresets = { StoredRuntime, UnsupportedRadianceAdapter }

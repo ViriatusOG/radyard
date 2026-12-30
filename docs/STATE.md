@@ -1,10 +1,24 @@
 # Radyard project state
 
-Last updated: 2026-12-29
+Last updated: 2026-12-30
 
 ## Current phase
 
-The local integration on `next` includes upstream packaging checkpoint `6f70886`, file-backed accounts, model controls, single-turn chat and the Playwright suite. Local verification passed 187 Blood tests and a Chrome run with a stub Radiance service and the installed preflight. Native AMD validation and hosted CI remain pending. This is a pre-release integration state, not production approval. Durable initialization checkpoint `48f58b60595968ec6d2763c413b7f003e49171db` and tag `v0.1.0-next.10+48f58b6`, Phase 7 checkpoint `8330ec701aed36aa387adb72e3e44de8f8651440`, and the Option B design remain approved by the user. The native Blood spike commit `503fdf0a4da293164a253af5737c35bdd399e58b` is published on `ViriatusOG/radyard-sqlite-restore`.
+The local integration on `next` includes upstream packaging checkpoint `6f70886`, file-backed accounts, model controls, single-turn chat and the Playwright suite. Local verification passed 191 Blood tests and Chrome tests. Native HIP, Radiance, both isolated adapters and a live browser comparison were exercised on one Ubuntu 26.10 AMD host. Hosted CI remains pending. This is a pre-release integration state, not production approval. Durable initialization checkpoint `48f58b60595968ec6d2763c413b7f003e49171db` and tag `v0.1.0-next.10+48f58b6`, Phase 7 checkpoint `8330ec701aed36aa387adb72e3e44de8f8651440`, and the Option B design remain approved by the user. The native Blood spike commit `503fdf0a4da293164a253af5737c35bdd399e58b` is published on `ViriatusOG/radyard-sqlite-restore`.
+
+## Workspace integration on next
+
+Four primary destinations now cover Overview, Models, Playground and Settings. The web layer uses server-rendered HTML and one hash-pinned progressive enhancement script. Changes to the raw script in `interactions.blood` require updating the SHA-256 CSP entry in `view.blood`, including the script's leading and trailing newlines.
+
+Account records include optional workspace roots. Existing account files without roots remain readable. Preset snapshots include edit history and are written separately in the private data directory. Both stores write a temporary file and rename it. One server must own each data directory. Account sessions, access events and gateway keys remain process-local.
+
+Public repository search was exercised against Hugging Face. Runtime counters come from Radiance 2.14 fleet and model statistics. Chrome exercises the local gateway, simulated engine responses, settings, harness selection, saved presets, benchmark timing and narrow layouts. The standard browser suite uses offline Hub mode.
+
+Engine logs use an optional stdin collector with segmented storage. The UI supports permissioned viewing, search, clipboard excerpts and admin retention. The preset editor can check standalone candidates with Radiance. The benchmark UI can sweep concurrency against the running model and export measurements.
+
+The optional [Linux host integration](HOST.md) adds digest-verified public single-file downloads, a managed fleet diff and rollback, sequential preset benchmarks, engine process CPU and RSS, and isolated one-shot tasks. The isolated bridge uses a static Go helper. Native checks used Radiance v2.14.0 commit 9de96b5faed138c869a36611e8f269d229454c4c, HIP 7.15.0-0000000, a Radeon RX 9070 XT and two Radeon AI PRO R9700 boards. All three ran a checked HIP kernel. The worker verified MiniCPM5 2B IQ8R. The browser compared TP1 to TP2 on the R9700s with 96 MiB reserve. Eight simultaneous requests reached decode slots 0 through 7 and all completed. Both harnesses answered through the UI. These are functional checks, not a performance baseline.
+
+Known limits include exact CPU attribution within a shared engine, plugin compatibility across architectures, gated and sharded downloads, streaming external gateway keys, persistent harness sessions and production isolation hardening. Only the specific loaded model and its required kernel and architecture plugins were validated.
 
 ## Repository rules
 

@@ -6,7 +6,7 @@ test "presets api v1 simulated contract and explicit persistence" {
         assert PresetService.persistence() is .Volatile
         let schema = PresetService.schema()
         assert schema.api_version == 1u64
-        assert schema.fields.len() == 19u64
+        assert schema.fields.len() == 23u64
     }
 }
 
@@ -24,4 +24,32 @@ test "presets api v1 default requires explicit card selection" {
     assert validate_settings(settings).is_err()
     let yaml = generate_preset_yaml("/models/fake.rad", "fake", settings)
     assert yaml.contains("cards: []")
+}
+
+test "placement validates reserve, unique devices, replicas and extra options" {
+    let s = PresetSettings.default()
+    s.cards = ["0000:01:00.0", "0000:03:00.0"]
+    s.tensor_parallel_width = 2u64
+    s.kv_dtype = "i8"
+    s.engine_flags = [PluginOption { key: "tp-wire", value: .Text("exact") }]
+    assert validate_settings(s).is_ok()
+    let yaml = generate_preset_yaml("model", "team", s)
+    assert yaml.contains("gpu-headroom-mib: 96")
+    assert yaml.contains("tp: 2")
+    assert yaml.contains("max-num-seqs: 8")
+    assert yaml.contains("tp-wire")
+    s.vram_headroom_bytes = 95u64 * 1_048_576u64
+    assert validate_settings(s).is_err()
+    s.vram_headroom_bytes = 96u64 * 1_048_576u64
+    s.replicas = true
+    assert validate_settings(s).is_err()
+    s.tensor_parallel_width = 1u64
+    assert validate_settings(s).is_ok()
+    let copies = generate_preset_yaml("model", "team", s)
+    assert copies.contains("team-1") && copies.contains("team-2")
+    s.engine_flags.push(PluginOption { key: "tp", value: .Number(3u64) })
+    assert validate_settings(s).is_err()
+    s.engine_flags = []
+    s.cards = ["gpu0", "gpu0"]
+    assert validate_settings(s).is_err()
 }

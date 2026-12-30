@@ -58,6 +58,7 @@ priv struct LoginAttempt {
 priv struct State {
     users: Vec<UserRecord>,
     grants: Vec<GrantRecord>,
+    roots: Vec<WorkspaceRoot>,
     sessions: Vec<SessionRecord>,
     setup_tokens: Vec<SetupRecord>,
     audit: Vec<AuditRecord>,
@@ -82,6 +83,7 @@ priv fn empty_state() -> State {
     State {
         users: [],
         grants: [],
+        roots: [],
         sessions: [],
         setup_tokens: [],
         audit: [],

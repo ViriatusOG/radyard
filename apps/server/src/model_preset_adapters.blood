@@ -482,7 +482,15 @@ pub fn app_preset_settings(
             value: app_plugin_value(option.value),
         })
     }
+    let flags: Vec<radyard.app.api.v1.PluginOption> = []
+    for flag in settings.engine_flags.clone() {
+        flags.push(radyard.app.api.v1.PluginOption { key: flag.key.clone(), value: app_plugin_value(flag.value) })
+    }
     radyard.app.api.v1.PresetSettings {
+        slots: settings.slots,
+        kv_dtype: settings.kv_dtype.clone(),
+        replicas: settings.replicas,
+        engine_flags: flags,
         context_length: settings.context_length,
         tensor_parallel_width: settings.tensor_parallel_width,
         cards: settings.cards.clone(),
@@ -504,7 +512,15 @@ pub fn domain_preset_settings(
             value: domain_plugin_value(option.value),
         })
     }
+    let flags: Vec<radyard.presets.api.v1.PluginOption> = []
+    for flag in settings.engine_flags.clone() {
+        flags.push(radyard.presets.api.v1.PluginOption { key: flag.key.clone(), value: domain_plugin_value(flag.value) })
+    }
     radyard.presets.api.v1.PresetSettings {
+        slots: settings.slots,
+        kv_dtype: settings.kv_dtype.clone(),
+        replicas: settings.replicas,
+        engine_flags: flags,
         context_length: settings.context_length,
         tensor_parallel_width: settings.tensor_parallel_width,
         cards: settings.cards.clone(),
@@ -706,11 +722,10 @@ pub fn append_preset_view_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
         "Preset schema",
         "api_version=${schema.api_version}; fields=${schema.fields.len()}; live Radiance validation is adapter-dependent",
     ))
-    // PresetService is deliberately model-scoped. An empty filter is honest and
-    // does not invent a global inventory that the domain API cannot provide.
+    // An empty model filter lists every saved preset.
     let presets = radyard.presets.api.v1.PresetService.list_presets("".clone())
     if presets.is_empty() {
-        rows.push(server_view_row("Preset list", "model filter required; use the create/update forms"))
+        rows.push(server_view_row("Preset list", "No saved presets yet"))
     }
     for preset in presets {
         let mapped = app_preset(preset)

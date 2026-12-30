@@ -1,0 +1,62 @@
+namespace radyard.server
+
+@derive(std.Json)
+priv struct HubFile { rfilename: str, size: Option<u64> = .None }
+
+@derive(std.Json)
+priv struct HubRepo {
+    id: str,
+    sha: str = "",
+    tags: Vec<str> = [],
+    siblings: Vec<HubFile> = [],
+}
+
+priv fn query_component(value: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for byte in std.bytes.of_str(value) {
+        out.push_byte('%')
+        out.push_hex(byte.to_u64(), 2, .Upper)
+    }
+    out.to_str() ?? "".clone()
+}
+
+priv fn public_search(query: radyard.models.api.v1.SearchQuery) -> Vec<radyard.models.api.v1.ModelSearchResult>
+    needs { http.Client } fails { radyard.models.api.v1.ModelsError }
+{
+    if query.query.trim().is_empty() || query.query.len() > 256u64 || query.limit == 0u64 || query.limit > 50u64 {
+        fail radyard.models.api.v1.ModelsError.InvalidInput
+    }
+    let url = "https://huggingface.co/api/models?search=${query_component(query.query)}&limit=${query.limit}&full=true&gated=false"
+    let response = http.Client.get(url, http.RequestOptions {
+        bearer: .None, headers: [], timeout: .Some(http.ClientTimeout.default()), max_response_bytes: .Some(8_388_608u64),
+    }) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
+    if response.status != 200u16 { fail radyard.models.api.v1.ModelsError.HttpFailed }
+    let entries: Vec<HubRepo> = std.json.decode_bytes(response.body) catch { _ => fail radyard.models.api.v1.ModelsError.HttpFailed }
+    let results: Vec<radyard.models.api.v1.ModelSearchResult> = []
+    for entry in entries {
+        let licence: str = "Unknown".clone()
+        for tag in entry.tags {
+            if tag.starts_with("license:") { licence = tag.clone() }
+        }
+        let format: radyard.models.api.v1.ModelFormat = .Unknown
+        let files: Vec<radyard.models.api.v1.ModelFile> = []
+        for file in entry.siblings {
+            let path = file.rfilename
+            let kind: radyard.models.api.v1.ModelFormat = if path.ends_with(".rad") { .Rad }
+                else if path.ends_with(".gguf") { .Gguf }
+                else if path.ends_with(".safetensors") { .CheckpointDirectory }
+                else { .Unknown }
+            if kind is .Unknown { continue }
+            if format is .Unknown || kind is .Rad { format = kind }
+            files.push(radyard.models.api.v1.ModelFile {
+                path: path.clone(), size_bytes: file.size ?? 0u64, format: kind,
+                checksum: .None, checksum_algorithm: .None,
+            })
+        }
+        results.push(radyard.models.api.v1.ModelSearchResult {
+            repo_id: entry.id.clone(), commit: entry.sha.clone(), licence, format,
+            architecture: .None, files, size_bytes: 0u64, gated: false,
+        })
+    }
+    results
+}

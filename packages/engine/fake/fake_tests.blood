@@ -104,7 +104,7 @@ test "runtime maps numeric cards to stable PCI and transitions models" {
         let second = radyard.engine.internal.wire_card(1u64, "fake-gpu-1".clone(), pci[1].vram_total_bytes)
         radyard.engine.fake.FakeRadianceControl.set_fleet(radyard.engine.internal.WireFleet {
             version: "test".clone(),
-            uptime_seconds: 7u64,
+            uptime_seconds: 7.25,
             models: [radyard.engine.internal.wire_model("model-a".clone(), "cold".clone(), [0u64])],
             cards: [first, second],
         })
@@ -152,7 +152,7 @@ test "runtime health reload check and PCI mapping errors" {
         assert checked.virtual_models.len() == 1u64
         radyard.engine.fake.FakeRadianceControl.set_fleet(radyard.engine.internal.WireFleet {
             version: "test".clone(),
-            uptime_seconds: 0u64,
+            uptime_seconds: 0.0,
             models: [],
             cards: [radyard.engine.internal.wire_card(99u64, "unknown".clone(), 1024u64)],
         })

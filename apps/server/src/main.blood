@@ -27,6 +27,10 @@ priv fn map_role(role: radyard.auth.api.v1.Role) -> radyard.app.api.v1.Role {
     }
 }
 
+priv fn auth_role(role: radyard.app.api.v1.Role) -> radyard.auth.api.v1.Role {
+    match role { .Admin => .Admin, .Operator => .Operator, .User => .User, .Viewer => .Viewer }
+}
+
 priv fn auth_permission(permission: radyard.app.api.v1.Permission) -> radyard.auth.api.v1.Permission {
     match permission {
         .ReadDashboard => .ReadDashboard,
@@ -47,6 +51,7 @@ priv fn auth_permission(permission: radyard.app.api.v1.Permission) -> radyard.au
         .UseHarnesses => .UseHarnesses,
         .ReadAudit => .ReadAudit,
         .ReadMetrics => .ReadMetrics,
+        .ViewEngineLogs => .ViewEngineLogs,
     }
 }
 
@@ -614,10 +619,41 @@ priv fn read_vram_bytes(path: str) -> u64 needs { std.sys.Fs } {
     result ?? 0u64
 }
 
+priv fn pci_address_valid(pci: str) -> bool {
+    if pci.len() != 12u64 { return false }
+    let bytes = std.bytes.of_str(pci)
+    for i in 0u64..12u64 {
+        let c = bytes[i]
+        if i == 4u64 || i == 7u64 { if c != ':' { return false } }
+        else if i == 10u64 { if c != '.' { return false } }
+        else if i == 11u64 { if c < '0' || c > '7' { return false } }
+        else if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
 /// Sysfs card numbers supply Radiance's process-local IDs while PCI addresses
 /// remain the stable identity exposed by the engine contract.
-pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs } {
+pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs, std.sys.Env } {
     fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
+        // A remote engine or reordered ROCm visibility can differ from local DRM.
+        if std.sys.Env.var("RADYARD_GPU_PCI") is .Some(mapping) {
+            let configured: Vec<radyard.engine.api.v1.GpuCard> = []
+            for address in mapping.split(",") {
+                let pci = address.trim()
+                if !pci_address_valid(pci) { fail radyard.engine.api.v1.EngineError.PciMapping }
+                for previous in configured {
+                    if previous.pci_address == pci { fail radyard.engine.api.v1.EngineError.PciMapping }
+                }
+                let id = configured.len()
+                configured.push(radyard.engine.api.v1.GpuCard {
+                    pci_address: pci.clone(), radiance_id: id, model: "unknown", status: .Healthy,
+                    vram_total_bytes: 0u64, vram_used_bytes: .None, temperature_c: .None,
+                    power_watts: .None, utilisation_percent: .None, loaded_models: [],
+                })
+            }
+            return configured
+        }
         // A host without DRM can still show a CPU-only fleet. Keep read failures explicit.
         let present = std.sys.Fs.exists("/sys/class/drm") catch { _ => fail radyard.engine.api.v1.EngineError.Transport }
         if !present { return [] }
@@ -634,7 +670,7 @@ pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.
         let cards: Vec<radyard.engine.api.v1.GpuCard> = []
         for entry in entries {
             let .Some(id) = card_number(entry.name) else { continue }
-            let .Some(text) = read_optional_text("/sys/class/drm/${entry.name}/uevent") else { continue }
+            let .Some(text) = read_optional_text("/sys/class/drm/${entry.name}/device/uevent") else { continue }
             let pci_address: str = uevent_value(text, "PCI_SLOT_NAME") ?? "".clone()
             if pci_address.is_empty() { continue }
             let driver: str = uevent_value(text, "DRIVER") ?? "".clone()
@@ -646,7 +682,7 @@ pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.
                 pci_address: pci_address.clone(),
                 radiance_id: id,
                 model: if device.is_empty() { "unknown".clone() } else { device },
-                vram_total_bytes: read_vram_bytes("/sys/class/drm/${entry.name}/mem_info_vram_total"),
+                vram_total_bytes: read_vram_bytes("/sys/class/drm/${entry.name}/device/mem_info_vram_total"),
                 vram_used_bytes: .None,
                 temperature_c: .None,
                 power_watts: .None,
@@ -707,17 +743,17 @@ pub layer UnsupportedRestoreAdapters = {
     UnsupportedRestoreArtifactStore,
 }
 
-/// The live server has no Hugging Face, durable model filesystem, checksum, or
-/// token-cipher adapter yet. These explicit failures keep the composed runtime
-/// honest: queued state may exist, but no network or durable success is invented.
-pub layer UnsupportedModelAdapters: radyard.models.api.v1.ModelTransport,
+/// Public discovery is live. Verified downloads, local storage and token
+/// encryption still return Unsupported until the host adapters are present.
+pub layer PublicModelAdapters: radyard.models.api.v1.ModelTransport,
     radyard.models.api.v1.ModelFileSystem,
     radyard.models.api.v1.ChecksumService,
-    radyard.models.api.v1.TokenCipher {
+    radyard.models.api.v1.TokenCipher needs { http.Client, std.sys.Env } {
     fn search(
-        _query: radyard.models.api.v1.SearchQuery,
+        query: radyard.models.api.v1.SearchQuery,
     ) -> Vec<radyard.models.api.v1.ModelSearchResult> fails { radyard.models.api.v1.ModelsError } {
-        fail radyard.models.api.v1.ModelsError.Unsupported
+        if (std.sys.Env.var("HF_HUB_OFFLINE") ?? "0".clone()) == "1" { fail radyard.models.api.v1.ModelsError.Unsupported }
+        public_search(query)?
     }
     fn resolve(
         _repo_id: str,
@@ -809,7 +845,10 @@ priv fn playground_permitted(session_token: str, model: Option<str>) -> bool
 /// Phase 6 gateway, plugin, and update services are composed explicitly; unsupported
 /// host adapters and simulated statuses are never silently reported as live readiness.
 pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
+    HostBridge,
+    LogStore,
     radyard.auth.api.v1.AuthService,
+    radyard.auth.api.v1.AuditService,
     radyard.auth.api.v1.SessionService,
     radyard.auth.api.v1.PermissionService,
     radyard.engine.api.v1.EngineService,
@@ -2143,6 +2182,150 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         app_update_active_set(active)
     }
 
+    fn activity_stats(model: str) -> Option<radyard.app.api.v1.ModelStats> {
+        let report = radyard.engine.api.v1.EngineService.model_stats(radyard.engine.api.v1.local_caller(), model) catch { _ => return .None }
+        let stats = std.json.decode<radyard.app.api.v1.ModelStats>(report.body) ?? return .None
+        if stats.model != model { return .None }
+        .Some(stats)
+    }
+    fn fleet() -> Option<radyard.app.api.v1.Fleet> {
+        let snapshot = radyard.engine.api.v1.EngineService.fleet(radyard.engine.api.v1.local_caller()) catch { _ => return .None }
+        let fleet = radyard.app.api.v1.Fleet { devices: [], activity: [] }
+        for card in snapshot.cards {
+            fleet.devices.push(radyard.app.api.v1.Device {
+                pci: card.pci_address.clone(), index: card.radiance_id, name: card.model.clone(),
+                capacity: card.vram_total_bytes, used: card.vram_used_bytes, status: match card.status { .Healthy => "Healthy", .Missing => "Missing", .Failed => "Failed" },
+                utilization: card.utilisation_percent, temperature: card.temperature_c,
+            })
+        }
+        for item in snapshot.models {
+            fleet.activity.push(radyard.app.api.v1.Activity {
+                model: item.name.clone(), cards: item.card_pci.clone(), bytes_per_card: item.vram_used_bytes,
+                host: item.host_bytes, pinned: item.host_pinned_bytes, drive: item.drive_bytes, waiting: item.waiting,
+                requests: item.active_requests, progress: item.progress_percent,
+                status: if item.status is .Loaded { "Loaded".clone() } else { std.text.show(item.status) },
+            })
+        }
+        .Some(fleet)
+    }
+    fn preview(model: str, name: str, settings: radyard.app.api.v1.PresetSettings) -> str fails { radyard.app.api.v1.PresetError } {
+        preview_yaml(model, name, settings)?
+    }
+    fn engine_logs(token: str, before: u64) -> radyard.app.api.v1.LogPage fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ViewEngineLogs, .None).allowed {
+            fail radyard.app.api.v1.AuthError.Forbidden
+        }
+        LogStore.page(before)
+    }
+    fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        let dsh = operation.starts_with("dsh-")
+        if operation == "install" || operation == "dsh-install" {
+            if !(session.role is .Admin) { fail .Forbidden }
+            return HostBridge.run(if dsh { "dsh-install" } else { "upi-install" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        }
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .UseHarnesses, .None).allowed { fail .Forbidden }
+        if operation == "version" || operation == "dsh-version" { return HostBridge.run(if dsh { "dsh-version" } else { "upi-version" }, []) ?? "".clone() }
+        if (operation != "run" && operation != "dsh-run") || model.is_empty() || !playground_permitted(token, .Some(model.clone())) { fail .Forbidden }
+        let root = radyard.auth.api.v1.AuthService.workspace_root(token, session.user_id) catch { e => fail map_auth_error(e) }
+        if root.is_empty() || prompt.trim().is_empty() || prompt.len() > 8192u64 { fail .InvalidInput }
+        HostBridge.run(if dsh { "dsh-run" } else { "upi-run" }, [root, model.clone(), prompt.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+    }
+    fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadMetrics, .None).allowed { fail .Forbidden }
+        HostBridge.run("cpu", []) ?? "".clone()
+    }
+    fn host_library(token: str) -> str fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { fail .Forbidden }
+        HostBridge.run("library", []) ?? "[]".clone()
+    }
+    fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageModels, .None).allowed { fail .Forbidden }
+        HostBridge.run("queue", [repo.clone(), commit.clone(), file.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+    }
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str) -> str fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        if !(session.role is .Admin) { fail .Forbidden }
+        let preset = radyard.presets.api.v1.PresetService.get_preset(model, name) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
+        if preset.version != version { fail .InvalidInput }
+        let yaml = preview_yaml(model, name, app_preset_settings(preset.settings)) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
+        let action: str = if expected.is_empty() { "review" } else { "activate" }
+        HostBridge.run(action, [yaml, expected.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+    }
+    fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        if !(session.role is .Admin) { fail radyard.app.api.v1.AuthError.Forbidden }
+        if HostBridge.run("check", [yaml.clone(), "".clone()]) is .Some(ids) {
+            if ids.trim().is_empty() { return "Validation failed. Check GPU mapping and engine configuration.".clone() }
+            return "Radiance accepted the candidate for ${ids.trim()}. Model files and GPU fit were not tested. No changes applied."
+        }
+        let result = radyard.engine.api.v1.EngineService.reload_check(radyard.engine.api.v1.local_caller(), yaml) catch {
+            e => return "Radiance check failed (${std.text.show(e)}). Review the candidate and engine logs. No changes applied.",
+        }
+        if result.models.len() == 0u64 { return "Radiance returned no model IDs. No changes applied.".clone() }
+        let ids = std.text.join(result.models, ", ")
+        "Radiance accepted the candidate for ${ids}. Model files and GPU fit were not tested. No changes applied."
+    }
+    fn save_log_policy(token: str, policy: radyard.app.api.v1.LogPolicy) fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        if !(session.role is .Admin) { fail radyard.app.api.v1.AuthError.Forbidden }
+        if !valid_policy(policy) { fail radyard.app.api.v1.AuthError.InvalidInput }
+        if !LogStore.save(policy) { fail radyard.app.api.v1.AuthError.StorageFailed }
+    }
+    fn access_log(token: str) -> Vec<radyard.app.api.v1.ViewRow> fails { radyard.app.api.v1.AuthError } {
+        let entries = radyard.auth.api.v1.AuditService.list(token, 50u64) catch { e => fail map_auth_error(e) }
+        let rows: Vec<radyard.app.api.v1.ViewRow> = []
+        for entry in entries {
+            let actor = if entry.actor_user_id is .Some(id) { "User ${id}" } else { "System".clone() }
+            rows.push(view_row("#${entry.id} · ${actor}", "${entry.action} · ${entry.detail}"))
+        }
+        rows
+    }
+    fn harness_adapters() -> Vec<radyard.app.api.v1.HarnessAdapterManifest> {
+        let adapters: Vec<radyard.app.api.v1.HarnessAdapterManifest> = []
+        for item in radyard.harness.api.v1.HarnessService.list_adapters() { adapters.push(app_harness_manifest(item)) }
+        adapters
+    }
+    fn members(token: str) -> Vec<radyard.app.api.v1.Member> fails { radyard.app.api.v1.AuthError } {
+        let users = radyard.auth.api.v1.AuthService.list_users(token) catch { e => fail map_auth_error(e) }
+        let out: Vec<radyard.app.api.v1.Member> = []
+        for user in users {
+            let inherited: Vec<str> = []
+            for perm in radyard.auth.api.v1.role_permissions(user.role) { inherited.push(std.text.show(perm)) }
+            let grants: Vec<radyard.app.api.v1.AccessGrant> = []
+            let entries = radyard.auth.api.v1.AuthService.list_permissions(token, user.id) catch { e => fail map_auth_error(e) }
+            for grant in entries {
+                let scope = grant.model ?? "All models".clone()
+                grants.push(radyard.app.api.v1.AccessGrant { id: grant.id, label: "${std.text.show(grant.permission)} · ${scope}" })
+            }
+            let root = radyard.auth.api.v1.AuthService.workspace_root(token, user.id) catch { e => fail map_auth_error(e) }
+            let sessions = radyard.auth.api.v1.AuthService.active_sessions(token, user.id) catch { e => fail map_auth_error(e) }
+            out.push(radyard.app.api.v1.Member { sessions, user: app_user(user), inherited, grants, root })
+        }
+        out
+    }
+    fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        if !(session.role is .Admin) { fail radyard.app.api.v1.AuthError.Forbidden }
+        try {
+            match change {
+                .Create(name, password, role) => {
+                    let _ = radyard.auth.api.v1.AuthService.create_user(token, radyard.auth.api.v1.CreateUserRequest {
+                        username: name.clone(), password: password.clone(), role: auth_role(role),
+                    })?
+                },
+                .RoleChange(id, role) => { let _ = radyard.auth.api.v1.AuthService.set_user_role(token, id, auth_role(role))? },
+                .Active(id, enabled) => { let _ = radyard.auth.api.v1.AuthService.set_user_active(token, id, enabled)? },
+                .Grant(id, permission, scope) => { let _ = radyard.auth.api.v1.AuthService.grant_permission(token, id, auth_permission(permission), scope)? },
+                .Revoke(id) => radyard.auth.api.v1.AuthService.revoke_permission(token, id)?,
+                .EndSessions(id) => radyard.auth.api.v1.AuthService.end_sessions(token, id)?,
+                .Root(id, path) => radyard.auth.api.v1.AuthService.assign_root(token, id, path)?,
+            }
+        } catch { e => fail map_auth_error(e) }
+    }
+    fn workspace_root(token: str, id: u64) -> str fails { radyard.app.api.v1.AuthError } {
+        radyard.auth.api.v1.AuthService.workspace_root(token, id) catch { e => fail map_auth_error(e) }
+    }
     fn setup_status() -> radyard.app.api.v1.SetupState {
         map_setup_state(radyard.auth.api.v1.AuthService.setup_status())
     }
@@ -2237,11 +2420,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let persistence = model_persistence_for_view()
         let network = map_model_operation_status(radyard.models.api.v1.ModelService.network())
         let description: str = if status is .Simulated {
-            "Simulated model runtime; persistence=${std.text.show(persistence)}; network=${std.text.show(network)}. Fake bundles and unsupported live adapters are not live Hugging Face data.".clone()
+            "Simulated library · ${std.text.show(persistence)}. Download transport · ${std.text.show(network)}. Search and storage have separate adapters.".clone()
         } else if status is .Unimplemented {
-            "Model search, download, token, or library operations are explicitly unimplemented.".clone()
+            "Public model discovery is available. Downloads and token storage are unavailable.".clone()
         } else if status is .Unsupported {
-            "Model persistence or network support is unavailable; mutations fail explicitly.".clone()
+            "Search public Hugging Face repositories. Downloads and the local library require a storage adapter.".clone()
         } else {
             "Composed model services; status and persistence are reported without inferring durability.".clone()
         }
@@ -2264,7 +2447,7 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         } else if status is .Unsupported {
             "Preset persistence or Radiance support is unavailable; mutations report unsupported results.".clone()
         } else {
-            "Composed preset services; volatile state is not presented as durable engine state.".clone()
+            "Presets are saved locally. Admins can validate with Radiance and activate saved versions on a managed fleet.".clone()
         }
         let rows: Vec<radyard.app.api.v1.ViewRow> = []
         append_preset_view_rows(mut rows)
@@ -2397,7 +2580,7 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let description: str = if status is .Simulated {
             "Simulated harness state; persistence=${std.text.show(persistence)}; live=${std.text.show(live)}; durable=${std.text.show(durable)}. Fake CLI, network, filesystem, gateway, installations, and profiles are not live data.".clone()
         } else if status is .Unimplemented {
-            "Harness live or durable adapters are explicitly unavailable; volatile declarations and installations are not live harnesses.".clone()
+            "Verified host adapters support one isolated task at a time. Advanced lifecycle tools require additional providers.".clone()
         } else {
             "Composed harness services; persistence=${std.text.show(persistence)}; live=${std.text.show(live)}; durable=${std.text.show(durable)}. Adapter declarations are not runtime health claims.".clone()
         }
@@ -2453,15 +2636,34 @@ priv fn run_preflight_root() -> bool needs { std.sys.Env, std.sys.Process, std.s
     output.status is .Code(0)
 }
 
+pub layer FilePresets(path: str): radyard.presets.runtime.PresetStore needs { std.sys.Fs } {
+    fn read_state() -> Option<str> {
+        if !(std.sys.Fs.exists(path) catch { _ => true }) { return .None }
+        .Some(std.sys.Fs.read_text(path) catch { _ => "".clone() })
+    }
+    fn persistence() -> radyard.presets.api.v1.PersistenceStatus { .Durable }
+    fn save_state(data: str) -> bool {
+        let temp = "${path}.tmp"
+        std.sys.Fs.write(temp, std.bytes.of_str(data)) catch { _ => return false }
+        std.sys.Fs.rename(temp, path) catch { _ => return false }
+        true
+    }
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        let port: u16 = std.num.parse_u16(std.sys.Env.var("RADYARD_PORT") ?? "8080".clone()) catch { _ => return 2 }
+        if port == 0u16 { return 2 }
         let data_dir = std.sys.Env.var("RADYARD_DATA_DIR") ?? ""
         if !data_dir.starts_with("/") || data_dir == "/" {
             std.sys.Stdio.eprintln("Set RADYARD_DATA_DIR to a private absolute data directory")
             return 2
         }
+        if (std.sys.Env.var("RADYARD_CAPTURE_LOGS") ?? "".clone()) == "1" {
+            return capture_logs(std.path.join(data_dir, "engine-logs"))
+        }
         try {
-            provide { radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
+            provide { LocalHost, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
                 if durable_requested() {
                     try {
                         provide {
@@ -2474,8 +2676,9 @@ pub fn main() -> u8 {
                             radyard.engine.runtime.Runtime,
                             radyard.monitor.runtime.Runtime,
                             radyard.models.runtime.Runtime,
-                            UnsupportedModelAdapters,
-                            radyard.presets.runtime.RuntimeWithoutEngine,
+                            PublicModelAdapters,
+                            FilePresets(std.path.join(data_dir, "presets.json")),
+                            radyard.presets.runtime.SavedPresets,
                             UnsupportedRestoreHostAdapters,
                             radyard.gateway.runtime.Runtime,
                             ChatGateway,
@@ -2506,8 +2709,8 @@ pub fn main() -> u8 {
                                 } {
                                     if run_preflight_root() {
                                         std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal and native SQLite enabled")
-                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                                        radyard.web.runtime.serve(8080)
+                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+                                        radyard.web.runtime.serve(port)
                                     } else {
                                         std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
                                         2
@@ -2521,8 +2724,8 @@ pub fn main() -> u8 {
                                 } {
                                     if run_preflight_root() {
                                         std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
-                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                                        radyard.web.runtime.serve(8080)
+                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+                                        radyard.web.runtime.serve(port)
                                     } else {
                                         std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
                                         2
@@ -2548,8 +2751,9 @@ pub fn main() -> u8 {
                         radyard.monitor.runtime.Runtime,
                         radyard.restore.runtime.Runtime,
                         radyard.models.runtime.Runtime,
-                        UnsupportedModelAdapters,
-                        radyard.presets.runtime.RuntimeWithoutEngine,
+                        PublicModelAdapters,
+                        FilePresets(std.path.join(data_dir, "presets.json")),
+                        radyard.presets.runtime.SavedPresets,
                         UnsupportedRestoreAdapters,
                         radyard.gateway.runtime.Runtime,
                         ChatGateway,
@@ -2569,8 +2773,8 @@ pub fn main() -> u8 {
                     } {
                         if run_preflight_root() {
                             std.sys.Stdio.eprintln("web startup: allowed by preflight")
-                            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:8080")
-                            radyard.web.runtime.serve(8080)
+                            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+                            radyard.web.runtime.serve(port)
                         } else {
                             std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
                             2
@@ -2580,7 +2784,7 @@ pub fn main() -> u8 {
             }
         } catch {
             _ => {
-                std.sys.Stdio.eprintln("Cannot load Radyard accounts. Check the data directory and accounts.json")
+                std.sys.Stdio.eprintln("Cannot load Radyard data. Check accounts.json and presets.json")
                 1
             }
         }

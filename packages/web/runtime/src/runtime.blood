@@ -200,6 +200,10 @@ priv fn handle_workspace(req: http.Request, page: WorkspacePage, permission: rad
         .Harnesses => radyard.app.api.v1.AppApi.harness_view(),
         .Playground => radyard.app.api.v1.AppApi.playground_view(context.session_token),
     }
+    if page is .Harnesses {
+        let root = radyard.app.api.v1.AppApi.workspace_root(context.session_token, context.user_id) catch { _ => "".clone() }
+        model.rows.push(radyard.app.api.v1.ViewRow { label: "Assigned workspace", value: if root.is_empty() { "Unassigned".clone() } else { root.clone() } })
+    }
     render_workspace(200, context, page, model)
 }
 
@@ -217,11 +221,11 @@ priv fn handle_control(req: http.Request, command: radyard.app.api.v1.ModelComma
         return render_message(403, context, "CSRF check failed", "Refresh the overview and try again.")
     }
     let status = radyard.app.api.v1.AppApi.control_model(context.session_token, model, command) catch {
-        radyard.app.api.v1.ControlError.InvalidModel => return render_message(400, context, "Invalid model", "Enter a valid Radiance model ID."),
+        radyard.app.api.v1.ControlError.InvalidModel => return message_links(400, context, "Invalid model", "Enter a valid Radiance model ID.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
         radyard.app.api.v1.ControlError.Forbidden => return render_message(403, context, "Permission denied", "This model action is restricted."),
-        radyard.app.api.v1.ControlError.NotFound => return render_message(404, context, "Model unavailable", "Check the model ID against the engine fleet."),
-        radyard.app.api.v1.ControlError.Conflict => return render_message(409, context, "Engine busy", "Check the model state and GPU capacity."),
-        radyard.app.api.v1.ControlError.Unavailable => return render_message(503, context, "Model state unavailable", "Check the Radiance connection and refresh the overview before retrying."),
+        radyard.app.api.v1.ControlError.NotFound => return message_links(404, context, "Model unavailable", "Check the model ID against the engine fleet.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
+        radyard.app.api.v1.ControlError.Conflict => return message_links(409, context, "Engine busy", "Check the model state and GPU capacity.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
+        radyard.app.api.v1.ControlError.Unavailable => return message_links(503, context, "Model state unavailable", "Check the Radiance connection and refresh the overview before retrying.", radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed),
     }
     render_message(200, context, "Model state", "${model} · ${status}")
 }
@@ -402,6 +406,13 @@ priv fn model_download_from_pairs(
     }
 }
 
+// Native form submission normalises textarea newlines to CRLF.
+priv fn expected_yaml(pairs: [(str, str)]) -> str {
+    let raw = form_value(pairs, "expected_raw_yaml")
+    if form_value(pairs, "studio") != "1" { return raw }
+    std.text.join(raw.split("\r\n"), "\n")
+}
+
 priv fn preset_settings_from_pairs(
     pairs: [(str, str)],
 ) -> radyard.app.api.v1.PresetSettings {
@@ -417,11 +428,48 @@ priv fn preset_settings_from_pairs(
         "vram_headroom_bytes",
         settings.vram_headroom_bytes,
     )
+    if !form_value(pairs, "reserve_mib").is_empty() {
+        let reserve = form_u64(pairs, "reserve_mib", 0u64)
+        settings.vram_headroom_bytes = if reserve <= 17_592_186_044_415u64 { reserve * 1_048_576u64 } else { 0u64 }
+    }
+    if form_value(pairs, "studio") == "1" {
+        settings.slots = form_u64(pairs, "slots", 0u64)
+        settings.kv_dtype = form_value(pairs, "kv")
+        settings.replicas = form_value(pairs, "placement") == "copies"
+        settings.parking.load_at_startup = form_bool(pairs, "preload")
+        settings.parking.keep_pinned = form_bool(pairs, "pin")
+        settings.parking.unload_after_idle_seconds = form_optional_u64(pairs, "idle")
+        settings.sampling.max_tokens = form_optional_u64(pairs, "max_tokens")
+        settings.sampling.temperature = .Some(std.num.parse_f64(form_value(pairs, "temp")) catch { _ => -1.0 })
+        settings.sampling.top_p = .Some(std.num.parse_f64(form_value(pairs, "top_p")) catch { _ => -1.0 })
+        settings.drafter.model = optional_form_value(pairs, "drafter")
+        settings.drafter.enabled = settings.drafter.model.is_some()
+        settings.drafter.speculative_tokens = form_u64(pairs, "speculative", 0u64)
+        for line in form_value(pairs, "flags").split("\n") {
+            if line.trim().is_empty() { continue }
+            let parts = line.trim().split("=")
+            if parts.len() != 2u64 {
+                settings.engine_flags.push(radyard.app.api.v1.PluginOption { key: "".clone(), value: .Text(line.clone()) })
+                continue
+            }
+            let key = parts[0].trim()
+            let value = parts[1].trim()
+            let flag: radyard.app.api.v1.PluginValue = if key == "tp-wire" {
+                .Text(value.clone())
+            } else {
+                let n: Option<u64> = try { .Some(std.num.parse_u64(value)?) } catch { _ => .None }
+                if n is .Some(number) { .Number(number) } else { .Text(value.clone()) }
+            }
+            settings.engine_flags.push(radyard.app.api.v1.PluginOption { key: key.clone(), value: flag })
+        }
+    }
     let cards = form_value(pairs, "cards")
     if !cards.is_empty() {
         settings.cards = []
         for card in cards.split(",") { settings.cards.push(card.trim()) }
     }
+    if settings.replicas { settings.tensor_parallel_width = 1u64 }
+    else if form_value(pairs, "tensor_parallel_width") == "auto" { settings.tensor_parallel_width = settings.cards.len() }
     settings
 }
 
@@ -465,13 +513,7 @@ priv fn handle_model_search(req: http.Request) -> http.Response
     let outcome: Result<Vec<radyard.app.api.v1.ModelSearchResult>, radyard.app.api.v1.ModelsError> =
         try radyard.app.api.v1.AppApi.search_models(query)
     match outcome {
-        .Ok(results) => {
-            let message: str = "results=${results.len()}; status=${std.text.show(radyard.app.api.v1.AppApi.models())}; persistence=${std.text.show(radyard.app.api.v1.AppApi.model_persistence())}"
-            for result in results.clone() {
-                message.push("; ${result.repo_id}@${result.commit} (${result.size_bytes} bytes)")
-            }
-            render_message(200, context, "Model search", message)
-        },
+        .Ok(results) => discovery(context, form_value(pairs, "query"), results),
         .Err(error) => render_message(
             models_error_status(error),
             context,
@@ -545,16 +587,23 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
     let model = form_value(pairs, "model")
     let name = form_value(pairs, "name")
     let settings = preset_settings_from_pairs(pairs)
+    if operation == "preview" || operation == "check" {
+        let yaml = radyard.app.api.v1.AppApi.preview(model, name, settings) catch {
+            _ => return secure_response(http.Response.text(400, "Check the TP width, unique cards, reserve, sampling and extra flags.")),
+        }
+        if operation == "check" {
+            let report = radyard.app.api.v1.AppApi.check_candidate(context.session_token, yaml) catch {
+                _ => return secure_response(http.Response.text(403, "Admin access required.")),
+            }
+            return secure_response(http.Response.text(200, "${report}\n\n${yaml}").with_header("Cache-Control", "no-store"))
+        }
+        return secure_response(http.Response.text(200, yaml))
+    }
     if operation == "create" {
         let outcome: Result<radyard.app.api.v1.Preset, radyard.app.api.v1.PresetError> =
             try radyard.app.api.v1.AppApi.create_preset(model.clone(), name.clone(), settings.clone())
         return match outcome {
-            .Ok(preset) => render_message(
-                200,
-                context,
-                "Preset created",
-                "model=${preset.model}; name=${preset.name}; version=${preset.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}; raw_yaml=${preset.raw_yaml}",
-            ),
+            .Ok(preset) => saved_preset(context, preset, "Preset created"),
             .Err(error) => render_message(presets_error_status(error), context, "Preset creation failed", std.text.show(error)),
         }
     } else if operation == "update" {
@@ -563,16 +612,11 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
                 model.clone(),
                 name.clone(),
                 form_u64(pairs, "expected_version", 1u64),
-                form_value(pairs, "expected_raw_yaml"),
+                expected_yaml(pairs),
                 settings.clone(),
             )
         return match outcome {
-            .Ok(preset) => render_message(
-                200,
-                context,
-                "Preset updated",
-                "model=${preset.model}; name=${preset.name}; version=${preset.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.preset_persistence())}; raw_yaml=${preset.raw_yaml}",
-            ),
+            .Ok(preset) => saved_preset(context, preset, "Preset updated"),
             .Err(error) => render_message(presets_error_status(error), context, "Preset update failed", std.text.show(error)),
         }
     } else if operation == "apply" {
@@ -581,7 +625,7 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
                 model.clone(),
                 name.clone(),
                 form_u64(pairs, "expected_version", 1u64),
-                form_value(pairs, "expected_raw_yaml"),
+                expected_yaml(pairs),
                 settings.clone(),
             )
         return match outcome {
@@ -1178,12 +1222,7 @@ priv fn handle_benchmark_mutation(req: http.Request, operation: str) -> http.Res
                 form_u64(pairs, "right_run_id", 0u64),
             )
         return match outcome {
-            .Ok(comparison) => render_message(
-                200,
-                context,
-                "Benchmark comparison",
-                "left_run_id=${comparison.left_run_id}; right_run_id=${comparison.right_run_id}; kind=${std.text.show(comparison.kind)}; noise=${std.text.show(comparison.noise_label)}; corpus_versions_match=${comparison.corpus_versions_match}; rows=${comparison.rows.len()}; warnings=${std.text.join(comparison.warnings.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.benchmark_persistence())}",
-            ),
+            .Ok(comparison) => comparison_page(context, comparison),
             .Err(error) => render_message(benchmark_error_status(error), context, "Benchmark comparison failed", std.text.show(error)),
         }
     }
@@ -1226,7 +1265,7 @@ priv fn harness_paths_from_pairs(pairs: [(str, str)]) -> radyard.app.api.v1.Harn
         cache_dir: form_value(pairs, "cache_dir")
         install_root: form_value(pairs, "install_root")
         database_path: form_value(pairs, "database_path")
-        approved_workspaces: form_string_list(pairs, "approved_workspaces")
+        approved_workspaces: []
     }
 }
 
@@ -1322,6 +1361,22 @@ priv fn handle_harness_mutation(
     if !session_csrf_ok(req, context, pairs) {
         return render_message(403, context, "CSRF check failed", "The harness request did not pass its CSRF check.")
     }
+    let dsh = form_value(pairs,"adapter") == "isolated-dsh"
+    if (operation == "start" || operation == "install") && (dsh || form_value(pairs,"adapter") == "isolated-upi") {
+        let command: str = if operation == "install" { "install" } else { "run" }
+        let action = if dsh { "dsh-${command}" } else { command.clone() }
+        let output = radyard.app.api.v1.AppApi.workspace_agent(context.session_token, action, form_value(pairs,"model"), form_value(pairs,"prompt")) catch {
+            e => return render_message(503, context, "Harness unavailable", "Check the assigned workspace, model access, installed version and Linux isolation provider. ${std.text.show(e)}"),
+        }
+        let b = html.Buffer.with_capacity(2048)
+        b.raw_trusted("<section><h1>Harness output</h1><pre>")
+        b.text(output)
+        b.raw_trusted("</pre><a href='/harnesses'>Return to harnesses</a></section>")
+        return render_page(200,context,"/harnesses","Harness output",b.finish()).with_header("Cache-Control","no-store")
+    }
+    if operation == "start" {
+        return render_message(503, context, "Workspace isolation unavailable", "Unsupported isolation adapter. No process started.")
+    }
     let principal = radyard.app.api.v1.AppApi.harness_principal(context.session_token)?
     let harness_id = form_value(pairs, "harness_id")
     if operation == "detect" {
@@ -1333,8 +1388,12 @@ priv fn handle_harness_mutation(
         }
     }
     if operation == "install" {
+        let root = radyard.app.api.v1.AppApi.workspace_root(context.session_token, context.user_id)?
+        if root.is_empty() { return render_message(403, context, "Workspace required", "Assign a workspace under Settings before setup.") }
+        let request = harness_install_request_from_pairs(pairs, context.user_id)
+        request.paths.approved_workspaces = [root.clone()]
         let outcome: Result<radyard.app.api.v1.HarnessInstallation, radyard.app.api.v1.HarnessError> =
-            try radyard.app.api.v1.AppApi.install_harness(principal, harness_install_request_from_pairs(pairs, context.user_id))
+            try radyard.app.api.v1.AppApi.install_harness(principal, request)
         return match outcome {
             .Ok(result) => render_message(200, context, "Harness installed", "installation_id=${result.id}; status=${std.text.show(result.status)}; version=${result.version}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
             .Err(error) => render_message(harness_error_status(error), context, "Harness installation failed", std.text.show(error)),
@@ -1353,12 +1412,9 @@ priv fn handle_harness_mutation(
             .Err(error) => render_message(harness_error_status(error), context, "Harness configuration failed", std.text.show(error)),
         }
     }
-    if operation == "start" || operation == "stop" {
-        let outcome: Result<radyard.app.api.v1.HarnessOperationReceipt, radyard.app.api.v1.HarnessError> = if operation == "start" {
-            try radyard.app.api.v1.AppApi.start_harness(principal, harness_id)
-        } else {
+    if operation == "stop" {
+        let outcome: Result<radyard.app.api.v1.HarnessOperationReceipt, radyard.app.api.v1.HarnessError> =
             try radyard.app.api.v1.AppApi.stop_harness(principal, harness_id)
-        }
         return match outcome {
             .Ok(result) => render_message(200, context, "Harness operation finished", "harness=${result.harness_id}; operation=${std.text.show(result.operation)}; succeeded=${result.succeeded}; detail=${result.detail}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}; live=${std.text.show(radyard.app.api.v1.AppApi.harness_live_status())}"),
             .Err(error) => render_message(harness_error_status(error), context, "Harness operation failed", std.text.show(error)),
@@ -1381,8 +1437,12 @@ priv fn handle_harness_mutation(
         }
     }
     if operation == "update" {
+        let root = radyard.app.api.v1.AppApi.workspace_root(context.session_token, context.user_id)?
+        if root.is_empty() { return render_message(403, context, "Workspace required", "Assign a workspace under Settings before setup.") }
+        let request = harness_update_request_from_pairs(pairs, context.user_id)
+        request.paths.approved_workspaces = [root.clone()]
         let outcome: Result<radyard.app.api.v1.HarnessUpdateResult, radyard.app.api.v1.HarnessError> =
-            try radyard.app.api.v1.AppApi.update_harness(principal, harness_update_request_from_pairs(pairs, context.user_id))
+            try radyard.app.api.v1.AppApi.update_harness(principal, request)
         return match outcome {
             .Ok(result) => render_message(200, context, "Harness update finished", "installation_id=${result.installation_id}; activated=${result.activated}; discarded=${result.discarded}; snapshot_id=${result.snapshot_id}; warnings=${std.text.join(result.warnings.clone(), " | ")}; persistence=${std.text.show(radyard.app.api.v1.AppApi.harness_persistence())}"),
             .Err(error) => render_message(harness_error_status(error), context, "Harness update failed", std.text.show(error)),
@@ -1446,12 +1506,26 @@ priv fn playground_error_status(error: radyard.app.api.v1.PlaygroundError) -> u1
     }
 }
 
+@derive(std.Json)
+priv struct TokenUsage { completion_tokens: u64 }
+
+@derive(std.Json)
+priv struct SampleReply { usage: Option<TokenUsage> = .None, choices: Vec<ReplyChoice> }
+
+priv fn sample_response(response: radyard.app.api.v1.PlaygroundChatResponse) -> http.Response {
+    if response.status != 200u16 || !response.done { return http.Response.text(502, "Inference failed") }
+    let reply = std.json.decode<SampleReply>(response.body) ?? return http.Response.text(502, "Unexpected response")
+    if reply.choices.is_empty() { return http.Response.text(502, "No choices") }
+    if reply.usage is .Some(usage) { return http.Response.text(200, std.text.show(usage.completion_tokens)) }
+    http.Response.text(200, "unknown")
+}
+
 priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Response
     needs { radyard.app.api.v1.AppApi, std.sys.Random }
     fails { std.os.Errno }
 {
     let pairs = form_pairs(req)
-    let context = if operation == "chat" {
+    let context = if operation == "chat" || operation == "sample" {
         authorize_request_with_model(req, .UseModels, .Some(form_value(pairs, "model")))
     } else {
         authorize_request(req, .UseModels)
@@ -1463,7 +1537,13 @@ priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Re
     if !session_csrf_ok(req, context, pairs) {
         return render_message(403, context, "CSRF check failed", "The playground request did not pass its CSRF check.")
     }
-    if operation == "chat" {
+    if operation == "chat" || operation == "sample" {
+        if operation == "sample" {
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageBenchmarks, .None).allowed {
+                return http.Response.text(403, "Benchmark access required")
+            }
+            if !form_bool(pairs, "confirm") { return http.Response.text(400, "Confirmation required") }
+        }
         let token = new_token()?
         let request_id: str = "playground-${token}"
         let outcome: Result<radyard.app.api.v1.PlaygroundChatResponse, radyard.app.api.v1.PlaygroundError> =
@@ -1473,10 +1553,10 @@ priv fn handle_playground_mutation(req: http.Request, operation: str) -> http.Re
                 request_id
                 model: form_value(pairs, "model")
                 prompt: form_value(pairs, "prompt")
-                streaming: form_bool(pairs, "streaming")
+                streaming: operation == "chat" && form_bool(pairs, "streaming")
             })
         return match outcome {
-            .Ok(response) => render_chat(context, response),
+            .Ok(response) => if operation == "sample" { sample_response(response) } else { render_chat(context, response) },
             .Err(error) => render_message(playground_error_status(error), context, "Playground request failed", std.text.show(error)),
         }
     }
@@ -1721,6 +1801,17 @@ priv fn dispatch(req: http.Request) -> http.Response
         68u32 => handle_backup_mutation(req, "export"),
         69u32 => handle_backup_mutation(req, "inspect"),
         70u32 => handle_backup_mutation(req, "import"),
+        71u32 => settings_page(req),
+        72u32 => access_page(req, false),
+        73u32 => access_page(req, true),
+        74u32 => handle_preset_mutation(req, "preview"),
+        75u32 => handle_playground_mutation(req, "sample")?,
+        76u32 => handle_logs(req, "view"),
+        77u32 => handle_logs(req, "data"),
+        78u32 => handle_logs(req, "policy"),
+        79u32 => handle_preset_mutation(req, "check"),
+        80u32 => host_request(req, true),
+        81u32 => host_request(req, false),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -1811,6 +1902,17 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("POST", "/backups/export", .ManageRestores),
         protected_route("POST", "/backups/inspect", .ManageRestores),
         protected_route("POST", "/backups/import", .ManageRestores),
+        protected_route("GET", "/settings", .ReadDashboard),
+        protected_route("GET", "/settings/users", .ManageUsers),
+        protected_route("POST", "/settings/users", .ManageUsers),
+        protected_route("POST", "/presets/preview", .ManagePresets),
+        protected_route("POST", "/benchmarks/sample", .ManageBenchmarks),
+        protected_route("GET", "/settings/logs", .ViewEngineLogs),
+        protected_route("GET", "/settings/logs/data", .ViewEngineLogs),
+        protected_route("POST", "/settings/logs", .ViewEngineLogs),
+        protected_route("POST", "/presets/check", .ManagePresets),
+        protected_route("POST", "/models/public", .ManageModels),
+        protected_route("POST", "/presets/managed", .ManagePresets),
     ]
 }
 

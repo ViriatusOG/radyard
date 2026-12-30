@@ -152,6 +152,21 @@ pub layer Runtime: radyard.engine.api.v1.EngineService
         }
     }
 
+    fn model_stats(
+        caller: radyard.engine.api.v1.Caller,
+        model: str,
+    ) -> radyard.engine.api.v1.TextReport fails { radyard.engine.api.v1.EngineError } {
+        let query = std.bytes.Bytes.new()
+        query.push_str("model=")
+        for byte in std.bytes.of_str(model) {
+            query.push_byte('%')
+            query.push_hex(byte.to_u64(), 2, .Upper)
+        }
+        let response = send(caller, .Get, "/stats", query.to_str() ?? fail radyard.engine.api.v1.EngineError.InvalidRequest, "")?
+        require_status(response.status, 200)?
+        radyard.engine.api.v1.TextReport { content_type: response.content_type.clone(), body: response.body.clone() }
+    }
+
     fn stats(
         caller: radyard.engine.api.v1.Caller,
     ) -> radyard.engine.api.v1.TextReport fails { radyard.engine.api.v1.EngineError } {

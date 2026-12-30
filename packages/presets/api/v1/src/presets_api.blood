@@ -25,7 +25,7 @@ pub enum PresetError {
     PersistenceUnsupported
 }
 
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub enum PresetSource { Generated, Imported, HandEdited }
 
 @derive(Copy, Eq, Show)
@@ -34,7 +34,7 @@ pub enum ValidationStatus { Valid, Invalid, Unsupported, Unknown }
 @derive(Copy, Eq, Show)
 pub enum ApplyMode { HotReload, RestartRequired, Unsupported, Blocked }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct SamplingDefaults {
     pub temperature: Option<f64>,
     pub top_p: Option<f64>,
@@ -43,7 +43,7 @@ pub struct SamplingDefaults {
     pub max_tokens: Option<u64>,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct DrafterSettings {
     pub enabled: bool,
     pub model: Option<str>,
@@ -52,7 +52,7 @@ pub struct DrafterSettings {
     pub coupling: bool,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct ParkingSettings {
     pub load_at_startup: bool,
     pub keep_pinned: bool,
@@ -60,14 +60,14 @@ pub struct ParkingSettings {
     pub park_mode: str,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub enum PluginValue {
     Text(str)
     Number(u64)
     Boolean(bool)
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct PluginOption {
     pub key: str,
     pub value: PluginValue,
@@ -75,8 +75,12 @@ pub struct PluginOption {
 
 /// Typed settings use stable PCI addresses in `cards`; a live engine adapter translates them
 /// to Radiance's process-local numeric card IDs before validation.
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct PresetSettings {
+    pub slots: u64,
+    pub kv_dtype: str,
+    pub replicas: bool,
+    pub engine_flags: Vec<PluginOption>,
     pub context_length: u64,
     pub tensor_parallel_width: u64,
     pub cards: Vec<str>,
@@ -89,6 +93,10 @@ pub struct PresetSettings {
 
 pub fn PresetSettings.default() -> PresetSettings {
     PresetSettings {
+        slots: 8u64,
+        kv_dtype: "bf16".clone(),
+        replicas: false,
+        engine_flags: [],
         context_length: 4096u64,
         tensor_parallel_width: 1u64,
         // No GPU identity is invented; callers select stable PCI addresses before create.
@@ -118,7 +126,7 @@ pub fn PresetSettings.default() -> PresetSettings {
     }
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct Preset {
     pub model: str,
     pub name: str,
@@ -128,7 +136,7 @@ pub struct Preset {
     pub source: PresetSource,
 }
 
-@derive(Eq, Show)
+@derive(Eq, Show, std.Json)
 pub struct PresetVersion {
     pub version: u64,
     pub settings: PresetSettings,
@@ -225,8 +233,37 @@ priv fn valid_probability(value: f64) -> bool {
 /// Local typed validation is deliberately separate from Radiance's injected checks.
 pub fn validate_settings(settings: PresetSettings) -> Result<(), PresetError> {
     if settings.context_length == 0u64 { return .Err(PresetError.InvalidSettings) }
-    if settings.tensor_parallel_width == 0u64 { return .Err(PresetError.InvalidSettings) }
-    if settings.cards.len() == 0u64 || settings.cards.len() != settings.tensor_parallel_width {
+    let tp = settings.tensor_parallel_width
+    if tp != 1u64 && tp != 2u64 && tp != 3u64 && tp != 4u64 && tp != 8u64 {
+        return .Err(PresetError.InvalidSettings)
+    }
+    if settings.slots == 0u64 || settings.vram_headroom_bytes < 100_663_296u64
+        || settings.vram_headroom_bytes % 1_048_576u64 != 0u64 {
+        return .Err(PresetError.InvalidSettings)
+    }
+    let kv = settings.kv_dtype
+    if kv != "bf16" && kv != "i8" && kv != "i6r" && kv != "i4r" && kv != "fp8" {
+        return .Err(PresetError.InvalidSettings)
+    }
+    for i in 0u64..settings.cards.len() {
+        for j in 0u64..i {
+            if settings.cards[i] == settings.cards[j] { return .Err(PresetError.InvalidSettings) }
+        }
+    }
+    for i in 0u64..settings.engine_flags.len() {
+        let flag = settings.engine_flags[i]
+        let valid = match flag.value {
+            .Number(n) => flag.key == "prefix-cache-mib" || (flag.key == "max-num-batched-tokens" && n > 0u64),
+            .Text(t) => flag.key == "tp-wire" && (t == "exact" || t == "wht6"),
+            _ => false,
+        }
+        if !valid { return .Err(PresetError.InvalidSettings) }
+        for j in 0u64..i {
+            if flag.key == settings.engine_flags[j].key { return .Err(PresetError.InvalidSettings) }
+        }
+    }
+    if settings.cards.is_empty() || (settings.replicas && tp != 1u64)
+        || (!settings.replicas && settings.cards.len() != tp) {
         return .Err(PresetError.InvalidSettings)
     }
     for card in settings.cards {
@@ -298,9 +335,38 @@ priv fn plugin_value_yaml(value: PluginValue) -> str {
 /// Generate a deterministic Radiance-shaped candidate. The engine adapter remains responsible
 /// for translating stable PCI IDs and checking plugin-specific keys with the real engine.
 pub fn generate_preset_yaml(model: str, name: str, settings: PresetSettings) -> str {
+    render_yaml(model, name, settings, false)
+}
+
+/// The live preview may resolve PCI identities to current engine indices.
+/// Only integer IDs can reach the unquoted YAML card list.
+pub fn resolved_yaml(model: str, name: str, settings: PresetSettings, ids: Vec<u64>) -> str {
+    if ids.len() != settings.cards.len() { return generate_preset_yaml(model, name, settings) }
+    let resolved = settings.clone()
+    resolved.cards = []
+    for id in ids { resolved.cards.push(u64_text(id)) }
+    render_yaml(model, name, resolved, true)
+}
+
+priv fn render_yaml(model: str, name: str, settings: PresetSettings, numeric: bool) -> str {
     let out: str = "memory:\n  gpu-headroom-mib: "
     out.push(u64_text(settings.vram_headroom_bytes / 1_048_576u64))
-    out.push("\nmodels:\n  ")
+    out.push("\nmodels:\n")
+    if settings.replicas {
+        for i in 0u64..settings.cards.len() {
+            let copy_settings = settings.clone()
+            copy_settings.cards = [settings.cards[i].clone()]
+            copy_settings.replicas = false
+            out.push(model_entry(model, "${name}-${i + 1u64}", copy_settings, numeric))
+        }
+    } else {
+        out.push(model_entry(model, name, settings, numeric))
+    }
+    out
+}
+
+priv fn model_entry(model: str, name: str, settings: PresetSettings, numeric: bool) -> str {
+    let out: str = "  ".clone()
     out.push(yaml_quote(name))
     out.push(":\n    model: ")
     out.push(yaml_quote(model))
@@ -309,10 +375,20 @@ pub fn generate_preset_yaml(model: str, name: str, settings: PresetSettings) -> 
     out.push("\n    cards: [")
     for i in 0u64..settings.cards.len() {
         if i > 0u64 { out.push(", ") }
-        out.push(yaml_quote(settings.cards[i]))
+        if numeric { out.push(settings.cards[i]) } else { out.push(yaml_quote(settings.cards[i])) }
     }
     out.push("]\n    max-model-len: ")
     out.push(u64_text(settings.context_length))
+    out.push("\n    max-num-seqs: ")
+    out.push(u64_text(settings.slots))
+    out.push("\n    kv-cache-dtype: ")
+    out.push(yaml_quote(settings.kv_dtype))
+    for flag in settings.engine_flags {
+        out.push("\n    ")
+        out.push(yaml_quote(flag.key))
+        out.push(": ")
+        out.push(plugin_value_yaml(flag.value))
+    }
     if settings.sampling.temperature is .Some(value) {
         out.push("\n    temp: ")
         out.push(std.text.show(value))
@@ -330,7 +406,7 @@ pub fn generate_preset_yaml(model: str, name: str, settings: PresetSettings) -> 
         out.push(std.text.show(value))
     }
     if settings.sampling.max_tokens is .Some(value) {
-        out.push("\n    max-tokens: ")
+        out.push("\n    # Client request only, max_tokens: ")
         out.push(u64_text(value))
     }
     if settings.drafter.enabled {
@@ -422,6 +498,10 @@ priv fn schema_field(key: str, label: str, kind: PresetFieldKind, required: bool
 /// Typed form schema for the version 1 editor.
 pub fn preset_schema() -> PresetSchema {
     let fields: Vec<PresetFieldSchema> = [
+        schema_field("slots".clone(), "Concurrent slots".clone(), .Integer, true),
+        schema_field("replicas".clone(), "Independent copies".clone(), .Boolean, false),
+        schema_field("kv_dtype".clone(), "KV cache precision".clone(), .String, true),
+        schema_field("engine_flags".clone(), "Extra engine flags".clone(), .StringList, false),
         schema_field("context_length".clone(), "Context length".clone(), .Integer, true),
         schema_field("tensor_parallel_width".clone(), "Tensor parallel width".clone(), .Integer, true),
         schema_field("cards".clone(), "Stable PCI cards".clone(), .StringList, true),

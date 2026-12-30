@@ -239,6 +239,22 @@ layer ContractProbe: AppApi {
         if request.database_path.is_empty() { fail BackupError.InvalidInput }
         fail BackupError.BackupUnsupported
     }
+    fn activity_stats(model: str) -> Option<ModelStats> { .None }
+    fn fleet() -> Option<Fleet> { .None }
+    fn preview(model: str, name: str, settings: PresetSettings) -> str fails { PresetError } { fail .InvalidSettings }
+    fn engine_logs(token: str, before: u64) -> LogPage fails { AuthError } { LogPage { policy: LogPolicy {} } }
+    fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { AuthError } { fail .Forbidden }
+    fn host_cpu(token: str) -> str fails { AuthError } { fail .Forbidden }
+    fn host_library(token: str) -> str fails { AuthError } { fail .Forbidden }
+    fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { AuthError } { fail .Forbidden }
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str) -> str fails { AuthError } { fail .Forbidden }
+    fn check_candidate(token: str, yaml: str) -> str fails { AuthError } { fail .Forbidden }
+    fn save_log_policy(token: str, policy: LogPolicy) fails { AuthError } { fail .Forbidden }
+    fn access_log(token: str) -> Vec<ViewRow> fails { AuthError } { [] }
+    fn harness_adapters() -> Vec<HarnessAdapterManifest> { [] }
+    fn members(token: str) -> Vec<Member> fails { AuthError } { [] }
+    fn change_access(token: str, change: AccessChange) fails { AuthError } { fail .Forbidden }
+    fn workspace_root(token: str, id: u64) -> str fails { AuthError } { "".clone() }
     fn setup_status() -> SetupState { .Required }
     fn begin_setup() -> SetupResult fails { AuthError } {
         SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }

@@ -172,6 +172,72 @@ pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
         )
     }
 
+    fn active_sessions(actor_token: str, user_id: u64) -> u64 fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, u64>(state, |mut st: State| -> u64 {
+            let actor = require_actor(st, actor_token, at_ns)?
+            if !(actor.role is .Admin) { fail radyard.auth.api.v1.AuthError.Forbidden }
+            let count = 0u64
+            for session in st.sessions {
+                if session.user_id == user_id && session.revoked_at_ns.is_none() && session.expires_at_ns > at_ns {
+                    count += 1u64
+                }
+            }
+            count
+        })
+    }
+    fn end_sessions(actor_token: str, user_id: u64) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let actor = require_actor(st, actor_token, at_ns)?
+            if !(actor.role is .Admin) { fail radyard.auth.api.v1.AuthError.Forbidden }
+            if find_user_by_id(st, user_id).is_none() { fail radyard.auth.api.v1.AuthError.NotFound }
+            revoke_sessions_for_user(mut st, user_id, at_ns)
+            record_audit_locked(mut st, Option.Some(actor.user_id), "session.end_all", std.text.show(user_id), at_ns)
+        })
+    }
+
+    fn workspace_root(actor_token: str, user_id: u64) -> str fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, str>(state, |mut st: State| -> str {
+            let actor = require_actor(st, actor_token, at_ns)?
+            if actor.user_id != user_id && !(actor.role is .Admin) { fail radyard.auth.api.v1.AuthError.Forbidden }
+            for root in st.roots {
+                if root.user_id == user_id { return root.path.clone() }
+            }
+            "".clone()
+        })
+    }
+
+    fn assign_root(actor_token: str, user_id: u64, path: str) fails { radyard.auth.api.v1.AuthError } {
+        if !path.is_empty() {
+            if !path.starts_with("/") || path.len() < 2u64 || path.contains("//") || path.ends_with("/") {
+                fail radyard.auth.api.v1.AuthError.InvalidInput
+            }
+            for part in path.split("/") {
+                if part == "." || part == ".." { fail radyard.auth.api.v1.AuthError.InvalidInput }
+            }
+            for byte in std.bytes.of_str(path) {
+                if byte < 32u8 || byte == 127u8 { fail radyard.auth.api.v1.AuthError.InvalidInput }
+            }
+        }
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let actor = require_actor(st, actor_token, at_ns)?
+            if !(actor.role is .Admin) { fail radyard.auth.api.v1.AuthError.Forbidden }
+            if find_user_by_id(st, user_id).is_none() { fail radyard.auth.api.v1.AuthError.NotFound }
+            let candidate = st.clone()
+            candidate.roots = []
+            for root in st.roots {
+                if root.user_id != user_id { candidate.roots.push(root.clone()) }
+            }
+            if !path.is_empty() { candidate.roots.push(WorkspaceRoot { user_id, path: path.clone() }) }
+            record_audit_locked(mut candidate, Option.Some(actor.user_id), "workspace.assign", std.text.show(user_id), at_ns)
+            AccountStore.save(candidate)?
+            st = candidate
+        })
+    }
+
     fn list_users(actor_token: str) -> Vec<radyard.auth.api.v1.User> fails { radyard.auth.api.v1.AuthError } {
         let at_ns = now_ns()
         std.sync.Shared.with_mutex<State, Vec<radyard.auth.api.v1.User>>(

@@ -1,0 +1,47 @@
+namespace radyard.server
+
+pub service HostBridge {
+    fn run(action: str, args: Vec<str>) -> Option<str>
+}
+priv layer NoHost: HostBridge {
+    fn run(action: str, args: Vec<str>) -> Option<str> { .None }
+}
+priv layer LocalHost: HostBridge needs { std.sys.Env, std.sys.Process } {
+    fn run(action: str, args: Vec<str>) -> Option<str> {
+        let path = std.sys.Env.var("RADYARD_HOST_BIN") ?? return .None
+        if !path.starts_with("/") { return .None }
+        let command = std.sys.command(path)
+        std.sys.arg(mut command, action)
+        for value in args {
+            if value.len() > 65536u64 { return .None }
+            std.sys.arg(mut command, value)
+        }
+        let output = std.sys.Process.run_status(command) catch { _ => return .None }
+        if output.status is .Code(0) { return .Some(output.stdout.clone()) }
+        .None
+    }
+}
+
+priv fn preview_yaml(model: str, name: str, settings: radyard.app.api.v1.PresetSettings) -> str needs { radyard.engine.api.v1.EngineService } fails { radyard.app.api.v1.PresetError } {
+        let domain = domain_preset_settings(settings)
+        match radyard.presets.api.v1.validate_settings(domain) {
+            .Err(_) => fail radyard.app.api.v1.PresetError.InvalidSettings,
+            .Ok(_) => {
+                let ids: Vec<u64> = []
+                let fleet: Option<radyard.engine.api.v1.FleetSnapshot> = try {
+                    .Some(radyard.engine.api.v1.EngineService.fleet(radyard.engine.api.v1.local_caller())?)
+                } catch { _ => .None }
+                if fleet is .Some(snapshot) {
+                    for pci in domain.cards {
+                        for card in snapshot.cards {
+                            if card.status is .Healthy && card.pci_address == pci {
+                                ids.push(card.radiance_id)
+                                break
+                            }
+                        }
+                    }
+                }
+                radyard.presets.api.v1.resolved_yaml(model, name, domain, ids)
+            },
+        }
+    }

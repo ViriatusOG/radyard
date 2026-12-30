@@ -25,6 +25,7 @@ pub enum Permission {
     UseHarnesses
     ReadAudit
     ReadMetrics
+    ViewEngineLogs
 }
 
 @derive(Copy, Eq, Show)
@@ -159,6 +160,7 @@ pub fn role_permissions(role: Role) -> Vec<Permission> {
             out.push(.UseHarnesses)
             out.push(.ReadAudit)
             out.push(.ReadMetrics)
+            out.push(.ViewEngineLogs)
         }
         Role.Operator => {
             out.push(.ReadDashboard)
@@ -205,6 +207,10 @@ pub service AuthService {
     fn login(username: str, password: str) -> LoginResult fails { AuthError }
     fn logout(session_token: str) fails { AuthError }
     fn create_user(actor_token: str, request: CreateUserRequest) -> User fails { AuthError }
+    fn active_sessions(actor_token: str, user_id: u64) -> u64 fails { AuthError }
+    fn end_sessions(actor_token: str, user_id: u64) fails { AuthError }
+    fn workspace_root(actor_token: str, user_id: u64) -> str fails { AuthError }
+    fn assign_root(actor_token: str, user_id: u64, path: str) fails { AuthError }
     fn list_users(actor_token: str) -> Vec<User> fails { AuthError }
     fn set_user_role(actor_token: str, user_id: u64, role: Role) -> User fails { AuthError }
     fn set_user_active(actor_token: str, user_id: u64, active: bool) -> User fails { AuthError }

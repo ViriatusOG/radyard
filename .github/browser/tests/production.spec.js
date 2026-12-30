@@ -2,29 +2,47 @@ const { test, expect } = require('@playwright/test')
 const { spawn } = require('node:child_process')
 const { once } = require('node:events')
 const { randomUUID } = require('node:crypto')
-const { mkdtemp, rm } = require('node:fs/promises')
+const { mkdtemp, rm, readFile, writeFile } = require('node:fs/promises')
 const { createServer } = require('node:http')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
 
 test('first run, model controls, navigation, restart and logout', async ({ page }) => {
+  page.setDefaultTimeout(5000)
   const binary = process.env.RADYARD_TEST_SERVER
   if (!binary || !path.isAbsolute(binary)) throw Error('Set RADYARD_TEST_SERVER to the absolute server binary path')
   const host = '127.0.0.1'
-  const probe = createServer().listen(8080, host)
+  const port = Number(process.env.RADYARD_PORT || 8080)
+  const probe = createServer().listen(port, host)
   await once(probe, 'listening')
   await new Promise(resolve => probe.close(resolve))
 
   const calls = []
   let state = 'unloaded'
   const chats = []
+  let candidate = ""
   const engine = createServer(async (req, res) => {
+    if (req.url === '/admin/reload/check' && req.method === 'POST') {
+      for await (const part of req) candidate += part
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      return res.end(JSON.stringify({models:['team'],virtual:[]}))
+    }
+    if (req.url.startsWith('/stats?')) {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        model: 'demo', max_num_seqs: 8, kv_bytes_used: 1048576, kv_bytes_total: 4194304,
+        waiting: 1, kv_tokens_used: 103, kv_tokens_total: 4096,
+        requests: [{slot: 0, state: 'decode', ctx: 103, output: 3, kv_tokens: 103, tps: 20.2, session_id: 'private-test-session'}, {slot: 2, state: 'done', tps: 18.57}],
+        experts: {n_units: 20, tiers: [{name: 'VRAM', units: 10, bytes: 10485760}], layer_units: [20], layer_resident: [10]}
+      }))
+      return
+    }
     if (req.url === '/v1/chat/completions') {
       let body = ''
       for await (const chunk of req) body += chunk
       chats.push({ body: JSON.parse(body), authorization: req.headers.authorization })
       res.writeHead(200, { 'Content-Type': 'application/json' })
-      res.end(JSON.stringify({ choices: [{ message: { content: 'Hello <local> user' } }] }))
+      res.end(JSON.stringify({ usage: { completion_tokens: 5 }, choices: [{ message: { content: 'Hello <local> user' } }] }))
       return
     }
     if (req.method === 'POST') {
@@ -32,16 +50,27 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
       state = req.url.endsWith('/load?wait=0') ? 'loaded' : 'unloaded'
     }
     res.writeHead(200, { 'Content-Type': 'application/json' })
-    res.end(JSON.stringify({ status: 'ok', models: [{ id: 'demo', state }], cards: [] }))
+    res.end(JSON.stringify({ status: 'ok', uptime_s: 38.457514189, models: [{ id: 'demo', state, cards:[0,2], host_bytes: 10485760, host_pinned_bytes: 2097152, drive_bytes: 0 }],
+      cards: [0,1,2].map(card=>({card,name:'Test GPU',vram_bytes:17179869184,used_bytes:1073741824})) }))
   }).listen(0, host)
   await once(engine, 'listening')
   const dir = await mkdtemp(path.join(tmpdir(), 'radyard-browser-'))
+  const config = path.join(dir,'radiance.yaml')
+  const validator = path.join(dir,'radiance')
+  await writeFile(config, '# radyard-managed-fleet\nmemory:\n  gpu-headroom-mib: 256\nmodels: {}\n')
+  await writeFile(validator, '#!/bin/sh\ntest "$1" = --config && test -f "$2" && test "$3" = --check\n',{mode:0o700})
   let child
   async function start() {
     child = spawn(binary, [], {
       stdio: 'inherit',
       env: {
         PATH: process.env.PATH,
+        RADYARD_HOST_BIN: path.resolve(__dirname,'../../../tools/radyard-host'),
+        RADYARD_MANAGED_CONFIG: config,
+        RADYARD_RADIANCE_BIN: validator,
+        RADYARD_PORT: String(port),
+        HF_HUB_OFFLINE: '1',
+        RADYARD_GPU_PCI: '0000:01:00.0,0000:02:00.0,0000:03:00.0',
         LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
         RADYARD_DATA_DIR: dir,
         RADYARD_PREFLIGHT_BIN: process.env.RADYARD_TEST_PREFLIGHT || path.join(path.dirname(binary), 'preflight'),
@@ -51,7 +80,7 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await once(child, 'spawn')
     await expect.poll(async () => {
       if (child.exitCode !== null) throw Error('Server exited during startup')
-      return fetch('http://127.0.0.1:8080/health').then(r => r.ok, () => false)
+      return fetch('http://127.0.0.1:' + port + '/health').then(r => r.ok, () => false)
     }).toBe(true)
   }
   async function stop() {
@@ -79,6 +108,15 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
       await page.getByRole('button', { name: label, exact: true }).click()
       await expect(page.getByRole('alert')).toContainText('demo · ' + result)
       await page.getByText('Return to overview').click()
+      if (result === 'Loaded') {
+        await expect(page.locator('#fleet .slots span')).toHaveCount(8)
+        await expect(page.locator('#fleet .slots .busy')).toHaveCount(1)
+        await expect(page.locator('#fleet')).toContainText('Pinned RAM 2 MiB')
+        await expect(page.locator('#fleet')).toContainText('18.6')
+        await expect(page.locator('#fleet')).toContainText('Expert placement')
+        await expect(page.locator('#fleet')).toContainText('KV cache')
+        await expect(page.locator('#fleet')).not.toContainText('private-test-session')
+      }
     }
     expect(calls).toEqual(['/admin/models/demo/load?wait=0', '/admin/models/demo/unload'])
     await stop()
@@ -86,6 +124,112 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await page.goto('/')
     await expect(page).toHaveURL(/\/login$/)
     await signIn(false)
+    await page.goto('/settings/users')
+    await page.getByText('Add user', { exact: true }).click()
+    await page.getByLabel('Username').fill('reviewer')
+    await page.getByLabel('Password').fill(randomUUID())
+    await page.getByText('Create account').click()
+    await page.getByText('reviewer · Viewer · Active').click()
+    await page.locator('details[open] input[name=root]').fill('/srv/projects/reviewer')
+    await page.locator('details[open] button[value=root]').click()
+    await page.getByText('reviewer · Viewer · Active').click()
+    await expect(page.locator('details[open] input[name=root]')).toHaveValue('/srv/projects/reviewer')
+    await page.goto('/harnesses')
+    await page.getByRole('article').filter({hasText:'microPi'}).getByText('Set up harness').click()
+    await expect(page.locator('#install form').first().locator('[name=harness_id]')).toHaveValue('micro-pi')
+    await expect(page.locator('#install form').first().locator('[name=runtime_name]')).toHaveValue('static-go')
+    await expect(page.locator('[name=approved_workspaces]')).toHaveCount(0)
+    await page.goto('/presets')
+    await page.locator('#studio input[name=model]').fill('demo')
+    await page.getByLabel('Preset name').fill('team')
+    await page.locator('[data-device]').nth(0).check()
+    await page.locator('[data-device]').nth(2).check()
+    await expect(page.getByLabel('PCI addresses')).toHaveValue('0000:01:00.0, 0000:03:00.0')
+    await page.getByLabel('Reserve per GPU').fill('96')
+    await expect(page.locator('#layout')).toContainText('TP 2')
+    await page.getByText('Extra engine flags').click()
+    await page.locator('[name=flags]').fill('tp-wire=exact')
+    await page.getByText('Preview YAML').click()
+    await expect(page.locator('#preview')).toContainText('gpu-headroom-mib: 96')
+    await expect(page.locator('#preview')).toContainText('max-num-seqs: 8')
+    await expect(page.locator('#preview')).toContainText('cards: [0, 2]')
+    await page.getByText('Check with Radiance').click()
+    await expect(page.locator('#preview')).toContainText('Radiance accepted the candidate for team')
+    expect(candidate).toContain('cards: [0, 2]')
+    await page.getByLabel('Deployment').selectOption('copies')
+    await page.getByText('Preview YAML').click()
+    await expect(page.locator('#preview')).toContainText('team-2')
+    await page.getByLabel('Deployment').selectOption('split')
+    await page.getByText('Create preset', {exact: true}).click()
+    await expect(page.getByRole('heading', {name:'Preset created'})).toBeVisible()
+    await page.getByText('Benchmark this preset').click()
+    await expect(page.locator('[name=preset_name]')).toHaveValue('team')
+    await stop()
+    await start()
+    await page.goto('/presets')
+    await signIn(false)
+    await page.goto('/settings/users')
+    await page.getByText('reviewer · Viewer · Active').click()
+    await expect(page.locator('details[open] input[name=root]')).toHaveValue('/srv/projects/reviewer')
+    await page.goto('/presets')
+    await page.getByText('Edit preset').click()
+    await expect(page.getByLabel('Reserve per GPU')).toHaveValue('96')
+    await expect(page.locator('[name=flags]')).toHaveValue('tp-wire=exact')
+    await page.getByLabel('Reserve per GPU').fill('128')
+    await page.getByText('Update preset', {exact:true}).click()
+    await expect(page.getByRole('heading', {name:'Preset updated'})).toBeVisible()
+    await page.goto('/presets')
+    await page.locator('#managed summary').click()
+    await page.locator('#managed input').check()
+    page.once('dialog', dialog => dialog.accept())
+    await page.locator('#deploy').click()
+    await expect(page.locator('#deploy-status')).toContainText('Active configuration · team v2')
+    expect(await readFile(config,'utf8')).toContain('gpu-headroom-mib: 128')
+    expect(await readFile(config+'.previous','utf8')).toContain('gpu-headroom-mib: 256')
+    const capture = spawn(binary, [], {
+      env: {...process.env, RADYARD_CAPTURE_LOGS:'1', RADYARD_DATA_DIR:dir}
+    })
+    try {
+      capture.stdin.write('INFO loaded <unsafe>\nWARN GPU 2\nERROR KV cache failed\nAuthorization: hiddenvalue\n')
+      await page.goto('/settings/logs')
+      await expect(page.locator('.log-line')).toHaveCount(4)
+      await expect(page.locator('#log-lines')).toContainText('[sensitive line hidden]')
+      await expect(page.locator('#log-lines')).not.toContainText('hiddenvalue')
+      await expect(page.locator('#log-lines unsafe')).toHaveCount(0)
+      await page.context().grantPermissions(['clipboard-read','clipboard-write'])
+      await page.locator('#log-level').selectOption('WARN')
+      await page.locator('#log-copy').click()
+      await expect(page.locator('#log-status')).toContainText('Copied')
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toMatch(/WARN GPU 2$/)
+      await page.locator('#log-context').click()
+      await page.locator('.log-line.ERROR input').check()
+      await page.locator('#log-preset').selectOption({index:1})
+      await page.locator('#log-report').click()
+      await expect(page.locator('#log-text')).toHaveValue(/Saved preset team.*128 MiB[\s\S]*KV cache failed/)
+      await expect(page.locator('#log-text')).not.toHaveValue(/WARN GPU/)
+      await page.locator('#log-final').click()
+      await expect(page.locator('#log-feedback')).toContainText('Copied')
+      await page.locator('#log-close').click()
+      await page.locator('#engine-logs summary').click()
+      await page.locator('select[name=level]').selectOption('ERROR')
+      await page.getByText('Save log policy').click()
+      await expect(page.locator('select[name=level]')).toHaveValue('ERROR')
+    } finally {
+      const done = once(capture,'exit')
+      capture.stdin.end()
+      expect((await done)[0]).toBe(0)
+    }
+    const second = spawn(binary, [], {
+      env: {...process.env, RADYARD_CAPTURE_LOGS:'1', RADYARD_DATA_DIR:dir}
+    })
+    const exited = once(second,'exit')
+    second.stdin.end('INFO omitted\nERROR memory pressure\n')
+    expect((await exited)[0]).toBe(0)
+    await page.reload()
+    await expect(page.locator('.log-line')).toHaveCount(1)
+    await expect(page.locator('#log-lines')).toContainText('memory pressure')
+    await page.locator('#log-prev').click()
+    await expect(page.locator('.log-line')).toHaveCount(5)
     await page.goto('/connect')
     await page.getByLabel('Application name').fill('browser')
     await page.getByLabel('Allowed models').fill('demo')
@@ -102,14 +246,39 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     await chat('other')
     await expect(page.getByRole('alert')).toContainText('Forbidden')
     await chat('demo')
-    await expect(page.locator('pre')).toHaveText('Hello <local> user')
+    await expect(page).toHaveURL(/\/playground$/)
+    await expect(page.locator('.chat-message.assistant pre')).toHaveText('Hello <local> user')
+    await expect(page.getByLabel('Prompt')).toHaveValue('')
+    await page.getByRole('button', { name:'Clear messages' }).click()
+    await expect(page.locator('.chat-message')).toHaveCount(0)
+    await page.goto('/connect')
+    await page.goto('/benchmarks')
+    await page.getByLabel('Served model ID').fill('demo')
+    await page.getByLabel('Configuration label').fill('team')
+    await page.getByLabel('Gateway API key').fill(key)
+    await page.getByLabel('Measured batches').fill('2')
+    await page.getByLabel('Parallel requests', {exact:true}).fill('2')
+    await page.getByLabel('Compare concurrency').check()
+    await page.getByLabel('I understand').check()
+    await page.getByText('Run test', { exact: true }).click()
+    await expect(page.locator('#runs article')).toHaveCount(2)
+    await expect(page.locator('#runs')).toContainText('output tok/s')
+    await expect(page.locator('#sample-status')).toContainText('Completed 6 measured requests')
+    const download = page.waitForEvent('download')
+    await page.locator('#export-runs').click()
+    const json = await readFile(await (await download).path(),'utf8')
+    expect(JSON.parse(json).map(row => row.parallel)).toEqual([1,2])
+    expect(json).not.toContain(key)
+    expect(json).not.toContain('sky is blue')
+    expect(chats).toHaveLength(8)
     await page.goto('/connect')
     await page.getByLabel('Key ID').fill('1')
     await page.getByRole('button', { name: 'Revoke key' }).click()
     await expect(page.getByRole('heading', { name: 'API key revoked' })).toBeVisible()
     await chat('demo')
     await expect(page.getByRole('alert')).toContainText('KeyRevoked')
-    expect(chats).toEqual([{
+    expect(chats).toHaveLength(8)
+    expect(chats.slice(0,1)).toEqual([{
       body: { model: 'demo', messages: [{ role: 'user', content: 'Hello' }], stream: false },
       authorization: undefined
     }])
@@ -120,6 +289,10 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
       expect(response.status(), href).toBe(200)
       await expect(nav.locator('[aria-current=page]')).toHaveAttribute('href', href)
       expect(await page.evaluate(() => document.documentElement.scrollWidth), href).toBeLessThanOrEqual(390)
+    }
+    for (const path of ['/settings/logs','/settings/users','/presets','/benchmarks','/harnesses']) {
+      await page.goto(path)
+      expect(await page.evaluate(() => document.documentElement.scrollWidth), path).toBeLessThanOrEqual(390)
     }
     await nav.getByText('Models', { exact: true }).click()
     await page.getByLabel('Search Hugging Face').fill('demo')

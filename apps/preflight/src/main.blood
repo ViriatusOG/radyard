@@ -95,10 +95,18 @@ priv fn check_render_groups() -> CheckResult needs { std.sys.Fs } {
     }
 }
 
-priv fn check_rocm() -> CheckResult needs { std.sys.Env, std.sys.Fs } {
+priv fn check_rocm() -> CheckResult needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     let rocm_path: str = std.sys.Env.var("ROCM_PATH") ?? "/opt/rocm"
     let version_path: str = std.path.join(rocm_path, ".info/version")
     let .Some(version) = read_optional_text(version_path) else {
+        if std.sys.Env.var("ROCM_PATH").is_none() && (std.sys.Fs.exists("/usr/bin/hipconfig") catch { _ => false }) {
+            let cmd = std.sys.command("/usr/bin/hipconfig")
+            std.sys.arg(mut cmd, "--version")
+            let output = std.sys.Process.run_status(cmd) catch { _ => return result("ROCm", .Gpu, .Fail, "hipconfig unavailable") }
+            if output.status is .Code(0) && !output.stdout.trim().is_empty() {
+                return result("ROCm", .Gpu, .Warn, "Distribution HIP ${output.stdout.trim()} detected. Verify GPU execution separately.")
+            }
+        }
         return result("ROCm", .Gpu, .Fail, "missing ROCm version file ${version_path}")
     }
     let trimmed: str = version.trim()

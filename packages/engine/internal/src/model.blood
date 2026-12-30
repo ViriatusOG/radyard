@@ -16,6 +16,10 @@ pub struct WireModel {
     @std.Json(rename: "pinned") pub pinned: bool = false,
     @std.Json(rename: "cards") pub card_ids: Vec<u64> = [],
     @std.Json(rename: "vram_bytes_per_card") pub vram_used_bytes: u64 = 0u64,
+    pub host_bytes: Option<u64> = .None,
+    pub host_pinned_bytes: Option<u64> = .None,
+    pub drive_bytes: Option<u64> = .None,
+    pub waiting: Option<u64> = .None,
     @std.Json(rename: "in_flight") pub active_requests: u64 = 0u64,
     @std.Json(rename: "load_progress") pub load_progress: Option<WireLoadProgress> = .None,
 }
@@ -35,7 +39,7 @@ pub struct WireCard {
 @derive(Eq, Show, std.Json)
 pub struct WireFleet {
     pub version: str = "",
-    @std.Json(rename: "uptime_s") pub uptime_seconds: u64 = 0u64,
+    @std.Json(rename: "uptime_s") pub uptime_seconds: f64 = 0.0,
     pub models: Vec<WireModel> = [],
     pub cards: Vec<WireCard> = [],
 }
@@ -65,7 +69,7 @@ pub struct WireModelControl {
 }
 
 pub fn empty_wire_fleet() -> WireFleet {
-    WireFleet { version: "fake".clone(), uptime_seconds: 0u64, models: [], cards: [] }
+    WireFleet { version: "fake".clone(), uptime_seconds: 0.0, models: [], cards: [] }
 }
 
 pub fn wire_model(name: str, state: str, card_ids: Vec<u64>) -> WireModel {
@@ -169,6 +173,9 @@ pub fn fleet_from_wire(
             card_pci,
             vram_used_bytes: source.vram_used_bytes,
             active_requests: source.active_requests,
+            host_bytes: source.host_bytes, host_pinned_bytes: source.host_pinned_bytes,
+            drive_bytes: source.drive_bytes,
+            waiting: source.waiting,
         })
     }
     for card in mut cards {
@@ -180,7 +187,7 @@ pub fn fleet_from_wire(
     }
     .Ok(radyard.engine.api.v1.FleetSnapshot {
         version: wire.version.clone(),
-        uptime_seconds: wire.uptime_seconds,
+        uptime_seconds: wire.uptime_seconds.to_u64(),
         models,
         cards,
     })

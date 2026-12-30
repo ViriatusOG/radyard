@@ -86,6 +86,7 @@ pub enum Permission {
     UseHarnesses
     ReadAudit
     ReadMetrics
+    ViewEngineLogs
 }
 
 @derive(Eq, Show)
@@ -228,6 +229,96 @@ pub enum ModelCommand { Load, Unload }
 pub enum ControlError { InvalidModel, Forbidden, NotFound, Conflict, Unavailable }
 
 /// Public application façade used by web; module internals stay behind this contract.
+pub struct Device {
+    pub pci: str, pub index: u64, pub name: str, pub capacity: u64, pub used: Option<u64>,
+    pub status: str, pub utilization: Option<f64>, pub temperature: Option<f64>,
+}
+
+// Allowlist counters only. Session IDs and request content never enter this view.
+@derive(std.Json)
+pub struct Slot {
+    pub state: str = "",
+    pub slot: i64 = -1i64,
+    pub ctx: u64 = 0u64,
+    pub kv_tokens: u64 = 0u64,
+    pub output: u64 = 0u64,
+    pub tps: f64 = 0.0,
+}
+
+@derive(std.Json)
+pub struct Tier { pub name: str, pub units: u64, pub bytes: u64 }
+
+@derive(std.Json)
+pub struct Experts {
+    pub n_units: u64,
+    pub tiers: Vec<Tier> = [],
+    pub layer_units: Vec<u64> = [],
+    pub layer_resident: Vec<u64> = [],
+}
+
+@derive(std.Json)
+pub struct ModelStats {
+    pub model: str,
+    pub kv_bytes_used: Option<f64> = .None,
+    pub kv_bytes_total: Option<f64> = .None,
+    pub kv_tokens_used: Option<u64> = .None,
+    pub kv_tokens_total: Option<u64> = .None,
+    pub max_num_seqs: Option<u64> = .None,
+    pub waiting: Option<u64> = .None,
+    pub experts: Option<Experts> = .None,
+    pub requests: Vec<Slot> = [],
+}
+
+pub struct Activity {
+    pub pinned: Option<u64> = .None, pub host: Option<u64>, pub drive: Option<u64>, pub waiting: Option<u64>,
+    pub model: str, pub cards: Vec<str>, pub bytes_per_card: u64, pub requests: u64,
+    pub progress: u64, pub status: str,
+}
+
+pub struct Fleet { pub devices: Vec<Device>, pub activity: Vec<Activity> }
+
+@derive(std.Json)
+pub struct LogPolicy {
+    pub level: str = "INFO"
+    pub days: u64 = 7u64
+    pub mib: u64 = 100u64
+}
+
+@derive(std.Json)
+pub struct EngineLine {
+    pub at_ms: u64
+    pub level: str
+    pub component: str
+    pub message: str
+}
+
+@derive(std.Json)
+pub struct LogPage {
+    pub policy: LogPolicy
+    pub lines: Vec<EngineLine> = []
+    pub older: u64 = 0u64
+    pub problem: str = ""
+}
+
+pub struct AccessGrant { pub id: u64, pub label: str }
+pub struct Member {
+    pub user: User
+    pub sessions: u64
+    pub inherited: Vec<str>
+    pub grants: Vec<AccessGrant>
+    pub root: str
+}
+
+pub enum AccessChange {
+    Create(str, str, Role)
+    RoleChange(u64, Role)
+    Active(u64, bool)
+    Grant(u64, Permission, Option<str>)
+    Revoke(u64)
+    Root(u64, str)
+    EndSessions(u64)
+}
+
 pub service AppApi {
     fn dashboard() -> OperationStatus
     fn models() -> OperationStatus
@@ -446,6 +537,22 @@ pub service AppApi {
 
     // Authentication use cases use the exact public auth signatures through
     // aliases above. The composition root supplies the corresponding services.
+    fn activity_stats(model: str) -> Option<ModelStats>
+    fn fleet() -> Option<Fleet>
+    fn preview(model: str, name: str, settings: PresetSettings) -> str fails { PresetError }
+    fn engine_logs(token: str, before: u64) -> LogPage fails { AuthError }
+    fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { AuthError }
+    fn host_cpu(token: str) -> str fails { AuthError }
+    fn host_library(token: str) -> str fails { AuthError }
+    fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { AuthError }
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str) -> str fails { AuthError }
+    fn check_candidate(token: str, yaml: str) -> str fails { AuthError }
+    fn save_log_policy(token: str, policy: LogPolicy) fails { AuthError }
+    fn access_log(token: str) -> Vec<ViewRow> fails { AuthError }
+    fn harness_adapters() -> Vec<HarnessAdapterManifest>
+    fn members(token: str) -> Vec<Member> fails { AuthError }
+    fn change_access(token: str, change: AccessChange) fails { AuthError }
+    fn workspace_root(token: str, id: u64) -> str fails { AuthError }
     fn setup_status() -> SetupState
     fn begin_setup() -> SetupResult fails { AuthError }
     fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError }

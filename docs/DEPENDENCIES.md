@@ -12,7 +12,7 @@ The only intended host requirements are:
 - A pinned reverse proxy such as Caddy for TLS termination. The app binds to localhost by default and does not serve TLS itself.
 - Audited `libargon2` runtime/development files for the isolated auth FFI package. Blood crypto/TLS is not used for security decisions.
 
-No Docker, distro Python, Node/npm, or unlisted system library is a Radyard runtime dependency. BetterBench's standalone Python environment is a later benchmark-specific dependency, not a frontend dependency.
+The optional host helper uses Bash, curl, jq, util-linux flock, coreutils, awk, sed, diff and tar with xz. Workspace runs require Bubblewrap with unprivileged namespaces and a static adapter bridge built with Go 1.27.1 (standard library only). The bridge binary is separate from the Blood application. The DeepSeek headless adapter on Linux x86-64 uses its own Node 24.22.3 and npm lockfile, plus the Ubuntu glibc loader, libstdc++, libgcc, libdl, libpthread and libm. microPi uses the static upi-v0.5.23 release. No Docker, distro Python or system Node is required. BetterBench's standalone Python environment is a later benchmark-specific dependency, not a frontend dependency.
 
 ## Proposed supported baseline
 

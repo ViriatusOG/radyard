@@ -127,6 +127,10 @@ pub struct ModelState {
     pub card_pci: Vec<str>,
     pub vram_used_bytes: u64,
     pub active_requests: u64,
+    pub host_bytes: Option<u64>,
+    pub host_pinned_bytes: Option<u64> = .None,
+    pub drive_bytes: Option<u64>,
+    pub waiting: Option<u64>,
 }
 
 /// Optional telemetry stays None when the driver or Radiance did not report it.
@@ -188,6 +192,7 @@ pub service EngineService {
     fn fleet(caller: Caller) -> FleetSnapshot fails { EngineError }
     fn health(caller: Caller, model: Option<str>) -> HealthReport fails { EngineError }
     fn metrics(caller: Caller) -> TextReport fails { EngineError }
+    fn model_stats(caller: Caller, model: str) -> TextReport fails { EngineError }
     fn stats(caller: Caller) -> TextReport fails { EngineError }
     fn reload(caller: Caller) -> ReloadResult fails { EngineError }
     fn reload_check(caller: Caller, candidate_yaml: str) -> ReloadCheckResult fails { EngineError }

@@ -90,9 +90,82 @@ pre { margin: 14px 0 0; padding: 15px; overflow-x: auto; border-radius: 10px; ba
 footer { margin-top: 36px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12px; }
 @media (max-width: 950px) { .stats, .split { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 650px) { .page { padding: 0 16px 32px; } .masthead-top, .section-head { display: block; } .masthead-tools { margin-top: 16px; } .stats, .split, .field-grid { grid-template-columns: 1fr; } .section-head .badge { margin-top: 15px; } }
+html[data-theme="light"] { --bg:#f6f5f3; --panel:#fff; --accent:#6544b0; --line:#e2e0e8; --panel-2:#f1ecfc; --input:#fff }
+body { font-size:14px; overflow-wrap:anywhere }
+main, main * { min-width:0 }
+.masthead { display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:16px }
+.masthead-top { margin:0 }
+.masthead-tools { margin-left:10px }
+.account { justify-content:flex-end; padding:8px 0; font-size:12px }
+section { padding-top:20px }
+h1 { font-size:clamp(28px,4vw,38px) }
+h2 { font-size:22px }
+h3 { margin-bottom:12px }
+small { color:var(--muted) }
+.panel, .stat { border-radius:14px; padding:19px; overflow-wrap:anywhere }
+.panel > a:not(.button) { display:block; font-weight:600; color:var(--accent); padding:10px 0; border-top:1px solid var(--line) }
+summary { cursor:pointer; font-weight:650; font-size:15px }
+details[open] > summary { margin-bottom:16px }
+details:not(.panel) { border-top:1px solid var(--line); padding:14px 0 }
+nav a,button,.button { border-radius:9px; font-size:13px; font-weight:600 }
+nav a[aria-current=page] { color:var(--accent) }
+button.primary,.search-row button { background:var(--accent); color:var(--panel) }
+.subnav { margin:0 0 16px; padding:5px; border-radius:12px; background:var(--panel); border:1px solid var(--line) }
+.actions { margin:16px 0 0; align-items:end }
+.field { font-weight:550 }
+.field input,.field select,.field textarea { font-size:14px; font-weight:400 }
+input[type=checkbox] { width:auto; accent-color:var(--accent) }
+.search-row select { max-width:75px }
+#filter {flex:1;min-width:150px} #format {width:auto}
+.workspace { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:20px; align-items:start }
+.devices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:10px; margin-bottom:14px }
+.device { background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:14px }
+.device small,.device progress { display:block; margin:5px 0 }
+.device:has(input) { cursor:pointer }
+.device:has(:checked) { background:var(--panel-2);border-color:var(--accent) }
+progress { width:100%;accent-color:var(--accent) }
+.bar { display:flex;flex-wrap:wrap;gap:10px;justify-content:space-between;align-items:baseline;margin-bottom:10px }
+.slots { display:flex; flex-wrap:wrap; gap:5px; margin:10px 0 }
+.slots span { background:var(--panel-2);color:var(--accent);border-radius:7px;min-width:30px;text-align:center;padding:6px;font-weight:600 }
+.slots .busy { background:var(--good);color:var(--panel) }
+.negative { color:var(--bad) }
+.stat strong { font-size:17px }
+@media(max-width:800px) { .workspace,.split { grid-template-columns:1fr } nav a { padding:8px } .masthead { gap:9px } .panel { padding:15px } .field-grid { grid-template-columns:1fr } }
+ .log-grid { display:grid;grid-template-columns:minmax(0,1fr) 275px;gap:15px;align-items:start }
+.log-list { padding:0;overflow:hidden }
+.log-tools { display:flex;align-items:center;gap:9px;flex-wrap:wrap;justify-content:space-between;padding:12px }
+.log-tools input[type=search] { flex:1 1 180px }
+.log-tools select { width:auto;max-width:100% }
+.log-line { display:grid;grid-template-columns:18px 90px 48px 1fr;gap:9px;align-items:baseline;border-block-start:1px solid var(--line);padding:11px 13px;font:12px/1.55 ui-monospace,monospace;overflow-wrap:anywhere;cursor:pointer }
+.log-line input { margin:0;align-self:center }
+.log-line code {white-space:pre-wrap}
+.log-line b { color:var(--good) }
+.log-line.ERROR { background:color-mix(in srgb,var(--bad) 8%,var(--panel)) }
+.log-line.ERROR b,#log-error { color:var(--bad) }
+.log-line.WARN b { color:var(--warn) }
+.log-line:has(:checked) { background:var(--panel-2);box-shadow:inset 3px 0 var(--accent) }
+#engine-logs hr { border:0;border-top:1px solid var(--line);margin:18px 0 }
+#engine-logs button:disabled {opacity:.55;cursor:default}
+#log-copy { margin-left:auto }
+#log-text { font:13px/1.5 ui-monospace,monospace }
+#log-status { color:var(--good);margin:12px 0 }
+@media(max-width:860px){ .log-grid {grid-template-columns:1fr} }
+@media(max-width:530px){ .log-line {grid-template-columns:18px 90px 1fr} .log-line code{grid-column:2/-1} }
+.engine-status {margin:0 0 1.1rem;color:var(--muted)}
+.chat-workspace {display:grid;grid-template-columns:minmax(0,1fr) minmax(13rem,23%);gap:16px;align-items:start}
+.chat-panel form {border-top:1px solid var(--line);padding-top:16px}
+#chat-transcript {min-height:10rem;max-height:55vh;overflow:auto;padding:6px 2px 16px}
+.chat-message {margin:0 0 12px;padding:12px 14px;border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere}
+.chat-message pre {white-space:pre-wrap;margin:6px 0 0}
+.chat-message.user {margin-left:12%}
+.chat-message.assistant {margin-right:12%}
+.settings-tile {display:block;padding:12px 0;border-top:1px solid var(--line);text-decoration:none}
+.settings-tile small {display:block;margin-top:4px;color:var(--muted)}
+@media(max-width:760px){.chat-workspace{grid-template-columns:minmax(0,1fr)}}
+
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-99Q2BQDsbSYKfk340z6R/ELnyTOE3X10Z6014stXUY0='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -116,12 +189,16 @@ pub fn anonymous_context(theme: str) -> PageContext {
     }
 }
 
+priv fn role_name(role: radyard.app.api.v1.Role) -> str {
+    match role { .Admin => "Admin", .Operator => "Operator", .User => "User", .Viewer => "Viewer" }
+}
+
 pub fn context_from_session(session_token: str, session: radyard.app.api.v1.SessionInfo, theme: str) -> PageContext {
     PageContext {
         session_token: session_token.clone(),
         user_id: session.user_id,
         username: session.username.clone(),
-        role: std.text.show(session.role),
+        role: role_name(session.role),
         csrf_token: session.csrf_token.clone(),
         theme: if theme == "dark" { "dark" } else { "light" },
         authenticated: true,
@@ -207,19 +284,15 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     b.raw_trusted(" · Radyard</title><style>")
     b.raw_trusted(PAGE_CSS)
     b.raw_trusted("</style></head><body>")
-    b.raw_trusted("<a class=\"skip\" href=\"#main-content\">Skip to content</a><div class=\"page\"><header class=\"masthead\"><div class=\"masthead-top\"><a class=\"brand\" href=\"/\"><span class=\"brand-mark\">R</span><span>Radyard<small>EDITORIAL WORKSPACE</small></span></a><div class=\"masthead-tools\"><span class=\"sample\">Server-rendered</span><nav aria-label=\"Theme\"><a href=\"/theme/light\">Light</a><a href=\"/theme/dark\">Dark</a></nav></div></div>")
+    b.raw_trusted("<a class=\"skip\" href=\"#main-content\">Skip to content</a><div class=\"page\"><header class=\"masthead\"><div class=\"masthead-top\"><a class=\"brand\" href=\"/\"><span class=\"brand-mark\">R</span><span>Radyard<small>RADIANCE</small></span></a></div>")
     b.raw_trusted("<nav aria-label=\"Primary navigation\">")
-    push_nav_link(mut b, active, "/", "Overview")
-    push_nav_link(mut b, active, "/models", "Models")
-    push_nav_link(mut b, active, "/presets", "Presets")
-    push_nav_link(mut b, active, "/updates", "Updates & restore")
-    push_nav_link(mut b, active, "/plugins", "Plugins")
-    push_nav_link(mut b, active, "/restore", "Restore points")
-    push_nav_link(mut b, active, "/backups", "Backups")
-    push_nav_link(mut b, active, "/connect", "Connect an app")
-    push_nav_link(mut b, active, "/benchmarks", "Benchmarks")
-    push_nav_link(mut b, active, "/harnesses", "Harnesses")
-    push_nav_link(mut b, active, "/playground", "Playground")
+    let primary: str = if active == "/presets" || active == "/benchmarks" { "/models" }
+        else if active == "/" || active == "/models" || active == "/playground" || active == "" { active }
+        else { "/settings" }
+    push_nav_link(mut b, primary, "/", "Overview")
+    push_nav_link(mut b, primary, "/models", "Models")
+    push_nav_link(mut b, primary, "/playground", "Playground")
+    push_nav_link(mut b, primary, "/settings", "Settings")
     b.raw_trusted("</nav></header>")
     if context.authenticated {
         b.raw_trusted("<div class=\"account\"><span class=\"muted\">Signed in as ")
@@ -234,7 +307,13 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     }
     b.raw_trusted("<main id=\"main-content\">")
     b.html(body)
-    b.raw_trusted("</main><footer>Radyard · Radiance workspace</footer></div></body></html>")
+    b.raw_trusted("</main><footer>Radyard · Radiance workspace</footer></div>")
+    if context.authenticated {
+        b.raw_trusted("<script>")
+        b.raw_trusted(WORKSPACE_SCRIPT)
+        b.raw_trusted("</script>")
+    }
+    b.raw_trusted("</body></html>")
     secure_response(http.Response.html(status, b.finish()))
 }
 
@@ -289,35 +368,47 @@ priv fn push_rows_table(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel)
     b.raw_trusted("</tbody></table></div>")
 }
 
-priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: PageContext, model: radyard.app.api.v1.ViewModel) {
+priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: PageContext, model: radyard.app.api.v1.ViewModel) needs { radyard.app.api.v1.AppApi } {
     match page {
         .Dashboard => {
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .LoadModels, .None).allowed { return }
             b.raw_trusted("<div class=\"panel\"><h3>Model controls</h3><p class=\"muted\">Use the model ID shown in the engine fleet. Loading can continue in the background.</p><form method=\"post\" action=\"/models/load\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field\">Radiance model ID<input name=\"model\" required autocomplete=\"off\"></label><div class=\"actions\"><button type=\"submit\">Load model</button><button type=\"submit\" formaction=\"/models/unload\">Unload model</button></div></form></div>")
         },
         .Models => {
-            b.raw_trusted("<div class=\"panel\"><h3>Search Hugging Face</h3><p class=\"muted\">Search results are labeled with the composed operation and persistence status.</p><form method=\"post\" action=\"/models/search\">")
+            let manage = radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageModels, .None).allowed
+            if manage { search_box(mut b, context, "") }
+            library(mut b, context)
+            if !manage { return }
+            b.raw_trusted(r#"<details class="panel"><summary>Queue a model download manually</summary><p>Public RAD or GGUF files only. Radyard gets the expected size and SHA-256 from the pinned revision.</p><form method="post" action="/models/public">"#)
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"search-row\"><input name=\"query\" aria-label=\"Search Hugging Face\" placeholder=\"Search models…\"><input name=\"limit\" aria-label=\"Search limit\" inputmode=\"numeric\" value=\"10\"><button type=\"submit\">Search</button></div></form></div>")
-            b.raw_trusted("<div class=\"panel\"><h3>Queue a model download</h3><p class=\"muted\">A queued download is not a completed or durable library entry until its adapter verifies it.</p><form method=\"post\" action=\"/models/download\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Repository<input name=\"repo_id\" placeholder=\"org/model\" required></label><label class=\"field\">Commit<input name=\"commit\" placeholder=\"40-character revision\" required></label><label class=\"field wide\">File path<input name=\"file_path\" placeholder=\"model.rad\" required></label><label class=\"field\">Expected bytes<input name=\"expected_size_bytes\" inputmode=\"numeric\" required></label><label class=\"field\">Expected checksum<input name=\"expected_checksum\" required></label><label class=\"field\">Checksum<input name=\"checksum_algorithm\" value=\"blake3\"></label><label class=\"field\">Token scope<select name=\"token_scope\"><option value=\"server\">Server</option><option value=\"user\">User</option></select></label><label class=\"field\">User ID (optional)<input name=\"user_id\" inputmode=\"numeric\"></label><label class=\"field\">Gated<input name=\"gated\" type=\"checkbox\" value=\"true\"></label></div><div class=\"actions\"><button type=\"submit\">Queue download</button></div></form></div>")
+            b.raw_trusted(r#"<div class="field-grid"><label class="field">Repository<input name="repo" placeholder="org/model" required></label><label class="field">Commit<input name="commit" pattern="[a-f0-9]{40}" placeholder="40-character revision" required></label><label class="field">File path<input name="file" placeholder="model.rad" required></label></div><button>Queue verified download</button></form></details>"#)
         },
         .Presets => {
-            b.raw_trusted("<div class=\"panel\"><h3>Create a typed preset</h3><p class=\"muted\">Stable PCI card identifiers are required; no GPU identity is invented by the form.</p><form method=\"post\" action=\"/presets/create\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" placeholder=\"/models/model.rad\" required></label><label class=\"field\">Preset name<input name=\"name\" required></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\" value=\"4096\"></label><label class=\"field\">Tensor parallel width<input name=\"tensor_parallel_width\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">Stable PCI cards (comma separated)<input name=\"cards\" placeholder=\"0000:01:00.0\"></label><label class=\"field\">VRAM headroom bytes<input name=\"vram_headroom_bytes\" inputmode=\"numeric\" value=\"100663296\"></label></div><div class=\"actions\"><button type=\"submit\">Create preset</button></div></form></div>")
-            b.raw_trusted("<div class=\"panel\"><h3>Update or apply a preset</h3><p class=\"muted\">Expected version and exact raw YAML protect hand edits and concurrent updates.</p><form method=\"post\" action=\"/presets/update\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" required></label><label class=\"field\">Preset name<input name=\"name\" required></label><label class=\"field\">Expected version<input name=\"expected_version\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\" value=\"4096\"></label><label class=\"field\">Tensor parallel width<input name=\"tensor_parallel_width\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">Stable PCI cards<input name=\"cards\"></label><label class=\"field wide\">Expected raw YAML<textarea name=\"expected_raw_yaml\"></textarea></label></div><div class=\"actions\"><button type=\"submit\">Update preset</button></div></form><form method=\"post\" action=\"/presets/apply\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" required></label><label class=\"field\">Preset name<input name=\"name\" required></label><label class=\"field\">Expected version<input name=\"expected_version\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Context length<input name=\"context_length\" inputmode=\"numeric\" value=\"4096\"></label><label class=\"field\">Tensor parallel width<input name=\"tensor_parallel_width\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">Stable PCI cards<input name=\"cards\"></label><label class=\"field wide\">Expected raw YAML<textarea name=\"expected_raw_yaml\"></textarea></label></div><div class=\"actions\"><button type=\"submit\">Validate and apply</button></div></form></div>")
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, .None).allowed {
+                b.raw_trusted("<div class='panel'><h3>Saved presets · read only</h3>")
+                for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
+                    b.raw_trusted("<details><summary>")
+                    b.text("${preset.name} · ${preset.model}")
+                    b.raw_trusted("</summary><pre>")
+                    b.text(preset.raw_yaml)
+                    b.raw_trusted("</pre></details>")
+                }
+                b.raw_trusted("</div>")
+                return
+            }
+            studio(mut b, context)
             b.raw_trusted("<div class=\"panel\"><h3>Validate candidate YAML</h3><p class=\"muted\">Validation status includes command and reload adapter results; unsupported adapters are not reported as valid.</p><form method=\"post\" action=\"/presets/validate\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field wide\">Candidate YAML<textarea name=\"yaml\" placeholder=\"models: {}\"></textarea></label><div class=\"actions\"><button type=\"submit\">Validate</button></div></form></div>")
         },
         .Updates => {
+            if model.status is .Unsupported || model.status is .Unimplemented {
+                b.raw_trusted("<p class='panel'>Automatic updates are unavailable on this installation.</p>")
+                return
+            }
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUpdates, .None).allowed { return }
             b.raw_trusted("<div class=\"panel\"><h3>Update channels and approved runs</h3><p class=\"muted\">Checks, approval, and execution use the composed update service; unsupported release adapters return typed errors.</p><form method=\"post\" action=\"/updates/configure\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Channel ID<input name=\"channel_id\" value=\"engine\" required></label><label class=\"field\">Kind<select name=\"kind\"><option value=\"engine\">Engine</option><option value=\"app\">App</option><option value=\"plugin\">Plugin</option></select></label><label class=\"field\">Name<input name=\"name\" value=\"radiance\" required></label><label class=\"field wide\">Repository<input name=\"repository_url\" value=\"https://git.stilldeadco.de/radiance/radiance-ro.git\" required></label><label class=\"field\">Configured<input name=\"configured\" type=\"checkbox\" value=\"true\" checked></label><label class=\"field\">Scheduled<input name=\"schedule_enabled\" type=\"checkbox\" value=\"true\"></label><label class=\"field\">Interval seconds<input name=\"interval_seconds\" inputmode=\"numeric\" value=\"3600\"></label></div><div class=\"actions\"><button type=\"submit\">Configure channel</button></div></form>")
@@ -332,6 +423,11 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<label class=\"field\">Candidate ID<input name=\"candidate_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Run approved candidate</button></div></form></div>")
         },
         .Plugins => {
+            if model.status is .Unsupported || model.status is .Unimplemented {
+                b.raw_trusted("<p class='panel'>Plugin installation are unavailable on this installation.</p>")
+                return
+            }
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePlugins, .None).allowed { return }
             b.raw_trusted("<div class=\"panel\"><h3>Trusted plugin sources</h3><p class=\"muted\">Adding and trusting a source requires an authenticated administrator principal.</p><form method=\"post\" action=\"/plugins/sources\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Source ID<input name=\"source_id\" value=\"radiance-ktq\" required></label><label class=\"field\">Name<input name=\"name\" value=\"radiance-ktq\" required></label><label class=\"field wide\">Repository URL<input name=\"url\" value=\"https://git.stilldeadco.de/ktquant/radiance-ktq.git\" required></label><label class=\"field\">Kind<select name=\"kind\"><option value=\"forgejo\">Forgejo</option><option value=\"git\">Git</option></select></label><label class=\"field\">Revision<input name=\"revision\" value=\"ktq-2.14.0-r0.7.16\" required></label></div><div class=\"actions\"><button type=\"submit\">Add source</button></div></form><form method=\"post\" action=\"/plugins/trust\">")
@@ -346,6 +442,11 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<label class=\"field\">Installation ID<input name=\"installation_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Activate plugin</button></div></form></div>")
         },
         .Restore => {
+            if model.status is .Unsupported || model.status is .Unimplemented {
+                b.raw_trusted("<p class='panel'>Restore points are unavailable on this installation.</p>")
+                return
+            }
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageRestores, .None).allowed { return }
             b.raw_trusted("<div class=\"panel\"><h3>Create a restore point</h3><p class=\"muted\">The application façade reports simulated, volatile, and durable status explicitly. Empty optional references are not fabricated.</p><form method=\"post\" action=\"/restore/create\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">App version<input name=\"app_version\" required></label><label class=\"field\">Engine commit<input name=\"engine_commit\" required></label><label class=\"field wide\">Engine build directory<input name=\"engine_build_dir\" required></label><label class=\"field\">ROCm version<input name=\"rocm_version\" required></label><label class=\"field\">Compiler version<input name=\"compiler_version\" required></label><label class=\"field\">Kernel version<input name=\"kernel_version\" required></label><label class=\"field wide\">Database path<input name=\"database_path\" required></label></div><div class=\"actions\"><button type=\"submit\">Create snapshot</button></div></form></div>")
@@ -356,6 +457,11 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<div class=\"actions\"><button type=\"submit\">Rollback</button></div></form></div>")
         },
         .Backups => {
+            if model.status is .Unsupported || model.status is .Unimplemented {
+                b.raw_trusted("<p class='panel'>Backup export and import are unavailable on this installation.</p>")
+                return
+            }
+            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageRestores, .None).allowed { return }
             b.raw_trusted("<div class=\"panel\"><h3>Export a portable backup</h3><p class=\"muted\">Export creates a versioned JSON archive with BLAKE3 checksums. The server requires ManageRestores and CSRF; volatile or simulated state is labeled above.</p><form method=\"post\" action=\"/backups/export\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Download backup</button></div></form></div>")
@@ -375,9 +481,26 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<label class=\"field\">Key ID<input name=\"key_id\" type=\"number\" min=\"1\" required></label><div class=\"actions\"><button type=\"submit\">Revoke key</button></div></form></div>")
         },
         .Benchmarks => {
+            host_options(mut b, context, true)
+            b.raw_trusted(r#"<div class="workspace"><div class="panel"><h3>Test a running model</h3><p>Send real chat requests through your gateway key. Load the intended configuration first or select managed presets above.</p><form method="post" action="/benchmarks/sample" id="sample">"#)
+            push_hidden_csrf(mut b, context.csrf_token)
+            b.raw_trusted(r#"<div class="field-grid">
+<label class="field">Served model ID<input name="model" required></label>
+<label class="field">Configuration label<input name="label" required></label>
+<label class="field wide">Gateway API key<input type="password" name="api_key" autocomplete="off" required></label>
+<label class="field wide">Test prompt<textarea name="prompt" required>Explain why the sky is blue in three short sentences.</textarea></label>
+<label class="field">Parallel requests<input name="parallel" type="number" min="1" max="16" value="1" required></label>
+<label class="field">Measured batches<input name="batches" type="number" min="1" max="10" value="3" required></label>
+<label class="wide"><input type="checkbox" name="sweep"> Compare concurrency from 1 up to the selected parallel requests</label>
+<small class="wide" id="plan"></small>
+<label class="wide"><input type="checkbox" name="warm" checked> Warm up once before measuring</label>
+<label class="wide"><input type="checkbox" name="confirm" required> I understand this consumes inference capacity.</label></div>
+<div class="actions"><button class="primary">Run test</button><button type="button" id="stop" disabled>Stop after batch</button></div></form></div>
+<div class="panel"><h3>Compare runs</h3><p class="muted">End-to-end latency includes queueing, inference and transport. Output throughput uses reported token counts. Results last until you leave this page.</p><p id="sample-status" role="status"></p><div id="runs"></div><button id="export-runs" disabled>Save results as JSON</button></div></div>
+<details><summary>Advanced benchmark jobs &amp; reports</summary>"#)
             b.raw_trusted("<div class=\"panel\"><h3>Prepare a benchmark run</h3><p class=\"muted\">Simulated or live status and persistence are shown separately. Quiet-GPU confirmation is required before execution.</p><form method=\"post\" action=\"/benchmarks/runs\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model name<input name=\"model_name\" required></label><label class=\"field\">Repository<input name=\"repo_id\" required></label><label class=\"field wide\">Model revision (40 characters)<input name=\"revision\" required></label><label class=\"field\">Preset name<input name=\"preset_name\" required></label><label class=\"field\">Preset version<input name=\"preset_version\" inputmode=\"numeric\" value=\"1\" required></label><label class=\"field wide\">Stable PCI cards (comma separated)<input name=\"cards\" required></label><label class=\"field\">Phases (decode,prefill,concurrency)<input name=\"phases\" value=\"decode\"></label><label class=\"field\">Pass mode<select name=\"pass_mode\"><option value=\"quick\">Quick</option><option value=\"full\">Full</option></select></label><label class=\"field\">Passes<input name=\"passes\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Concurrency<input name=\"concurrency\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">OpenAI-compatible endpoint<input name=\"endpoint\" value=\"http://127.0.0.1:8000/v1\"></label><label class=\"field\">API key (optional)<input name=\"api_key\"></label><label class=\"field\">Engine commit<input name=\"engine_commit\" required></label><label class=\"field\">Plugin version<input name=\"plugin_version\" required></label></div><div class=\"actions\"><button type=\"submit\">Prepare run</button></div></form></div>")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model name<input name=\"model_name\" required></label><label class=\"field\">Repository<input name=\"repo_id\" required></label><label class=\"field wide\">Model revision (40 characters)<input name=\"revision\" required></label><label class=\"field\">Preset name<input name=\"preset_name\" required></label><label class=\"field\">Preset version<input name=\"preset_version\" inputmode=\"numeric\" value=\"1\" required></label><label class=\"field wide\">Stable PCI cards (comma separated)<input name=\"cards\" required></label><label class=\"field\">Phases (decode,prefill,concurrency)<input name=\"phases\" value=\"decode\"></label><label class=\"field\">Pass mode<select name=\"pass_mode\"><option value=\"quick\">Quick</option><option value=\"full\">Full</option></select></label><label class=\"field\">Passes<input name=\"passes\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field\">Concurrency<input name=\"concurrency\" inputmode=\"numeric\" value=\"1\"></label><label class=\"field wide\">OpenAI-compatible endpoint<input name=\"endpoint\" value=\"http://127.0.0.1:8000/v1\"></label><label class=\"field\">API key (optional)<input type=\"password\" name=\"api_key\"></label><label class=\"field\">Engine commit<input name=\"engine_commit\" required></label><label class=\"field\">Plugin version<input name=\"plugin_version\" required></label></div><div class=\"actions\"><button type=\"submit\">Prepare run</button></div></form></div>")
             b.raw_trusted("<div class=\"panel\"><h3>Confirm, execute, cancel, or compare</h3><p class=\"muted\">Every mutation requires ManageBenchmarks and a valid CSRF token. Reports remain untrusted sandbox data.</p><form method=\"post\" action=\"/benchmarks/confirm\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Run ID<input name=\"run_id\" inputmode=\"numeric\" required></label><label class=\"field\">Confirmed<input name=\"confirmed\" type=\"checkbox\" value=\"true\" checked></label></div><div class=\"actions\"><button type=\"submit\">Confirm quiet GPUs</button></div></form><form method=\"post\" action=\"/benchmarks/execute\">")
@@ -387,22 +510,79 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<label class=\"field\">Run ID<input name=\"run_id\" inputmode=\"numeric\" required></label><div class=\"actions\"><button type=\"submit\">Cancel run</button></div></form><form method=\"post\" action=\"/benchmarks/compare\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Left run ID<input name=\"left_run_id\" inputmode=\"numeric\" required></label><label class=\"field\">Right run ID<input name=\"right_run_id\" inputmode=\"numeric\" required></label></div><div class=\"actions\"><button type=\"submit\">Compare runs</button></div></form></div>")
+            b.raw_trusted("</details>")
         },
         .Harnesses => {
-            b.raw_trusted("<div class=\"panel\"><h3>Harness use operations</h3><p class=\"muted\">UseHarnesses is separate from the admin-only ManageHarnesses permission. Unsupported live adapters return typed errors.</p><form method=\"post\" action=\"/harnesses/detect\">")
+            b.raw_trusted("<div class='split'>")
+            for adapter in radyard.app.api.v1.AppApi.harness_adapters() {
+                b.raw_trusted("<article class='panel'><div class='bar'><h3>")
+                b.text(adapter.name)
+                b.raw_trusted("</h3><span class='badge'>")
+                b.text(adapter.runtime.name)
+                b.raw_trusted("</span></div><p>")
+                b.text(adapter.distribution)
+                b.raw_trusted("</p><p class='muted'>")
+                b.text(adapter.repository_url)
+                b.raw_trusted("</p>")
+                if adapter.harness_id == "micro-pi" || adapter.harness_id == "deepseek-harness" {
+                    let dsh = adapter.harness_id == "deepseek-harness"
+                    let id: str = if dsh { "isolated-dsh" } else { "isolated-upi" }
+                    let version = radyard.app.api.v1.AppApi.workspace_agent(context.session_token, if dsh { "dsh-version" } else { "version" }, "", "") catch { _ => "".clone() }
+                    if !version.is_empty() {
+                        b.text("Verified · ${version}")
+                        let workspace = radyard.app.api.v1.AppApi.workspace_root(context.session_token, context.user_id) catch { _ => "".clone() }
+                        if workspace.is_empty() {
+                            b.raw_trusted("<p>Assign a workspace to this account before starting a task.</p></article>")
+                            continue
+                        }
+                        b.raw_trusted("<form method='post' action='/harnesses/start'>")
+                        push_hidden_csrf(mut b, context.csrf_token)
+                        host_input(mut b, "adapter", id)
+                        b.raw_trusted("<p>One isolated run can read and edit your assigned workspace. Check the results before using the files.</p><label class='field'>Served model ID<input required name='model'></label><label class='field'>Task<textarea required name='prompt' maxlength='8192'></textarea></label><button>Run in workspace</button></form></article>")
+                        continue
+                    }
+                    if context.role == "Admin" {
+                        b.raw_trusted("<form method='post' action='/harnesses/install'>")
+                        push_hidden_csrf(mut b, context.csrf_token)
+                        host_input(mut b, "adapter", id)
+                        b.raw_trusted("<button>")
+                        b.text(if dsh { "Install DeepSeek 0.4.1-alpha.1" } else { "Install microPi 0.5.23" })
+                        b.raw_trusted("</button></form>")
+                    }
+                }
+                if radyard.app.api.v1.AppApi.active_harness_installation(adapter.harness_id) is .Some(installed) {
+                    b.text("Active version ${installed.version}")
+                } else { b.text("No active installation") }
+                b.raw_trusted("<form method='post' action='/harnesses/detect'><input type='hidden' name='harness_id'")
+                let _ = b.attr("value", adapter.harness_id)
+                b.raw_trusted(">")
+                push_hidden_csrf(mut b, context.csrf_token)
+                b.raw_trusted("<div class='actions'>")
+                for operation in adapter.operations {
+                    match operation {
+                        .Detect => b.raw_trusted("<button>Detect</button>"),
+                        .Health => b.raw_trusted("<button formaction='/harnesses/health'>Health</button>"),
+                        .Version => b.raw_trusted("<button formaction='/harnesses/version'>Version</button>"),
+                        .Stop => b.raw_trusted("<button formaction='/harnesses/stop'>Stop</button>"),
+                        .Start => b.raw_trusted("<button disabled>Start</button>"),
+                        _ => {},
+                    }
+                }
+                b.raw_trusted("</div></form>")
+                if context.role == "Admin" {
+                    b.raw_trusted("<div class='actions'><button type='button'")
+                    let _ = b.attr("data-install", adapter.harness_id)
+                    let _ = b.attr("data-runtime", adapter.runtime.name)
+                    let _ = b.attr("data-path", adapter.runtime.path)
+                    b.raw_trusted(">Set up harness</button></div>")
+                }
+                b.raw_trusted("</article>")
+            }
+            b.raw_trusted("</div>")
+            if context.role != "Admin" { return }
+            b.raw_trusted("<details id=\"install\" class=\"panel\"><summary>Install, configure &amp; manage plugins</summary><p>Check the release and runtime pins before installing. The server supplies your assigned workspace. Live installation requires a host adapter.</p><form method=\"post\" action=\"/harnesses/install\"><h3>1 · Source and runtime</h3>")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Detect</button></div></form><form method=\"post\" action=\"/harnesses/start\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Start</button></div></form><form method=\"post\" action=\"/harnesses/stop\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Stop</button></div></form><form method=\"post\" action=\"/harnesses/health\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Health</button></div></form><form method=\"post\" action=\"/harnesses/version\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Version</button></div></form></div>")
-            b.raw_trusted("<div class=\"panel\"><h3>Admin installation and plugin operations</h3><p class=\"muted\">ManageHarnesses remains admin-only. Install, configure, update, plugin, snapshot, and restore mutations also require CSRF.</p><form method=\"post\" action=\"/harnesses/install\">")
-            push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><label class=\"field\">Profile<input name=\"profile\" value=\"default\" required></label><label class=\"field\">Version<input name=\"version\" required></label><label class=\"field\">Revision<input name=\"revision\" required></label><label class=\"field\">Runtime name<input name=\"runtime_name\" required></label><label class=\"field\">Runtime version<input name=\"runtime_version\" required></label><label class=\"field\">Runtime revision<input name=\"runtime_revision\" required></label><label class=\"field wide\">Runtime path<input name=\"runtime_path\" required></label><label class=\"field\">Source URI<input name=\"source_uri\" required></label><label class=\"field\">Source SHA-256<input name=\"source_sha256\" required></label><label class=\"field\">Cache dir<input name=\"cache_dir\" required></label><label class=\"field\">Install root<input name=\"install_root\" required></label><label class=\"field wide\">Database path<input name=\"database_path\" required></label><label class=\"field wide\">Approved workspaces (comma separated)<input name=\"approved_workspaces\"></label><label class=\"field wide\">Payload URI<input name=\"payload_uri\"></label><label class=\"field wide\">Payload SHA-256<input name=\"payload_sha256\"></label><label class=\"field wide\">Selected models (comma separated)<input name=\"selected_models\" required></label></div><div class=\"actions\"><button type=\"submit\">Install harness</button></div></form><form method=\"post\" action=\"/harnesses/configure\">")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><label class=\"field\">Profile<input name=\"profile\" value=\"default\" required></label><label class=\"field\">Version<input name=\"version\" required></label><label class=\"field\">Revision<input name=\"revision\" required></label><label class=\"field\">Runtime name<input name=\"runtime_name\" required></label><label class=\"field\">Runtime version<input name=\"runtime_version\" required></label><label class=\"field\">Runtime revision<input name=\"runtime_revision\" required></label><label class=\"field wide\">Runtime path<input name=\"runtime_path\" required></label><label class=\"field\">Source URI<input name=\"source_uri\" required></label><label class=\"field\">Source SHA-256<input name=\"source_sha256\" required></label></div><h3>2 · Storage and model access</h3><div class=\"field-grid\"><label class=\"field\">Cache dir<input name=\"cache_dir\" required></label><label class=\"field\">Install root<input name=\"install_root\" required></label><label class=\"field wide\">Database path<input name=\"database_path\" required></label><label class=\"field wide\">Payload URI<input name=\"payload_uri\"></label><label class=\"field wide\">Payload SHA-256<input name=\"payload_sha256\"></label><label class=\"field wide\">Selected models (comma separated)<input name=\"selected_models\" required></label></div><div class=\"actions\"><button type=\"submit\">Install harness</button></div></form><h3>3 · Configure a profile</h3><form method=\"post\" action=\"/harnesses/configure\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Installation ID<input name=\"installation_id\" inputmode=\"numeric\" required></label><label class=\"field\">Profile<input name=\"profile\" value=\"default\" required></label><label class=\"field wide\">Selected models (comma separated)<input name=\"selected_models\" required></label></div><div class=\"actions\"><button type=\"submit\">Configure</button></div></form><form method=\"post\" action=\"/harnesses/plugins\">")
             push_hidden_csrf(mut b, context.csrf_token)
@@ -410,56 +590,98 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label><div class=\"actions\"><button type=\"submit\">Snapshot</button></div></form><form method=\"post\" action=\"/harnesses/restore\">")
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label></div><div class=\"actions\"><button type=\"submit\">Restore snapshot</button></div></form></div>")
+            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Snapshot ID<input name=\"snapshot_id\" inputmode=\"numeric\" required></label><label class=\"field\">Harness ID<input name=\"harness_id\" value=\"deepseek-harness\" required></label></div><div class=\"actions\"><button type=\"submit\">Restore snapshot</button></div></form></details>")
         },
         .Playground => {
-            b.raw_trusted("<div class=\"panel\"><h3>Single-turn chat playground</h3><p class=\"muted\">The server checks UseModels for the selected model and verifies that the gateway key belongs to the signed-in user. Messages are sent to Radiance. This page keeps no chat history.</p><form method=\"post\" action=\"/playground/chat\">")
+            b.raw_trusted(r#"<div class="chat-workspace"><section class="panel chat-panel"><div id="chat-transcript" aria-label="Messages" aria-live="polite"><p id="chat-empty" class="muted">Send a prompt to try a running model. Each request is independent.</p></div><form method="post" action="/playground/chat" id="chat-form">"#)
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Model<input name=\"model\" placeholder=\"model-name\" required></label><label class=\"field\">Gateway API key<input type=\"password\" name=\"api_key\" autocomplete=\"off\" required></label><label class=\"field wide\">Prompt<textarea name=\"prompt\" required></textarea></label></div><div class=\"actions\"><button type=\"submit\">Send through gateway</button></div></form></div>")
+            b.raw_trusted(r#"<div class="field-grid"><label class="field">Model<input name="model" list="chat-models" placeholder="Choose a model" required></label><datalist id="chat-models">"#)
+            if radyard.app.api.v1.AppApi.fleet() is .Some(fleet) {
+                for item in fleet.activity {
+                    if !radyard.app.api.v1.AppApi.authorize(context.session_token, .UseModels, .Some(item.model.clone())).allowed { continue }
+                    b.raw_trusted("<option")
+                    let _ = b.attr("value", item.model)
+                    b.raw_trusted("></option>")
+                }
+            }
+            b.raw_trusted(r#"</datalist><label class="field">Gateway API key<input type="password" name="api_key" autocomplete="off" required></label><label class="field wide">Prompt<textarea name="prompt" rows="4" required></textarea></label></div><div class="actions"><button type="submit" class="primary">Send through gateway</button><button type="button" id="chat-clear" hidden>Clear messages</button></div><p id="chat-progress" role="status"></p></form></section><aside class="panel"><h2>Connection</h2><p>Use a key that allows the selected model. Messages and keys entered here stay in this browser tab until you leave.</p>"#)
+            if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageUsers, .None).allowed {
+                b.raw_trusted("<a href='/connect'>Manage API keys →</a>")
+            }
+            b.raw_trusted("</aside></div>")
         },
     }
 }
 
-pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, model: radyard.app.api.v1.ViewModel) -> http.Response {
+pub fn render_workspace(status: u16, context: PageContext, page: WorkspacePage, model: radyard.app.api.v1.ViewModel) -> http.Response needs { radyard.app.api.v1.AppApi } {
     let b = html.Buffer.with_capacity(4096 + model.rows.len() * 128)
     b.raw_trusted("<section id=\"")
     b.text(page_id(page))
-    b.raw_trusted("\"><div class=\"section-head\"><div><p class=\"eyebrow\">Radyard workspace</p><h1>")
+    b.raw_trusted("\"><div class=\"section-head\"><div><h1>")
     b.text(model.title)
-    b.raw_trusted("</h1><p>")
-    b.text(model.description)
-    b.raw_trusted("</p></div><span class=\"badge ")
-    b.text(status_class(model.status))
-    b.raw_trusted("\">")
-    b.text(status_text(model.status))
-    b.raw_trusted("</span></div>")
-    if page is .Dashboard && !model.rows.is_empty() {
-        b.raw_trusted("<div class=\"stats\">")
+    b.raw_trusted("</h1></div></div>")
+    if page is .Dashboard {
         for row in model.rows {
-            if row.label != "Engine health" && row.label != "Engine fleet" && row.label != "Engine status" && row.label != "Monitor status" { continue }
-            b.raw_trusted("<article class=\"stat\"><span>")
-            b.text(row.label)
-            b.raw_trusted("</span><strong>")
+            if row.label != "Engine health" { continue }
+            b.raw_trusted("<p class='engine-status'><strong>Radiance</strong> · ")
             b.text(row.value)
-            b.raw_trusted("</strong></article>")
+            b.raw_trusted("</p>")
         }
+    }
+    if page is .Models || page is .Presets || page is .Benchmarks {
+        b.raw_trusted("<nav class='subnav' aria-label='Model tools'>")
+        let selected: str = if page is .Models { "/models" } else if page is .Presets { "/presets" } else { "/benchmarks" }
+        push_nav_link(mut b, selected, "/models", "Discover")
+        push_nav_link(mut b, selected, "/models#library", "Library")
+        push_nav_link(mut b, selected, "/models#downloads", "Downloads")
+        push_nav_link(mut b, selected, "/presets", "Presets")
+        if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManageBenchmarks, .None).allowed {
+            push_nav_link(mut b, selected, "/benchmarks", "Benchmarks")
+        }
+        b.raw_trusted("</nav>")
+    }
+    if page is .Dashboard {
+        b.raw_trusted("<div class='bar'><h2>Model activity</h2><div class='actions'>")
+        if radyard.app.api.v1.AppApi.authorize(context.session_token, .ViewEngineLogs, .None).allowed {
+            b.raw_trusted("<a class='button' href='/settings/logs'>Engine logs</a>")
+        }
+        b.raw_trusted("<label><input id='refresh' type='checkbox'> Refresh every 5s</label></div></div><div class='workspace'><div>")
+        inspector(mut b, context.session_token, radyard.app.api.v1.AppApi.fleet(), radyard.app.api.v1.AppApi.authorize(context.session_token, .ReadMetrics, .None).allowed)
+        b.raw_trusted("</div><div>")
+    }
+    if page is .Playground && radyard.app.api.v1.AppApi.authorize(context.session_token, .UseHarnesses, .None).allowed { b.raw_trusted("<a class='button' href='/harnesses'>Harness tools →</a>") }
+    if page is .Harnesses {
+        b.raw_trusted("<div class='panel'><p class='eyebrow'>Workspace boundary</p><h3>")
+        for row in model.rows { if row.label == "Assigned workspace" { b.text(row.value) } }
+        b.raw_trusted("</h3><p>Runs require an assigned directory and the Linux workspace bridge. Each task receives access to this project only.</p>")
+        if context.role == "Admin" { b.raw_trusted("<a href='/settings/users'>Manage assignments →</a>") }
         b.raw_trusted("</div>")
     }
-    b.raw_trusted("<div class=\"split\"><div class=\"panel\"><div class=\"panel-head\"><h3>Runtime information</h3><p>Refresh this page to see the latest status.</p></div>")
-    push_rows_table(mut b, model)
-    b.raw_trusted("</div><div>")
     push_workspace_forms(mut b, page, context, model)
-    b.raw_trusted("</div></div></section>")
+    if page is .Dashboard { b.raw_trusted("</div></div>") }
+    b.raw_trusted("<details class='panel'><summary>Runtime information</summary>")
+    b.raw_trusted("<p>")
+    b.text(status_text(model.status))
+    b.raw_trusted(" · ")
+    b.text(model.description)
+    b.raw_trusted("</p>")
+    push_rows_table(mut b, model)
+    b.raw_trusted("</details></section>")
     let active: str = if page is .Presets { "/presets" } else if page is .Restore { "/restore" } else if page is .Backups { "/backups" } else if page is .Dashboard { "/" } else if page is .Models { "/models" } else if page is .Updates { "/updates" } else if page is .Plugins { "/plugins" } else if page is .Benchmarks { "/benchmarks" } else if page is .Harnesses { "/harnesses" } else if page is .Playground { "/playground" } else { "/connect" }
     render_page(status, context, active, page_title(page), b.finish())
 }
 
 pub fn render_message(status: u16, context: PageContext, title: str, message: str) -> http.Response {
+    message_links(status, context, title, message, false)
+}
+
+priv fn message_links(status: u16, context: PageContext, title: str, message: str, logs: bool) -> http.Response {
     let b = html.Buffer.with_capacity(512)
     b.raw_trusted("<section><div class=\"panel\"><h1>")
     b.text(title)
     b.raw_trusted("</h1><p class=\"notice\" role=\"alert\">")
     b.text(message)
+    if logs { b.raw_trusted("</p><p><a class='button' href='/settings/logs'>Inspect engine logs</a>") }
     b.raw_trusted("</p><p><a class=\"button\" href=\"/\">Return to overview</a></p></div></section>")
     render_page(status, context, "", title, b.finish())
 }
@@ -495,7 +717,7 @@ pub fn render_chat(context: PageContext, response: radyard.app.api.v1.Playground
     b.text(if success { "Playground response" } else { "Radiance request failed" })
     b.raw_trusted("</h1><p>")
     b.text(response.model)
-    b.raw_trusted("</p><pre>")
+    b.raw_trusted("</p><pre id='chat-answer'>")
     b.text(answer)
     b.raw_trusted("</pre><p><a class=\"button\" href=\"/playground\">New message</a></p><details><summary>Request details</summary><p>")
     b.text("request_id=${response.request_id}, status=${response.status}, done=${response.done}, chunks=${response.chunks.len()}, operation=${std.text.show(radyard.app.api.v1.AppApi.playground())}, persistence=${std.text.show(radyard.app.api.v1.AppApi.playground_persistence())}")

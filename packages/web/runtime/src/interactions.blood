@@ -1,0 +1,516 @@
+namespace radyard.web.runtime
+
+// Local progressive enhancement. The CSP permits only this exact script.
+pub const WORKSPACE_SCRIPT: str = r#"
+(() => {
+  const get = id => document.getElementById(id)
+  const params = new URLSearchParams(location.hash.slice(1))
+  const setField = (form, key, value) => {
+    const field = form.elements.namedItem(key)
+    if (field && value) field.value = value
+  }
+  for (const form of document.forms) {
+    for (const key of ['model','model_name','preset_name','preset_version','cards','concurrency']) {
+      setField(form, key, params.get(key))
+    }
+  }
+  document.addEventListener('click', event => {
+    const link = event.target.closest('a[data-select]')
+    if (link) link.hash = new URLSearchParams({model: link.dataset.select})
+    const bench = event.target.closest('a[data-bench]')
+    if (bench) bench.hash = new URLSearchParams({model_name:bench.dataset.bench,preset_name:bench.dataset.name,preset_version:bench.dataset.version,cards:bench.dataset.cards,concurrency:bench.dataset.slots})
+  })
+  const chat = get('chat-form')
+  if (chat) {
+    const transcript = get('chat-transcript')
+    const clear = get('chat-clear')
+    const status = get('chat-progress')
+    const send = chat.querySelector('[type=submit]')
+    clear.hidden = false
+    const initial = get('chat-empty').cloneNode(true)
+    clear.onclick = () => {
+      transcript.replaceChildren(initial.cloneNode(true))
+      status.textContent = ''
+    }
+    function message(speaker, content, type) {
+      const card = document.createElement('article')
+      card.className = 'chat-message ' + type
+      const label = document.createElement('strong')
+      const body = document.createElement('pre')
+      label.textContent = speaker
+      body.textContent = content
+      card.append(label, body)
+      get('chat-empty')?.remove()
+      transcript.append(card)
+      transcript.scrollTop = transcript.scrollHeight
+    }
+    chat.onsubmit = async event => {
+      event.preventDefault()
+      if (send.disabled) return
+      const data = new FormData(chat)
+      const prompt = data.get('prompt')
+      if (!prompt.trim()) return
+      send.disabled = clear.disabled = true
+      status.setAttribute('role','status')
+      status.textContent = 'Waiting for ' + data.get('model') + '…'
+      try {
+        const response = await fetch(chat.action, {method:'POST',body:new URLSearchParams(data),redirect:'error'})
+        const doc = new DOMParser().parseFromString(await response.text(),'text/html')
+        const answer = doc.getElementById('chat-answer')
+        if (!response.ok || !answer) {
+          status.textContent = doc.querySelector('[role=alert]')?.textContent || 'The model did not return a reply. Check the engine logs and try again.'
+          status.setAttribute('role','alert')
+          return
+        }
+        message('You', prompt, 'user')
+        message(data.get('model'),answer.textContent,'assistant')
+        if (chat.elements.prompt.value === prompt) chat.elements.prompt.value = ''
+        status.textContent = 'Reply received'
+      } catch {
+        status.textContent = 'Connection interrupted. Your prompt is still here.'
+        status.setAttribute('role','alert')
+      } finally {
+        send.disabled = clear.disabled = false
+      }
+    }
+  }
+  const refresh = get('refresh')
+  if (refresh) {
+    let pending = false
+    setInterval(async () => {
+      if (!refresh.checked || pending || document.hidden) return
+      pending = true
+      try {
+        const response = await fetch('/', {cache:'no-store'})
+        const fleet = new DOMParser().parseFromString(await response.text(), 'text/html').getElementById('fleet')
+        if (!fleet) throw Error()
+        get('fleet').replaceWith(fleet)
+      } catch {
+        refresh.checked = false
+        get('fleet').textContent = 'Refresh failed. Reload the page to reconnect.'
+      } finally { pending = false }
+    }, 5000)
+  }
+  if (get('download-active')) {
+    let updating = false
+    const timer = setInterval(async () => {
+      if (updating || document.hidden) return
+      updating = true
+      try {
+        const response = await fetch('/models', {cache:'no-store',redirect:'error'})
+        if (!response.ok) throw Error()
+        const doc = new DOMParser().parseFromString(await response.text(),'text/html')
+        const downloads = doc.getElementById('downloads')
+        const library = doc.getElementById('library')
+        if (!downloads || !library) throw Error()
+        get('downloads').replaceWith(downloads)
+        if (!get('library').contains(document.activeElement)) get('library').replaceWith(library)
+        if (!doc.getElementById('download-active')) clearInterval(timer)
+      } catch {
+        // Retry transient connection failures on the next poll.
+      } finally { updating = false }
+    }, 4000)
+  }
+  const filter = get('filter')
+  if (filter) {
+    const results = Array.from(document.querySelectorAll('[data-result]'))
+    const update = () => {
+      for (const result of results) {
+        result.hidden = !result.textContent.toLowerCase().includes(filter.value.toLowerCase()) ||
+          (get('format').value && result.dataset.result !== get('format').value)
+      }
+      get('count').textContent = results.filter(r => !r.hidden).length + ' matches'
+    }
+    filter.oninput = get('format').onchange = update
+    update()
+  }
+  for (const button of document.querySelectorAll('[data-install]')) {
+    button.onclick = () => {
+      const section = get('install')
+      const form = section.querySelector('form')
+      if (form.elements.harness_id.value !== button.dataset.install) form.reset()
+      setField(form,'harness_id',button.dataset.install)
+      setField(form,'runtime_name',button.dataset.runtime)
+      setField(form,'runtime_path',button.dataset.path)
+      section.open = true
+      section.scrollIntoView()
+      form.elements.version.focus()
+    }
+  }
+  const selectedPresets = () => Array.from(document.querySelectorAll('#managed input:checked'),node=>({...node.dataset}))
+  async function deployRequest(preset, expected='') {
+    const body = new URLSearchParams({...preset,expected,csrf_token:document.querySelector('[name=csrf_token]').value})
+    const res = await fetch('/presets/managed',{method:'POST',body,redirect:'error'})
+    if (!res.ok) throw Error('Managed operation failed. Check the host settings, version, GPU mapping and engine logs before retrying.')
+    return (await res.text()).trim()
+  }
+  async function reviewPlan(items) {
+    const steps = []
+    let initial
+    for (const item of items) {
+      const [line,...diff] = (await deployRequest(item)).split('\n')
+      if (!/^[a-f0-9]{64} [a-f0-9]{64}$/.test(line)) throw Error('Invalid host reply')
+      const [from,to] = line.split(' ')
+      if (initial && initial !== from) throw Error('Fleet changed. Review again.')
+      initial = from
+      steps.push({item,expected:(steps.at(-1)?.to || from)+' '+to,to,diff:diff.join('\n') || 'No changes'})
+    }
+    if (steps.length && !confirm('Replace the managed fleet in this order? The last configuration stays active. Changes compared with the current file:\n\n'+steps.map(step=>step.item.name+' v'+step.item.version+'\n'+step.diff).join('\n\n'))) throw Error('Cancelled before activation.')
+    return steps
+  }
+  async function activate(step) {
+    if ((await deployRequest(step.item,step.expected)) !== step.to) throw Error('Unexpected activation response. Check fleet state.')
+    get('deploy-status').textContent = 'Active configuration · '+step.item.name+' v'+step.item.version
+  }
+  if (get('deploy')) get('deploy').onclick = async event => {
+    const button = event.currentTarget
+    button.disabled = true
+    try {
+      const [step] = await reviewPlan(selectedPresets())
+      if (!step) throw Error('Select a saved preset first.')
+      await activate(step)
+    } catch (err) { get('deploy-status').textContent = err.message }
+    finally { button.disabled = false }
+  }
+  const sample = get('sample')
+  if (sample) {
+    const out = get('sample-status')
+    const stop = get('stop')
+    const start = sample.querySelector('.primary')
+    setField(sample,'model',params.get('model_name'))
+    setField(sample,'label',params.get('preset_name'))
+    setField(sample,'parallel',params.get('concurrency'))
+    const results = []
+    const save = get('export-runs')
+    save.onclick = () => {
+      const link = document.createElement('a')
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(results,null,2)],{type:'application/json'}))
+      link.download = 'radyard-benchmarks.json'
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href),1000)
+    }
+    function plan() {
+      const limit = Math.min(16, Math.max(1, Number(sample.elements.parallel.value)))
+      const levels = [1,2,4,8].filter(n => sample.elements.sweep.checked && n < limit)
+      levels.push(limit)
+      const total = levels.reduce((sum,n) => sum+n,0) * Number(sample.elements.batches.value) + Number(sample.elements.warm.checked)
+      const count = selectedPresets().length
+      for (const field of [sample.elements.model,sample.elements.label]) field.disabled = count > 0
+      get('plan').textContent = 'Concurrency ' + levels.join(' → ') + ' · ' + total * (count || 1) + ' requests including any warm-up'
+      return levels
+    }
+    get('managed')?.addEventListener('input',plan)
+    sample.addEventListener('input',plan)
+    plan()
+    let stopping = false
+    stop.onclick = () => { stopping = true; stop.disabled = true }
+    sample.onsubmit = async event => {
+      event.preventDefault()
+      if (start.disabled) return
+      const data = new FormData(sample)
+      const levels = plan()
+      let completed = 0
+      const batches = Number(data.get('batches'))
+      async function request() {
+        const begin = performance.now()
+        const res = await fetch('/benchmarks/sample', {method:'POST', body:new URLSearchParams(data), redirect:'error'})
+        if (!res.ok) throw Error('Request failed (HTTP ' + res.status + '). Check model access, quotas and the gateway key.')
+        const result = await res.text()
+        return {elapsed:performance.now()-begin, result}
+      }
+      stopping = false
+      start.disabled = true
+      stop.disabled = false
+      try {
+        const steps = await reviewPlan(selectedPresets())
+        for (const step of steps.length ? steps : [null]) {
+          if (stopping) { out.textContent = 'Stopped.'; return }
+          if (step) {
+            out.textContent = 'Activating ' + step.item.name
+            await activate(step)
+            data.set('model',step.item.name)
+            data.set('label',step.item.name+' v'+step.item.version)
+          }
+          if (stopping) { out.textContent = 'Stopped.'; return }
+          if (data.has('warm')) { out.textContent = 'Warming up…'; await request() }
+          for (const n of levels) {
+            data.set('parallel',String(n))
+            const delays = []
+            let tokens = 0, measured = 0, missing = false
+            for (let i=0; i<batches; i++) {
+              if (stopping) break
+              out.textContent = 'Concurrency ' + n + ' · Batch ' + (i+1) + ' of ' + batches + ' · ' + n + ' requests'
+              const then = performance.now()
+              const batch = await Promise.allSettled(Array.from({length:n},request))
+              measured += performance.now()-then
+              for (const task of batch) {
+                if (task.status === 'rejected') throw task.reason
+                delays.push(task.value.elapsed)
+                if (task.value.result === 'unknown') missing = true
+                else tokens += Number(task.value.result)
+              }
+            }
+            if (stopping) { out.textContent = 'Stopped. Completed levels retained.'; return }
+            delays.sort((a,b)=>a-b)
+            const quantile = f => Math.round(delays[Math.ceil(delays.length*f)-1])
+            const row = document.createElement('article')
+            row.className = 'notice'
+            const label = document.createElement('strong')
+            label.textContent = data.get('model') + ' · ' + data.get('label')
+            const details = document.createElement('div')
+            details.textContent = batches + ' × ' + n + ' requests · p50 ' + quantile(.5) + ' ms · p95 ' + quantile(.95) + ' ms · ' + (missing ? 'token count unavailable' : (tokens*1000/measured).toFixed(1) + ' output tok/s')
+            results.push({time:new Date().toISOString(),model:data.get('model'),label:data.get('label'),
+              parallel:n,batches,p50_ms:quantile(.5),p95_ms:quantile(.95),output_tokens_per_second:missing ? null : tokens*1000/measured})
+            save.disabled = false
+            completed += delays.length
+            row.append(label,details)
+            get('runs').prepend(row)
+          }
+        }
+        out.textContent = 'Completed ' + completed + ' measured requests.'
+      } catch (err) { out.textContent = err.message }
+      finally { start.disabled = false; stop.disabled = true; sample.elements.confirm.checked = false }
+    }
+  }
+  if (get('engine-logs')) {
+    const el = key => get('log-' + key)
+    const size = 14, selected = new Set()
+    let rows = [], matches = [], visible = [], older = 0, offset = 0
+    let live = true, request, latest
+    const stamp = row => new Date(row.at_ms).toISOString()
+    const format = row => stamp(row) + ' ' + row.level + ' [' + row.component + '] ' + row.message
+    const status = text => el('status').textContent = text
+    function pause() {
+      live = false
+      request?.abort()
+      request = null
+      el('live').textContent = 'Paused'
+      el('pause').textContent = 'Resume live'
+    }
+    function render() {
+      const query = el('search').value.trim().toLowerCase()
+      matches = rows.filter(row => (!el('level').value || row.level === el('level').value)
+        && (!el('source').value || row.component === el('source').value)
+        && (!query || format(row).toLowerCase().includes(query)))
+      const end = Math.max(0, matches.length - offset)
+      visible = matches.slice(Math.max(0, end - size), end)
+      el('total').textContent = (end ? (end - visible.length + 1) + '–' + end + ' of ' : '') + matches.length + ' matches · ' + rows.length + ' loaded'
+      el('prev').disabled = end <= size && !older
+      el('next').disabled = !offset
+      el('all').disabled = !visible.length
+      el('all').checked = !!visible.length && visible.every(row => selected.has(row))
+      el('all').indeterminate = !el('all').checked && visible.some(row => selected.has(row))
+      el('copy').textContent = selected.size ? 'Copy selected (' + selected.size + ')' : 'Copy filtered (' + matches.length + ')'
+      el('copy').disabled = el('report').disabled = !matches.length
+      latest = rows.findLast(row => row.level === 'ERROR')
+      el('error').textContent = latest ? format(latest) : 'No errors in loaded history.'
+      el('context').disabled = !latest
+      const list = el('lines')
+      list.replaceChildren()
+      if (!visible.length) list.textContent = rows.length ? 'No matching lines. Change filters or load older history.' : 'No captured output yet. Check the engine log feed.'
+      for (const row of visible) {
+        const node = document.createElement('label')
+        node.className = 'log-line ' + row.level
+        const box = document.createElement('input')
+        box.type = 'checkbox'
+        box.checked = selected.has(row)
+        box.onchange = () => {
+          pause()
+          if (box.checked) selected.add(row)
+          else selected.delete(row)
+          render()
+          list.children[visible.indexOf(row)].firstChild.focus({preventScroll:true})
+        }
+        node.append(box)
+        node.title = stamp(row)
+        for (const [tag, text] of [['time',stamp(row).slice(11,23)],['b',row.level],['code','[' + row.component + '] ' + row.message]]) {
+          const part = document.createElement(tag)
+          part.textContent = text
+          node.append(part)
+        }
+        list.append(node)
+      }
+    }
+    async function refresh(before = 0) {
+      if (request) return
+      const controller = request = new AbortController()
+      try {
+        const response = await fetch('/settings/logs/data' + (before ? '?before=' + before : ''),
+          {cache:'no-store',redirect:'error',signal:controller.signal})
+        if (!response.ok) throw Error()
+        const page = await response.json()
+        if (controller.signal.aborted) return
+        if (page.problem) throw Error()
+        rows = before ? page.lines.concat(rows) : page.lines
+        older = page.older
+        if (live) el('live').textContent = 'Live · 4s'
+        render()
+        if (before && matches.length > offset + size) {
+          offset += size
+          render()
+        }
+      } catch {
+        if (controller.signal.aborted) return
+        rows = []
+        older = offset = 0
+        selected.clear()
+        el('close').click()
+        pause()
+        render()
+        status('Logs unavailable. Check your connection and permissions, then resume.')
+      } finally {
+        if (request === controller) request = null
+      }
+    }
+    el('pause').onclick = () => {
+      if (live) return pause()
+      live = true
+      offset = 0
+      selected.clear()
+      el('pause').textContent = 'Pause'
+      el('live').textContent = 'Connecting…'
+      status('')
+      render()
+      refresh()
+    }
+    for (const key of ['search','level','source']) el(key).oninput = () => {
+      selected.clear()
+      offset = 0
+      render()
+    }
+    el('prev').onclick = () => {
+      pause()
+      if (matches.length <= offset + size) return refresh(older)
+      offset += size
+      render()
+    }
+    el('next').onclick = () => { pause(); offset = Math.max(0, offset - size); render() }
+    el('all').onchange = () => {
+      pause()
+      for (const row of visible) {
+        if (el('all').checked) selected.add(row)
+        else selected.delete(row)
+      }
+      render()
+    }
+    el('context').onclick = () => {
+      pause()
+      for (const key of ['search','level','source']) el(key).value = ''
+      offset = Math.max(0, rows.length - rows.indexOf(latest) - size / 2)
+      selected.clear()
+      render()
+      el('lines').scrollIntoView({block:'center'})
+    }
+    el('preset').onchange = () => el('config').textContent = el('preset').value
+    const excerpt = () => matches.filter(row => !selected.size || selected.has(row)).map(format).join('\n')
+    function review(text, feedback = '') {
+      pause()
+      el('text').value = text
+      el('feedback').textContent = feedback
+      el('review').hidden = false
+      el('text').focus()
+      el('text').select()
+    }
+    async function copy(text, target) {
+      try {
+        await navigator.clipboard.writeText(text)
+        el(target).textContent = 'Copied to clipboard'
+      } catch {
+        review(text, 'Press Ctrl+C or ⌘C to copy the selected text.')
+      }
+    }
+    el('copy').onclick = () => copy(excerpt(), 'status')
+    el('report').onclick = () => review(['Radyard · Engine logs (UTC)',el('preset').value,excerpt()].filter(Boolean).join('\n'))
+    el('final').onclick = () => copy(el('text').value,'feedback')
+    el('close').onclick = () => { el('review').hidden = true; el('text').value = '' }
+    refresh()
+    setInterval(() => { if (live && !document.hidden) refresh() },4000)
+    return
+  }
+  const form = get('studio')
+  if (!form) return
+  const fields = form.elements
+  const cards = fields.cards
+  const devices = Array.from(form.querySelectorAll('[data-device]'))
+  const addressList = () => cards.value.split(',').map(s => s.trim()).filter(Boolean)
+  const unit = 1024 ** 2
+  const gib = value => (value / 1024).toFixed(2) + ' GiB'
+  let revision = 0
+  function update(event) {
+    revision++
+    get('preview').hidden = true
+    if (event?.target.hasAttribute('data-device')) {
+      cards.value = devices.filter(d => d.checked).map(d => d.value).join(', ')
+    }
+    const ids = addressList()
+    for (const d of devices) d.checked = ids.includes(d.value)
+    const copies = fields.placement.value === 'copies'
+    const tp = fields.tensor_parallel_width
+    tp.disabled = copies
+    const n = ids.length
+    const valid = copies || ([1,2,3,4,8].includes(n) && (tp.value === 'auto' || Number(tp.value) === n))
+    const issue = new Set(ids).size !== n ? 'Select each GPU once.' : n && !valid ? 'Match TP to the card count (1, 2, 3, 4 or 8).' : ''
+    cards.setCustomValidity(issue)
+    get('layout').textContent = issue || (!n ? 'Choose GPUs' : copies ? ids.map(()=>'1').join(' + ') + ' · copies' : 'TP ' + n + ' · one instance')
+    const slots = Number(fields.slots.value)
+    const context = Number(fields.context_length.value)
+    get('slots').replaceChildren()
+    for (let i=1; i<=Math.min(slots,32); i++) {
+      const slot = document.createElement('span')
+      slot.textContent = i
+      get('slots').append(slot)
+    }
+    get('capacity').textContent = slots + ' slots × ' + context.toLocaleString() + ' tokens per instance'
+    const reserve = Number(fields.reserve_mib.value)
+    const kv = context * slots * Number(get('cost').value) / 1024
+    const estimated = ['weights','cost','runtime'].every(id => get(id).value && get(id).validity.valid)
+    const perGpu = (Number(get('weights').value)*1024 + kv) / (copies ? 1 : n) + Number(get('runtime').value)
+    const budget = get('budget')
+    budget.replaceChildren()
+    if (estimated && n) budget.textContent = gib(kv) + ' KV per instance · ' + gib(perGpu) + ' per GPU before reserve'
+    for (const id of ids) {
+      const card = devices.find(d => d.value === id)
+      const row = document.createElement('p')
+      row.className = 'notice'
+      row.textContent = id + ' · '
+      if (card && Number(card.dataset.total) && card.dataset.used !== undefined) {
+        const left = (card.dataset.total - card.dataset.used)/unit - reserve - (estimated ? perGpu : 0)
+        row.textContent += gib(Math.abs(left)) + (left < 0 ? ' short' : ' free') + ' after reserve' + (estimated ? ' and estimated load' : '')
+        if (left < 0) row.classList.add('negative')
+      } else row.textContent += reserve + ' MiB reserved · capacity unknown'
+      budget.append(row)
+    }
+  }
+  for (const button of document.querySelectorAll('[data-load]')) {
+    button.onclick = () => {
+      form.reset()
+      for (const field of fields) {
+        if (!field.name || field.name === 'csrf_token' || field.name === 'studio') continue
+        const value = button.dataset[field.name]
+        if (field.type === 'checkbox') field.checked = value === 'on'
+        else if (value !== undefined || ['idle','max_tokens'].includes(field.name)) field.value = value ?? ''
+      }
+      fields.expected_raw_yaml.closest('details').open = true
+      update()
+      fields.name.focus()
+    }
+  }
+  fields.kv.addEventListener('input', () => { get('cost').value = '' })
+  form.addEventListener('input', update)
+  form.addEventListener('submit', async event => {
+    const target = event.submitter?.getAttribute('formaction')
+    if (!['/presets/preview','/presets/check'].includes(target)) return
+    event.preventDefault()
+    const current = ++revision
+    const output = get('preview')
+    output.hidden = false
+    output.textContent = 'Checking…'
+    try {
+      const response = await fetch(target, {method:'POST', body:new URLSearchParams(new FormData(form)), redirect:'error'})
+      const text = await response.text()
+      if (current === revision) output.textContent = response.ok || response.status === 400 ? text : 'Unable to preview. Refresh your session.'
+    } catch { if (current === revision) output.textContent = 'Preview unavailable.' }
+  })
+  update()
+})()
+"#

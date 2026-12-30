@@ -506,6 +506,22 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
         }
         fake_backup_import_result(request)
     }
+    fn activity_stats(model: str) -> Option<radyard.app.api.v1.ModelStats> { .None }
+    fn fleet() -> Option<radyard.app.api.v1.Fleet> { .None }
+    fn preview(model: str, name: str, settings: radyard.app.api.v1.PresetSettings) -> str fails { radyard.app.api.v1.PresetError } { fail .InvalidSettings }
+    fn engine_logs(token: str, before: u64) -> radyard.app.api.v1.LogPage fails { radyard.app.api.v1.AuthError } { radyard.app.api.v1.LogPage { policy: radyard.app.api.v1.LogPolicy {} } }
+    fn workspace_agent(token: str, operation: str, model: str, prompt: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn host_library(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn queue_public(token: str, repo: str, commit: str, file: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn save_log_policy(token: str, policy: radyard.app.api.v1.LogPolicy) fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn access_log(token: str) -> Vec<radyard.app.api.v1.ViewRow> fails { radyard.app.api.v1.AuthError } { [] }
+    fn harness_adapters() -> Vec<radyard.app.api.v1.HarnessAdapterManifest> { [] }
+    fn members(token: str) -> Vec<radyard.app.api.v1.Member> fails { radyard.app.api.v1.AuthError } { [] }
+    fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn workspace_root(token: str, id: u64) -> str fails { radyard.app.api.v1.AuthError } { "".clone() }
     fn setup_status() -> radyard.app.api.v1.SetupState {
         if setup_required { .Required } else { .Complete }
     }
@@ -548,7 +564,7 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else if session_token == "viewer-session" && permission is .ManagePresets {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManagePlugins {
+        } else if session_token == "viewer-session" && (permission is .ManagePlugins || permission is .ViewEngineLogs) {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
         } else if session_token == "viewer-session" && permission is .ManageUpdates {
             radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }

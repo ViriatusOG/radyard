@@ -3,10 +3,14 @@ namespace radyard.auth.runtime
 @derive(std.Json)
 priv struct Accounts {
     version: u64,
+    roots: Vec<WorkspaceRoot> = [],
     users: Vec<UserRecord>,
     grants: Vec<GrantRecord>,
     next_id: u64,
 }
+
+@derive(std.Json)
+priv struct WorkspaceRoot { user_id: u64, path: str }
 
 pub service AccountStore {
     fn initial() -> State
@@ -24,9 +28,10 @@ priv fn load_accounts(path: str) -> State needs { std.sys.Fs } fails { radyard.a
     let exists = std.sys.Fs.exists(path) catch { _ => fail .StorageFailed }
     if !exists { return empty_state() }
     let bytes = std.sys.Fs.read(path) catch { _ => fail .StorageFailed }
+    let state = empty_state()
     let accounts: Accounts = std.json.decode_bytes(bytes.view_of()) catch { _ => fail .StorageFailed }
     if accounts.version != 1u64 { fail radyard.auth.api.v1.AuthError.StorageFailed }
-    let state = empty_state()
+    state.roots = accounts.roots.clone()
     state.next_id = accounts.next_id
     for user in accounts.users {
         if user.id == 0u64 || user.id >= state.next_id || user.username.is_empty()
@@ -53,10 +58,13 @@ pub layer FileAccounts(path: str): AccountStore needs { std.sys.Fs } fails { rad
     fn save(state: State) fails { radyard.auth.api.v1.AuthError } {
         let data = Accounts {
             version: 1u64,
+            roots: state.roots.clone(),
             users: state.users.clone(),
             grants: state.grants.clone(),
             next_id: state.next_id,
         }
-        std.sys.Fs.write(path, std.bytes.of_str(std.json.encode(data))) catch { _ => fail .StorageFailed }
+        let temp = "${path}.tmp"
+        std.sys.Fs.write(temp, std.bytes.of_str(std.json.encode(data))) catch { _ => fail .StorageFailed }
+        std.sys.Fs.rename(temp, path) catch { _ => fail .StorageFailed }
     }
 }
