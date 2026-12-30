@@ -32,7 +32,6 @@ priv fn handle_logs(req: http.Request, operation: str) -> http.Response needs { 
 priv fn render_logs(context: PageContext, policy: radyard.app.api.v1.LogPolicy) -> http.Response needs { radyard.app.api.v1.AppApi } {
     let b = html.Buffer.with_capacity(4096)
     b.raw_trusted(r#"<section id="engine-logs">
-<p class="eyebrow">Settings / System</p>
 <div class="bar"><h1>Engine logs</h1><div class="actions"><span id="log-live" class="badge">Connecting…</span><button id="log-pause">Pause</button></div></div>
 <div class="log-grid"><div class="panel log-list">
 <div class="log-tools">
@@ -99,5 +98,5 @@ priv fn render_logs(context: PageContext, policy: radyard.app.api.v1.LogPolicy) 
         b.raw_trusted("</select></label><button>Save log policy</button></form></details>")
     }
     b.raw_trusted("</section>")
-    render_page(200, context, "/settings", "Engine logs", b.finish())
+    render_page(200, context, "/settings/logs", "Engine logs", b.finish())
 }

@@ -310,6 +310,6 @@ test "settings and candidate previews require access and CSRF" {
         assert http.call(.Post, "/presets/preview", admin_headers(), "csrf_token=wrong").status == 403u16
         let page = body_text(http.call(.Get, "/presets", admin_headers()))
         assert page.contains("Reserve per GPU") && page.contains("Concurrent slots")
-        assert page.contains("Independent copies")
+        assert page.contains("One replica per GPU")
     }
 }

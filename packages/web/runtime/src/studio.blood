@@ -19,6 +19,7 @@ priv fn devices(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>, pic
             b.raw_trusted("<input type='checkbox' data-device")
             let _ = b.attr("value", gpu.pci)
             let _ = b.attr("data-total", std.text.show(gpu.capacity))
+            let _ = b.attr("data-index", std.text.show(gpu.index))
             if gpu.used is .Some(used) { let _ = b.attr("data-used", std.text.show(used)) }
             if gpu.status != "Healthy" { b.raw_trusted(" disabled") }
             b.raw_trusted(">")
@@ -26,7 +27,7 @@ priv fn devices(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>, pic
         b.raw_trusted("<strong>")
         b.text("GPU ${gpu.index} · ${gpu.name}")
         b.raw_trusted("</strong><small>")
-        b.text("${gpu.pci} · ${gpu.status}")
+        b.text(if picker { gpu.status.clone() } else { "${gpu.pci} · ${gpu.status}" })
         b.raw_trusted("</small>")
         if gpu.used is .Some(used) && gpu.capacity > 0u64 {
             b.raw_trusted("<progress aria-label='VRAM used'")
@@ -216,16 +217,61 @@ priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
     b.raw_trusted("</div></div>")
 }
 
+priv fn preset_model_option(mut b: html.Buffer, value: str, label: str, bytes: u64) {
+    b.raw_trusted("<option")
+    let _ = b.attr("value", value)
+    if bytes > 0u64 { let _ = b.attr("data-bytes", std.text.show(bytes)) }
+    b.raw_trusted(">")
+    b.text(label)
+    b.raw_trusted("</option>")
+}
+
+priv fn preset_models(mut b: html.Buffer, context: PageContext, fleet: Option<radyard.app.api.v1.Fleet>) needs { radyard.app.api.v1.AppApi } {
+    let seen: Vec<str> = []
+    b.raw_trusted("<label class='field'>Model<select name='model' required><option value=''>Choose a model</option>")
+    let raw = radyard.app.api.v1.AppApi.host_library(context.session_token) catch { _ => "[]".clone() }
+    let library: Vec<HostItem> = std.json.decode(raw) catch { _ => [] }
+    for item in library {
+        if item.path.is_empty() || seen.contains(item.path) { continue }
+        preset_model_option(mut b, item.path, item.name, item.size)
+        seen.push(item.path.clone())
+    }
+    let models = radyard.app.api.v1.AppApi.list_model_library() catch { _ => [] }
+    for item in models {
+        if item.path.is_empty() || seen.contains(item.path) { continue }
+        preset_model_option(mut b, item.path, "${item.repo_id} / ${item.file_path}", item.size_on_disk_bytes)
+        seen.push(item.path.clone())
+    }
+    for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
+        if seen.contains(preset.model) { continue }
+        preset_model_option(mut b, preset.model, "${preset.name} · saved model", 0u64)
+        seen.push(preset.model.clone())
+    }
+    if fleet is .Some(snapshot) {
+        for item in snapshot.activity {
+            if seen.contains(item.model) { continue }
+            preset_model_option(mut b, item.model, "${item.model} · engine model", 0u64)
+            seen.push(item.model.clone())
+        }
+    }
+    b.raw_trusted("</select></label>")
+}
+
 priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
     host_options(mut b, context, false)
     saved_choices(mut b)
-    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid"><label class="field">Model<input name="model" placeholder="/models/model.rad" required></label><label class="field">Preset name<input name="name" placeholder="Team coding" required></label></div></div>
+    b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="workspace"><div><div class="panel"><h3>Model &amp; preset</h3><div class="field-grid">"#)
+    let fleet = radyard.app.api.v1.AppApi.fleet()
+    preset_models(mut b, context, fleet)
+    b.raw_trusted(r#"<label class="field">Preset name<input name="name" placeholder="Team coding" required></label></div></div>
 <div class="panel"><h3>GPU placement</h3>"#)
     push_hidden_csrf(mut b, context.csrf_token)
-    devices(mut b, radyard.app.api.v1.AppApi.fleet(), true)
+    devices(mut b, fleet, true)
     b.raw_trusted(r#"<div class="field-grid">
-<label class="field wide">PCI addresses in placement order<input name="cards" required placeholder="0000:01:00.0, 0000:03:00.0"></label>
-<label class="field">Deployment<select name="placement"><option value="split">Split one model</option><option value="copies">Independent copies</option></select></label>
+
+<label class="field">Deployment<select name="placement"><option value="split">One instance across selected GPUs</option><option value="copies">One replica per GPU</option></select></label>
+<p id="placement-help" class="muted wide"></p>
+<details class="wide" id="gpu-order"><summary>Advanced GPU order</summary><p>GPU selection fills this field automatically. Edit the order here only if you need to control which GPU is first.</p><label class="field">PCI addresses in placement order<input name="cards" placeholder="0000:01:00.0, 0000:03:00.0"></label></details>
 <label class="field">Tensor parallelism<select name="tensor_parallel_width"><option value="auto">Auto from selection</option><option value="1">TP 1</option><option value="2">TP 2</option><option value="3">TP 3</option><option value="4">TP 4</option><option value="8">TP 8</option></select></label>
 </div></div>
 <div class="panel"><h3>Context &amp; concurrency</h3><div class="field-grid">
@@ -242,8 +288,13 @@ priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api
 <label><input type="checkbox" name="preload"> Load at startup</label><label><input type="checkbox" name="pin"> Keep pinned</label>
 <label class="field">Draft model<input name="drafter"></label><label class="field">Speculative tokens<input type="number" name="speculative" min="1" value="4"></label></div></details>
 <details class="panel"><summary>Extra engine flags</summary><p>One option per line. Supported keys are tp-wire, prefix-cache-mib and max-num-batched-tokens.</p><label class="field">Flags<textarea name="flags" placeholder="tp-wire=exact&#10;max-num-batched-tokens=2048"></textarea></label></details>
-</div><aside><div class="panel"><p class="eyebrow">Placement plan</p><h3 id="layout">Choose GPUs</h3><div class="slots" id="slots"></div><p id="capacity"></p><div id="budget" aria-live="polite"></div>
-<details><summary>Estimate memory</summary><p>Enter measured values for this model. Estimates assume even distribution.</p><label class="field">Weights per instance (GiB)<input type="number" min="0" step="any" id="weights"></label><label class="field">KV per token at selected precision (KiB)<input type="number" min="0" step="any" id="cost"></label><label class="field">Runtime per GPU (MiB)<input type="number" min="0" id="runtime"></label></details>
+</div><aside><div class="panel"><p class="eyebrow">Placement plan</p><h3 id="layout">Choose GPUs</h3><div class="slots" id="slots"></div><p id="capacity"></p></div><div class="panel vram-panel">
+<div class="bar"><h3>VRAM at full context</h3><span id="budget-status" class="badge">Choose GPUs</span></div>
+<div class="vram-totals"><div><small>Estimated load / selected VRAM</small><strong id="budget-total">—</strong></div><div><small>KV cache across selected GPUs</small><strong id="budget-kv">—</strong></div></div>
+<div class="vram-legend"><span class="weights">Weights</span><span class="kv">KV cache</span><span class="runtime">Runtime</span><span class="used">Already used</span><span class="reserve">Reserve</span><span class="free">Free</span></div>
+<div id="budget" aria-live="polite"></div><p id="budget-note" class="notice">Select GPUs to see their available memory.</p>
+<details><summary>Estimation assumptions</summary><p>For a verified model, the file size is a starting estimate for weights. Enter measured weights to override it. KV and runtime costs depend on model architecture, cache precision, and engine settings. This estimate assumes an even TP split and full context in every slot.</p><label class="field">Measured weights per instance (GiB)<input type="number" min="0" step="any" id="weights"></label><label class="field">KV per token at selected precision (KiB)<input type="number" min="0" step="any" id="cost"></label><label class="field">Runtime per GPU (MiB)<input type="number" min="0" step="any" id="runtime"></label></details>
+</div><div class="panel">
 <div class="actions"><button formaction="/presets/preview">Preview YAML</button>"#)
     if context.role == "Admin" {
         b.raw_trusted(r#"<button formaction="/presets/check" title="Test this preset as a standalone configuration without applying it">Check with Radiance</button>"#)

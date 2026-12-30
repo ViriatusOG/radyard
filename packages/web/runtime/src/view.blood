@@ -117,7 +117,8 @@ button.primary,.search-row button { background:var(--accent); color:var(--panel)
 .field { font-weight:550 }
 .field input,.field select,.field textarea { font-size:14px; font-weight:400 }
 input[type=checkbox] { width:auto; accent-color:var(--accent) }
-.search-row select { max-width:75px }
+.search-row select { width:auto;max-width:100%;flex:0 0 auto }
+.search-row input {min-width:min(100%,16rem)}
 #filter {flex:1;min-width:150px} #format {width:auto}
 .workspace { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:20px; align-items:start }
 .devices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:10px; margin-bottom:14px }
@@ -165,11 +166,13 @@ progress { width:100%;accent-color:var(--accent) }
 .settings-tile small {display:block;margin-top:4px;color:var(--muted)}
 @media(max-width:760px){.chat-workspace{grid-template-columns:minmax(0,1fr)}}
 
-.masthead {position:relative}
-.theme-switch {position:absolute;right:0;top:0;width:40px;height:40px;border:1px solid var(--line);border-radius:50%;display:grid;place-items:center;text-decoration:none;font-size:21px;color:var(--text)}
+.header-nav {display:flex;align-items:center;gap:8px;min-width:0;max-width:100%}
+.theme-switch {flex:0 0 36px;width:36px;height:36px;border:1px solid var(--line);border-radius:50%;display:grid;place-items:center;text-decoration:none;font-size:21px;color:var(--text)}
 .preset-option {display:flex;align-items:center;gap:10px;padding:8px 0}
 .preset-option input {width:auto;margin:0}
-.back-link {display:inline-flex;margin-bottom:14px;font-weight:650}
+.back-link {display:inline-flex;font-weight:650}
+.settings-location {margin-bottom:14px}
+.settings-location p {margin-top:8px}
 .resource-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:12px 0}
 .resource-grid > div,.library-entry {background:var(--panel-2);border-radius:10px;padding:12px}
 .resource-grid small,.library-entry small {display:block;color:var(--muted)}
@@ -177,9 +180,27 @@ progress { width:100%;accent-color:var(--accent) }
 .library-entry {display:grid;gap:8px;align-content:start;overflow-wrap:anywhere}
 .library-entry .button {justify-self:start}
 
+.vram-panel h3 {margin:0}
+.vram-totals {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:16px 0}
+.vram-totals small {display:block;color:var(--muted)}
+.vram-totals strong {display:block;margin-top:4px;font-size:clamp(16px,2vw,26px)}
+.vram-legend {display:flex;gap:8px 12px;flex-wrap:wrap;margin:10px 0;color:var(--muted);font-size:12px}
+.vram-legend span::before {content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;background:var(--segment)}
+.vram-panel .weights {--segment:#8060c4}
+.vram-panel .kv {--segment:#099486}
+.vram-panel .runtime {--segment:#d8952f}
+.vram-panel .used {--segment:#64748b}
+.vram-panel .reserve {--segment:#bd7887}
+.vram-panel .free {--segment:var(--line)}
+.vram-bar {display:flex;overflow:hidden;border-radius:8px;min-height:14px;background:var(--line)}
+.vram-bar span {background:var(--segment);border-inline-end:1px solid var(--panel)}
+.vram-row {margin-block:12px}
+.vram-row .bar {margin-bottom:6px}
+.vram-panel .negative {color:var(--bad)}
+
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-I07egRC7wGSk5e00IHu2n1rKcKRnsAUe4CD7Iv2XLMw='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-dSdV9gNYAVkcBFD67WCOdm+QR++Cgxmr27rJct3gVUc='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -301,7 +322,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     b.raw_trusted("<a class=\"skip\" href=\"#main-content\">Skip to content</a><div class=\"page\"><header class=\"masthead\"><div class=\"masthead-top\"><a class=\"brand\" href=\"/\"><span class=\"brand-mark\">R</span><span>Radyard<small>RADIANCE</small></span></a></div>")
     let switch_href: str = if context.theme == "dark" { "/theme/light" } else { "/theme/dark" }
     let switch_label: str = if context.theme == "dark" { "Switch to light appearance" } else { "Switch to dark appearance" }
-    b.raw_trusted("<a class='theme-switch'")
+    b.raw_trusted("<div class='header-nav'><a class='theme-switch'")
     let _ = b.attr("href", switch_href)
     let _ = b.attr("aria-label", switch_label)
     let _ = b.attr("title", switch_label)
@@ -315,7 +336,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     push_nav_link(mut b, primary, "/models", "Models")
     push_nav_link(mut b, primary, "/playground", "Playground")
     push_nav_link(mut b, primary, "/settings", "Settings")
-    b.raw_trusted("</nav></header>")
+    b.raw_trusted("</nav></div></header>")
     if context.authenticated {
         b.raw_trusted("<div class=\"account\"><span class=\"muted\">Signed in as ")
         b.text(context.username)
@@ -329,7 +350,11 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
     }
     b.raw_trusted("<main id=\"main-content\">")
     if primary == "/settings" && active != "/settings" {
-        b.raw_trusted("<a class='back-link' href='/settings'>← Settings</a>")
+        b.raw_trusted("<div class='settings-location'><a class='back-link' href='/settings'>← Settings</a><p class='eyebrow'>Settings / ")
+        b.text(if active == "/settings/users" || active == "/connect" { "Access" }
+            else if active == "/harnesses" || active == "/plugins" { "Integrations" }
+            else { "System" })
+        b.raw_trusted("</p></div>")
     }
     b.html(body)
     b.raw_trusted("</main><footer>Radyard · Radiance workspace</footer></div>")
@@ -441,7 +466,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<div class='panel'><h2>Radiance updates</h2><p>See the current version on Overview. Check the upstream repository for releases. Installing an engine release requires a supported host adapter.</p><form method='post' action='/updates/check'>")
             push_hidden_csrf(mut b, context.csrf_token)
             host_input(mut b, "default_radiance", "true")
-            b.raw_trusted("<div class='actions'><button class='primary'>Check Radiance release</button><a class='button' href='https://git.stilldeadco.de/radiance/radiance-ro/tags'>View releases</a></div></form></div>")
+            b.raw_trusted("<div class='actions'><button class='primary'>Check Radiance release</button><a class='button' target='_blank' rel='noopener noreferrer' href='https://git.stilldeadco.de/radiance/radiance-ro/tags'>View releases</a></div></form></div>")
             if !context.advanced { return }
             b.raw_trusted("<div class=\"panel\"><h3>Update channels and approved runs</h3><p class=\"muted\">Checks, approval, and execution use the composed update service; unsupported release adapters return typed errors.</p><form method=\"post\" action=\"/updates/configure\">")
             push_hidden_csrf(mut b, context.csrf_token)

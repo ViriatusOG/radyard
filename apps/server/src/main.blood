@@ -2241,7 +2241,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     }
     fn check_radiance_release(token: str) -> str fails { radyard.app.api.v1.AuthError } {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageUpdates, .None).allowed { fail .Forbidden }
-        HostBridge.run("engine-release", []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        let fleet: Option<radyard.engine.api.v1.FleetSnapshot> = try {
+            .Some(radyard.engine.api.v1.EngineService.fleet(radyard.engine.api.v1.local_caller())?)
+        } catch { _ => .None }
+        let running = if fleet is .Some(value) { value.version.clone() } else { "".clone() }
+        HostBridge.run("engine-release", [running]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
     }
     fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadMetrics, .None).allowed { fail .Forbidden }

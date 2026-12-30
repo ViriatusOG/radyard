@@ -138,7 +138,7 @@ priv fn access_page(req: http.Request, post: bool) -> http.Response needs { rady
         e => return render_message(403, context, "Access unavailable", std.text.show(e)),
     }
     let b = html.Buffer.with_capacity(4096)
-    b.raw_trusted(r#"<section><a href="/settings">← Settings</a><h1>Users &amp; roles</h1><details class="panel"><summary>Add user</summary>"#)
+    b.raw_trusted(r#"<section><h1>Users &amp; roles</h1><details class="panel"><summary>Add user</summary>"#)
     member_form(mut b, context, 0u64)
     b.raw_trusted(r#"<label class="field">Username<input name="username" required></label><label class="field">Password<input type="password" autocomplete="new-password" name="password" minlength="12" required></label>"#)
     roles(mut b, "Viewer")
@@ -187,7 +187,7 @@ priv fn access_page(req: http.Request, post: bool) -> http.Response needs { rady
         b.raw_trusted("</div>")
     }
     b.raw_trusted("</details></section>")
-    render_page(200, context, "/settings", "Users & roles", b.finish())
+    render_page(200, context, "/settings/users", "Users & roles", b.finish())
 }
 
 priv fn settings_result(status: u16, context: PageContext, title: str, detail: str, back: str) -> http.Response {

@@ -7,7 +7,12 @@ pub const WORKSPACE_SCRIPT: str = r#"
   const params = new URLSearchParams(location.hash.slice(1))
   const setField = (form, key, value) => {
     const field = form.elements.namedItem(key)
-    if (field && value) field.value = value
+    if (!field || !value) return
+    if (field.tagName === 'SELECT' && key === 'model' && !Array.from(field.options).some(option => option.value === value)) {
+      const label = value.startsWith('/') ? value.split('/').pop() : value
+      field.add(new Option(label + ' · selected source', value))
+    }
+    field.value = value
   }
   for (const form of document.forms) {
     for (const key of ['model','model_name','preset_name','preset_version','cards','concurrency']) {
@@ -449,7 +454,9 @@ pub const WORKSPACE_SCRIPT: str = r#"
     revision++
     get('preview').hidden = true
     if (event?.target.hasAttribute('data-device')) {
-      cards.value = devices.filter(d => d.checked).map(d => d.value).join(', ')
+      const selected = addressList().filter(id => id !== event.target.value)
+      if (event.target.checked) selected.push(event.target.value)
+      cards.value = selected.join(', ')
     }
     const ids = addressList()
     for (const d of devices) d.checked = ids.includes(d.value)
@@ -459,7 +466,6 @@ pub const WORKSPACE_SCRIPT: str = r#"
     const n = ids.length
     const valid = copies || ([1,2,3,4,8].includes(n) && (tp.value === 'auto' || Number(tp.value) === n))
     const issue = new Set(ids).size !== n ? 'Select each GPU once.' : n && !valid ? 'Match TP to the card count (1, 2, 3, 4 or 8).' : ''
-    cards.setCustomValidity(issue)
     get('layout').textContent = issue || (!n ? 'Choose GPUs' : copies ? ids.map(()=>'1').join(' + ') + ' · copies' : 'TP ' + n + ' · one instance')
     const slots = Number(fields.slots.value)
     const context = Number(fields.context_length.value)
@@ -470,25 +476,92 @@ pub const WORKSPACE_SCRIPT: str = r#"
       get('slots').append(slot)
     }
     get('capacity').textContent = slots + ' slots × ' + context.toLocaleString() + ' tokens per instance'
-    const reserve = Number(fields.reserve_mib.value)
-    const kv = context * slots * Number(get('cost').value) / 1024
-    const estimated = ['weights','cost','runtime'].every(id => get(id).value && get(id).validity.valid)
-    const perGpu = (Number(get('weights').value)*1024 + kv) / (copies ? 1 : n) + Number(get('runtime').value)
+    get('placement-help').textContent = copies
+      ? 'Each GPU runs a full copy and has its own slots. Every selected GPU must fit the model.'
+      : 'The selected GPUs share one copy of the model and one set of slots. With one GPU, it runs on that GPU alone.'
+    renderBudget(ids, copies, context, slots)
+  }
+  function numberFrom(input) {
+    return input.value !== '' && input.validity.valid ? Number(input.value) : null
+  }
+  function renderBudget(ids, copies, context, slots) {
+    const model = fields.model.selectedOptions[0]
+    const fileBytes = Number(model?.dataset.bytes)
+    const measured = numberFrom(get('weights'))
+    const weights = measured === null ? (fileBytes > 0 ? fileBytes / unit : null) : measured * 1024
+    const cost = numberFrom(get('cost'))
+    const runtime = numberFrom(get('runtime'))
+    const reserve = numberFrom(fields.reserve_mib) ?? 0
+    const tokens = context > 0 && slots > 0 ? context * slots : null
+    const kv = cost === null || tokens === null ? null : tokens * cost / 1024
+    const count = ids.length
+    const divisor = copies ? 1 : Math.max(1,count)
+    const weightsPerGpu = weights === null ? 0 : weights / divisor
+    const kvPerGpu = kv === null ? 0 : kv / divisor
+    const planned = weightsPerGpu + kvPerGpu + (runtime ?? 0)
+    const rows = ids.map(id => {
+      const card = devices.find(device => device.value === id)
+      const capacity = Number(card?.dataset.total) / unit
+      const used = Number(card?.dataset.used) / unit
+      return {label:card ? 'GPU ' + card.dataset.index : id, capacity, used}
+    })
+    const capacityKnown = count > 0 && rows.every(row => row.capacity > 0 && Number.isFinite(row.used))
+    const estimateKnown = weights !== null && kv !== null && runtime !== null
+    const total = capacityKnown ? gib(rows.reduce((sum,row)=>sum+row.capacity,0)) : '—'
+    get('budget-total').textContent = count && (estimateKnown || planned > 0)
+      ? (estimateKnown ? '' : 'Partial · ') + gib(planned * count) + ' / ' + total : '— / ' + total
+    get('budget-kv').textContent = kv === null || !count ? '—' : gib(kv * (copies ? count : 1))
     const budget = get('budget')
     budget.replaceChildren()
-    if (estimated && n) budget.textContent = gib(kv) + ' KV per instance · ' + gib(perGpu) + ' per GPU before reserve'
-    for (const id of ids) {
-      const card = devices.find(d => d.value === id)
-      const row = document.createElement('p')
-      row.className = 'notice'
-      row.textContent = id + ' · '
-      if (card && Number(card.dataset.total) && card.dataset.used !== undefined) {
-        const left = (card.dataset.total - card.dataset.used)/unit - reserve - (estimated ? perGpu : 0)
-        row.textContent += gib(Math.abs(left)) + (left < 0 ? ' short' : ' free') + ' after reserve' + (estimated ? ' and estimated load' : '')
-        if (left < 0) row.classList.add('negative')
-      } else row.textContent += reserve + ' MiB reserved · capacity unknown'
+    let limiting
+    for (const card of rows) {
+      const row = document.createElement('div')
+      row.className = 'vram-row'
+      const heading = document.createElement('div')
+      heading.className = 'bar'
+      const label = document.createElement('strong')
+      const detail = document.createElement('small')
+      label.textContent = card.label
+      heading.append(label,detail)
+      row.append(heading)
+      if (!(card.capacity > 0) || !Number.isFinite(card.used)) detail.textContent = 'Live VRAM unavailable'
+      else {
+        const left = card.capacity - card.used - planned - reserve
+        if (!limiting || left < limiting.left) limiting = {...card,left}
+        detail.textContent = left < 0 ? gib(-left) + ' short' : gib(left) + (estimateKnown ? ' free after reserve' : ' available for remaining costs')
+        if (left < 0) detail.className = 'negative'
+        const bar = document.createElement('div')
+        bar.className = 'vram-bar'
+        bar.setAttribute('aria-label', card.label + ' memory breakdown')
+        let remaining = card.capacity
+        for (const [part,value] of [['used',card.used],['weights',weightsPerGpu],['kv',kvPerGpu],['runtime',runtime ?? 0],['reserve',reserve],['free',Math.max(left,0)]]) {
+          if (!(value > 0) || !(remaining > 0)) continue
+          const segment = document.createElement('span')
+          segment.className = part
+          segment.style.width = Math.min(remaining,value) / card.capacity * 100 + '%'
+          segment.title = part + ' · ' + gib(value)
+          bar.append(segment)
+          remaining -= value
+        }
+        row.append(bar)
+      }
       budget.append(row)
     }
+    const status = get('budget-status')
+    const note = get('budget-note')
+    status.classList.toggle('bad', Boolean(limiting?.left < 0))
+    note.classList.toggle('negative', Boolean(limiting?.left < 0))
+    status.textContent = !count ? 'Choose GPUs' : limiting?.left < 0 ? 'Over VRAM budget'
+      : !estimateKnown || !capacityKnown ? 'Partial estimate' : 'Within VRAM estimate'
+    const estimateNote = [
+      measured === null && weights !== null ? 'Weights use the verified file size as a proxy.' : '',
+      !estimateKnown ? 'Add missing costs under Estimation assumptions for a fit estimate.' : '',
+      !capacityKnown && count ? 'Live VRAM is unavailable for some GPUs.' : ''
+    ].filter(Boolean).join(' ')
+    note.textContent = !count ? 'Select GPUs to see their available memory.'
+      : (limiting ? limiting.label + (limiting.left < 0 ? ' is short by ' + gib(-limiting.left)
+        : ' limits this preset with ' + gib(limiting.left) + ' remaining') + ' after reserving ' + reserve + ' MiB. ' : '') + estimateNote
+
   }
   for (const button of document.querySelectorAll('[data-load]')) {
     button.onclick = () => {
@@ -497,6 +570,7 @@ pub const WORKSPACE_SCRIPT: str = r#"
         if (!field.name || field.name === 'csrf_token' || field.name === 'studio') continue
         const value = button.dataset[field.name]
         if (field.type === 'checkbox') field.checked = value === 'on'
+        else if (field.name === 'model') setField(form, 'model', value)
         else if (value !== undefined || ['idle','max_tokens'].includes(field.name)) field.value = value ?? ''
       }
       fields.expected_raw_yaml.closest('details').open = true
@@ -505,8 +579,21 @@ pub const WORKSPACE_SCRIPT: str = r#"
     }
   }
   fields.kv.addEventListener('input', () => { get('cost').value = '' })
+  fields.model.addEventListener('input', () => {
+    for (const id of ['weights','cost','runtime']) get(id).value = ''
+  })
   form.addEventListener('input', update)
   form.addEventListener('submit', async event => {
+    const ids = addressList()
+    if (!ids.length || new Set(ids).size !== ids.length || (fields.placement.value !== 'copies' &&
+        (![1,2,3,4,8].includes(ids.length) || (fields.tensor_parallel_width.value !== 'auto' && Number(fields.tensor_parallel_width.value) !== ids.length)))) {
+      event.preventDefault()
+      get('layout').textContent = ids.length ? 'Select distinct GPUs and match tensor parallelism to the GPU count.' : 'Select at least one GPU.'
+      const picker = devices.find(device => !device.disabled)
+      if (picker) picker.focus()
+      else { get('gpu-order').open = true; cards.focus() }
+      return
+    }
     const target = event.submitter?.getAttribute('formaction')
     if (!['/presets/preview','/presets/check'].includes(target)) return
     event.preventDefault()

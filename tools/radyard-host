@@ -236,10 +236,24 @@ engine_release() {
   refs=$(timeout 15 git ls-remote --tags --refs https://git.stilldeadco.de/radiance/radiance-ro.git)
   latest=$(awk '{sub(/^refs\/tags\//,"",$2); if($2 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/) print $2}' <<< "$refs" | sort -V | tail -1)
   [[ -n $latest ]] || die 'No stable releases returned'
-  printf 'Latest stable Radiance release available upstream is %s. See Overview for the running version.\n' "$latest"
+  local running="${1:-}" checked
+  checked=$(date -u '+%Y-%m-%d %H:%M:%S UTC')
+  printf 'Checked at %s. Latest stable Radiance release is %s. ' "$checked" "$latest"
+  if [[ $running =~ ^v?[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    running="v${running#v}"
+    if [[ $running == "$latest" ]]; then
+      printf 'You are running %s, the latest stable release.\n' "$running"
+    elif [[ $(printf '%s\n' "$running" "$latest" | sort -V | tail -1) == "$latest" ]]; then
+      printf 'Update available. You are running %s.\n' "$running"
+    else
+      printf 'You are running %s, newer than the latest stable release.\n' "$running"
+    fi
+  else
+    printf 'Running version could not be confirmed as a stable release.\n'
+  fi
 }
 case $1 in
-  engine-release) engine_release ;;
+  engine-release) engine_release "${2:-}" ;;
   dsh-remove) lock dsh; archive_harness "$dsh" ;;
   upi-remove) lock upi; archive_harness "${upi%/*}" ;;
   dsh-install) lock dsh; (dsh_install) ;;
