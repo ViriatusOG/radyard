@@ -29,16 +29,43 @@ priv fn devices(mut b: html.Buffer, fleet: Option<radyard.app.api.v1.Fleet>, pic
         b.raw_trusted("</strong><small>")
         b.text(if picker { gpu.status.clone() } else { "${gpu.pci} · ${gpu.status}" })
         b.raw_trusted("</small>")
+        b.raw_trusted("<div class='device-metrics'>")
         if gpu.used is .Some(used) && gpu.capacity > 0u64 {
-            b.raw_trusted("<progress aria-label='VRAM used'")
-            let _ = b.attr("value", std.text.show(used))
-            let _ = b.attr("max", std.text.show(gpu.capacity))
-            b.raw_trusted("></progress>")
-            b.text("${bytes_label(used)} / ${bytes_label(gpu.capacity)}")
-        } else { b.text("VRAM usage unknown") }
-        if gpu.temperature is .Some(temp) { b.text(" · ${temp} °C") }
-        if gpu.utilization is .Some(busy) { b.text(" · ${busy}% busy") }
+            device_meter(mut b, "vram", "VRAM", "${bytes_label(used)} / ${bytes_label(gpu.capacity)}",
+                .Some(used.to_f64()), gpu.capacity.to_f64())
+        } else { device_meter(mut b, "vram", "VRAM", "Unavailable", .None, 1.0) }
+        if gpu.utilization is .Some(busy) {
+            device_meter(mut b, "utilization", "Utilization", "${rate_label(busy)}%", .Some(busy), 100.0)
+        } else { device_meter(mut b, "utilization", "Utilization", "Unavailable", .None, 100.0) }
+        if gpu.temperature is .Some(temp) {
+            let display = if temp < 0.0 { "-${rate_label(0.0 - temp)} °C" } else { "${rate_label(temp)} °C" }
+            device_meter(mut b, "temperature", "Temperature", display, .Some(temp), 110.0)
+        } else { device_meter(mut b, "temperature", "Temperature", "Unavailable", .None, 110.0) }
+        b.raw_trusted("</div>")
         b.raw_trusted("</label>")
+    }
+    b.raw_trusted("</div>")
+}
+
+priv fn device_meter(mut b: html.Buffer, kind: str, label: str, display: str, reading: Option<f64>, scale: f64) {
+    b.raw_trusted("<div")
+    let _ = b.attr("class", "device-metric device-${kind}")
+    b.raw_trusted("><div class='device-metric-label'><span>")
+    b.text(label)
+    b.raw_trusted("</span><strong>")
+    b.text(display)
+    b.raw_trusted("</strong></div>")
+    if reading is .Some(value) {
+        let clamped = if value < 0.0 { 0.0 } else if value > scale { scale } else { value }
+        b.raw_trusted("<meter")
+        let _ = b.attr("aria-label", label)
+        let _ = b.attr("aria-valuetext", display)
+        let _ = b.attr("max", std.text.show(scale))
+        let _ = b.attr("value", std.text.show(clamped))
+        if kind == "temperature" { let _ = b.attr("title", "Display scale from 0 to 110 °C") }
+        b.raw_trusted("></meter>")
+    } else {
+        b.raw_trusted("<span class='device-meter-missing' aria-hidden='true'></span>")
     }
     b.raw_trusted("</div>")
 }
@@ -117,7 +144,7 @@ priv fn memory_panel(mut b: html.Buffer, stats: radyard.app.api.v1.ModelStats) {
 }
 
 priv fn inspector(mut b: html.Buffer, token: str, fleet: Option<radyard.app.api.v1.Fleet>, metrics: bool) needs { radyard.app.api.v1.AppApi } {
-    b.raw_trusted("<div id='fleet'><div class='panel'><h3>GPU memory</h3>")
+    b.raw_trusted("<div id='fleet'><div class='panel'><h3>GPU activity</h3>")
     devices(mut b, fleet, false)
     if metrics {
         let cpu = radyard.app.api.v1.AppApi.host_cpu(token) catch { _ => "".clone() }

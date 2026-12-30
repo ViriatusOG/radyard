@@ -52,7 +52,7 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
     }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ status: 'ok', uptime_s: 38.457514189, models: [{ id: 'demo', state, cards:[0,2], host_bytes: 10485760, host_pinned_bytes: 2097152, drive_bytes: 0 }],
-      cards: [0,1,2].map(card=>({card,name:'Test GPU',vram_bytes:17179869184,used_bytes:1073741824})) }))
+      cards: [0,1,2].map(card=>({card,name:'Test GPU',vram_bytes:17179869184,used_bytes:1073741824,busy:card === 0 ? 0 : 42,temp_c:card === 2 ? undefined : 31.5})) }))
   }).listen(0, host)
   await once(engine, 'listening')
   const dir = await mkdtemp(path.join(tmpdir(), 'radyard-browser-'))
@@ -112,6 +112,14 @@ test('first run, model controls, navigation, restart and logout', async ({ page 
       await page.getByText('Return to overview').click()
       if (result === 'Loaded') {
         await expect(page.locator('#fleet .slots span')).toHaveCount(8)
+        const gpuCards = page.locator('#fleet .device')
+        await expect(gpuCards).toHaveCount(3)
+        await expect(gpuCards.locator('meter[aria-label="VRAM"]')).toHaveCount(3)
+        await expect(gpuCards.locator('meter[aria-label="Utilization"]')).toHaveCount(3)
+        await expect(gpuCards.first().locator('meter[aria-label="Utilization"]')).toHaveAttribute('aria-valuetext','0.0%')
+        await expect(gpuCards.first().locator('meter[aria-label="Temperature"]')).toHaveAttribute('aria-valuetext','31.5 °C')
+        await expect(gpuCards.last().locator('.device-temperature')).toContainText('Unavailable')
+
         await expect(page.locator('#fleet .slots .busy')).toHaveCount(1)
         await expect(page.locator('#fleet')).toContainText('Pinned RAM 2 MiB')
         await expect(page.locator('#fleet')).toContainText('18.6')

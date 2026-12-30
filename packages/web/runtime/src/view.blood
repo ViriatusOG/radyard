@@ -123,7 +123,20 @@ input[type=checkbox] { width:auto; accent-color:var(--accent) }
 .workspace { display:grid; grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); gap:20px; align-items:start }
 .devices { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr)); gap:10px; margin-bottom:14px }
 .device { background:var(--bg); border:1px solid var(--line); border-radius:12px; padding:14px }
-.device small,.device progress { display:block; margin:5px 0 }
+ .device > strong {display:block;font-size:13px;line-height:1.35}
+.device > small {display:block;margin:4px 0 8px;font-size:11px}
+.device:has(input) > strong {display:inline}
+.device-metrics {display:grid;gap:8px}
+.device-metric-label {display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:0 6px;font-size:11px;line-height:1.35;color:var(--muted)}
+.device-metric-label strong {font-size:inherit;color:var(--text);font-variant-numeric:tabular-nums}
+.device-metric {--meter-fill:var(--accent)}
+.device-utilization {--meter-fill:var(--good)}
+.device-temperature {--meter-fill:var(--accent-2)}
+.device-metric meter,.device-meter-missing {display:block;width:100%;height:6px;margin-top:4px;border:0;border-radius:8px;background:var(--line)}
+.device-metric meter {appearance:none}
+.device-metric meter::-webkit-meter-bar {height:6px;border:0;border-radius:8px;background:var(--line)}
+.device-metric meter::-webkit-meter-optimum-value {border-radius:8px;background:var(--meter-fill)}
+.device-metric meter::-moz-meter-bar {border-radius:8px;background:var(--meter-fill)}
 .device:has(input) { cursor:pointer }
 .device:has(:checked) { background:var(--panel-2);border-color:var(--accent) }
 progress { width:100%;accent-color:var(--accent) }
