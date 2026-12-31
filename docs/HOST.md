@@ -4,6 +4,8 @@ Radyard can serve its UI without a host helper. The optional Linux integration u
 
 ## Project layout
 
+[`setup.sh`](INSTALL.md#install-on-a-server) creates this layout and the boot services for you. The rest of this section explains how to do it by hand.
+
 Run these examples from the private project root. The supplied `src/tools/run-host` expects the repository in `src`, Radyard binaries in `bin/server` and `bin/preflight`, the matching Radiance binary in `engine/radiance`, and its plugin tree in `engine/radiance_home`. It uses `data`, `workspaces`, `home` and `tmp` alongside them. See [dependencies](DEPENDENCIES.md) for host requirements. The standard app installer does not provision these optional components.
 
 With the matching HIP compiler and Go toolchain on PATH, run the following from a root that already contains the app binaries and source tree.
@@ -21,7 +23,7 @@ Adjust the target for your hardware. Check each PCI ID against the engine’s de
 
 ## Running the services
 
-Each command runs in the foreground. Use separate terminals or a supervisor. Start each once. The launcher does not configure boot services.
+Each command runs in the foreground. Use separate terminals or a supervisor. Start each once. The launcher does not configure boot services; `setup.sh` does.
 
 ```sh
 src/tools/run-host engine

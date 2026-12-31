@@ -6,6 +6,8 @@ cd "$repo_root"
 
 for script in \
   install.sh \
+  setup.sh \
+  .github/scripts/test-setup.sh \
   .github/scripts/audit-runtime.sh \
   .github/scripts/check-production-assets.sh \
   .github/scripts/test-installer.sh; do
