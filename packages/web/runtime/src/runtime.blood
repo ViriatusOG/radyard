@@ -632,14 +632,38 @@ priv fn validation_message(report: radyard.app.api.v1.ValidationReport) -> str {
     if report.detail.is_empty() { result.clone() } else { "${result} ${report.detail}" }
 }
 
+priv fn preset_failed(context: PageContext, title: str, error: radyard.app.api.v1.PresetError) -> http.Response {
+    let b = html.Buffer.with_capacity(512)
+    b.raw_trusted("<section class='panel'><h1>")
+    b.text(title)
+    b.raw_trusted("</h1><p role='alert'>")
+    let detail: str = match error {
+        .InvalidName => "Enter a name with letters, numbers, spaces, hyphens, underscores, dots or colons.",
+        .DuplicatePreset => "A preset with this name already exists for this model. Edit it or use a different name.",
+        .InvalidModel => "Select an existing model from the list.",
+        .InvalidSettings => "Check the GPUs, context, requests at once and spare memory before saving.",
+        .NotFound => "This preset no longer exists.",
+        .VersionConflict | .HandEditConflict => "Someone changed this preset after you opened it. Open it again to see the new version.",
+        _ => "Radyard could not save the change. Return to the editor and try again.",
+    }
+    b.text(detail)
+    b.raw_trusted("</p><a class='button' href='/presets' data-return-draft>Back to preset editor</a></section>")
+    render_page(presets_error_status(error), context, "/presets", title, b.finish())
+}
+
 priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Response
     needs { radyard.app.api.v1.AppApi }
 {
-    let context = match authorize_request(req, .ManagePresets) {
+    let pairs = form_pairs(req)
+    let words: Vec<str> = []
+    for word in form_value(pairs, "name").trim().split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    let name = std.text.join(words, "-")
+    // A permission for one model covers the preset of that name, and never the making of others.
+    let target: Option<str> = if operation == "validate" || operation == "clone" || operation == "create" { .None } else { .Some(name.clone()) }
+    let context = match authorize_request_with_model(req, .ManagePresets, target) {
         .Ok(value) => value,
         .Err(response) => return response,
     }
-    let pairs = form_pairs(req)
     if !session_csrf_ok(req, context, pairs) {
         return render_message(403, context, "CSRF check failed", "The preset request did not pass its CSRF check.")
     }
@@ -662,10 +686,22 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
         }
     }
     let model = form_value(pairs, "model")
-    let name = form_value(pairs, "name").trim()
-    let words: Vec<str> = []
-    for word in name.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
-    let name = std.text.join(words, "-")
+    if operation == "delete" {
+        let _ = radyard.app.api.v1.AppApi.delete_preset(model, name, form_u64(pairs, "expected_version", 0u64)) catch {
+            error => return preset_failed(context, "Could not delete preset", error),
+        }
+        return redirect("/presets")
+    }
+    if operation == "clone" {
+        let taken: Vec<str> = []
+        for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) { taken.push(preset.name.clone()) }
+        let copy = copy_name(name, taken)
+        let _ = radyard.app.api.v1.AppApi.clone_preset(model.clone(), name, model, copy.clone()) catch {
+            error => return preset_failed(context, "Could not duplicate preset", error),
+        }
+        // The editor opens the preset that the address names.
+        return redirect("/presets#model=${copy}")
+    }
     let settings = preset_settings_from_pairs(pairs) catch {
         _ => {
             if operation == "preview" || operation == "check" {
@@ -691,20 +727,7 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
             try radyard.app.api.v1.AppApi.create_preset(model.clone(), name.clone(), settings.clone())
         return match outcome {
             .Ok(preset) => saved_preset(context, preset, "Preset created"),
-                        .Err(error) => {
-                let b = html.Buffer.with_capacity(512)
-                b.raw_trusted("<section class='panel'><h1>Could not save preset</h1><p role='alert'>")
-                let detail: str = match error {
-                    .InvalidName => "Enter a name with letters, numbers, spaces, hyphens, underscores, dots or colons.",
-                    .DuplicatePreset => "A preset with this name already exists for this model. Edit it or use a different name.",
-                    .InvalidModel => "Select an existing model from the list.",
-                    .InvalidSettings => "Check the GPUs, context, requests at once and spare memory before saving.",
-                    _ => "Radyard could not save this preset. Return to the editor and try again.",
-                }
-                b.text(detail)
-                b.raw_trusted("</p><a class='button' href='/presets' data-return-draft>Back to preset editor</a></section>")
-                render_page(presets_error_status(error), context, "/presets", "Could not save preset", b.finish())
-            },
+            .Err(error) => preset_failed(context, "Could not save preset", error),
         }
     } else if operation == "update" {
         let outcome: Result<radyard.app.api.v1.Preset, radyard.app.api.v1.PresetError> =
@@ -717,7 +740,7 @@ priv fn handle_preset_mutation(req: http.Request, operation: str) -> http.Respon
             )
         return match outcome {
             .Ok(preset) => saved_preset(context, preset, "Preset updated"),
-            .Err(error) => render_message(presets_error_status(error), context, "Preset update failed", std.text.show(error)),
+            .Err(error) => preset_failed(context, "Could not save preset", error),
         }
     } else if operation == "apply" {
         let outcome: Result<radyard.app.api.v1.ApplyResult, radyard.app.api.v1.PresetError> =
@@ -890,6 +913,10 @@ priv fn own_address(req: http.Request) -> str {
     if local { "http://${host}" } else { "https://${host}" }
 }
 
+priv fn key_problem(status: u16, context: PageContext, detail: str) -> http.Response {
+    settings_result(status, context, "Key not saved", detail, "/connect", "Back to API keys")
+}
+
 priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Response
     needs { radyard.app.api.v1.AppApi }
 {
@@ -908,10 +935,11 @@ priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Respo
         } else {
             requested_base_url
         }
-        let models = form_string_list(pairs, "models")
-        let policy = radyard.app.api.v1.default_gateway_api_key_policy()
-        policy.allow_all_models = models.is_empty()
-        policy.allowed_models = models
+        if form_value(pairs, "app_name").trim().is_empty() { return key_problem(400, context, "Enter a name for the application.") }
+        let policy = match key_policy(pairs) {
+            .Ok(value) => value,
+            .Err(problem) => return key_problem(400, context, problem),
+        }
         let request = radyard.app.api.v1.GatewayConnectAppRequest {
             app_name: form_value(pairs, "app_name")
             user_id: context.user_id
@@ -922,7 +950,10 @@ priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Respo
             try radyard.app.api.v1.AppApi.connect_gateway_app(request)
         return match outcome {
             .Ok(result) => render_key(context, own_address(req), result.issued),
-            .Err(error) => render_message(gateway_error_status(error), context, "Gateway connection failed", std.text.show(error)),
+            .Err(error) => key_problem(gateway_error_status(error), context, match error {
+                .InvalidInput => "Choose today or a later day as the last day the key works.",
+                _ => "Radyard could not save the key. Check the data folder and its free space.",
+            }),
         }
     }
     if operation == "revoke" {
@@ -938,10 +969,10 @@ priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Respo
         }
     }
     if operation == "policy" {
-        let models = form_string_list(pairs, "models")
-        let policy = radyard.app.api.v1.default_gateway_api_key_policy()
-        policy.allow_all_models = models.is_empty()
-        policy.allowed_models = models
+        let policy = match key_policy(pairs) {
+            .Ok(value) => value,
+            .Err(problem) => return key_problem(400, context, problem),
+        }
         let outcome: Result<radyard.app.api.v1.GatewayApiKey, radyard.app.api.v1.GatewayError> = try radyard.app.api.v1.AppApi.update_gateway_key_policy(
                 form_u64(pairs, "key_id", 0u64),
                 context.user_id,
@@ -2047,6 +2078,11 @@ priv fn dispatch(req: http.Request) -> http.Response
         APP_MODELS_ROUTE => app_models(req),
         91u32 => change_password(req, false),
         92u32 => change_password(req, true),
+        93u32 => handle_preset_mutation(req, "clone"),
+        94u32 => handle_preset_mutation(req, "delete"),
+        95u32 => handle_file_removal(req),
+        96u32 => handle_backup_file(req, false),
+        97u32 => handle_backup_file(req, true),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -2160,6 +2196,11 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         public_route("POST", "/v1/rerank"),
         protected_route("GET", "/settings/password", .ReadDashboard),
         protected_route("POST", "/settings/password", .ReadDashboard),
+        protected_route("POST", "/presets/clone", .ManagePresets),
+        protected_route("POST", "/presets/delete", .ManagePresets),
+        protected_route("POST", "/models/files", .ManageModels),
+        protected_route("GET", "/settings/backup", .ManageUsers),
+        protected_route("POST", "/settings/backup", .ManageUsers),
     ]
 }
 

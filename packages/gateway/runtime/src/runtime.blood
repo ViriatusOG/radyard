@@ -12,6 +12,11 @@ priv layer MemoryKeys: KeyStore {
     fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Unsupported }
 }
 
+/// Whether the text is a key file that Radyard would start with.
+pub fn keys_readable(data: str) -> bool {
+    try { let _ = std.json.decode<Vec<ApiKeyRecord>>(data)?; true } catch { _ => false }
+}
+
 priv fn gateway_state() -> std.sync.Shared<std.sync.Mutex<State>> needs { KeyStore } {
     let initial = empty_state()
     if KeyStore.read_keys() is .Some(data) {

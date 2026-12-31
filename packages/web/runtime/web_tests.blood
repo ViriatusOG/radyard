@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 93u64
+        assert routes.len() == 98u64
         assert routes[73].permission == .Some(.ManageUsers)
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
@@ -430,5 +430,67 @@ test "app routes need a key and answer as JSON" {
         assert app_error(.Forbidden).status == 403u16
         assert app_error(.ConcurrencyLimited).status == 429u16
         assert !slow_route(86u32) && slow_route(75u32)
+    }
+}
+
+test "presets can be copied and deleted" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let page = body_text(http.call(.Get, "/presets", admin_headers()))
+        assert page.contains("Duplicate</button>") && page.contains("formaction='/presets/delete'")
+        let copied = http.call(.Post, "/presets/clone", admin_headers(), "csrf_token=csrf-probe&model=/models/fake.rad&name=probe")
+        assert copied.status == 303u16 && copied.header("Location") == .Some("/presets#model=probe-copy")
+        let removed = http.call(.Post, "/presets/delete", admin_headers(), "csrf_token=csrf-probe&model=/models/fake.rad&name=probe&expected_version=1")
+        assert removed.status == 303u16
+        let gone = http.call(.Post, "/presets/delete", admin_headers(), "csrf_token=csrf-probe&model=/models/fake.rad&name=other&expected_version=1")
+        assert gone.status == 404u16 && body_text(gone).contains("no longer exists")
+        for path in ["/presets/clone", "/presets/delete"] {
+            assert http.call(.Post, path, admin_headers(), "csrf_token=wrong&name=probe").status == 403u16
+            assert http.call(.Post, path, viewer_headers(), "csrf_token=viewer-csrf&name=probe").status == 403u16
+        }
+    }
+}
+
+test "a copy takes the first free name" {
+    assert copy_name("team", []) == "team-copy"
+    assert copy_name("team", ["team-copy", "team-copy-2"]) == "team-copy-3"
+}
+
+test "a model file in use is kept and the page says why" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let prefix: str = "csrf_token=csrf-probe&op=delete&id="
+        assert http.call(.Post, "/models/files", admin_headers(), "${prefix}free").status == 303u16
+        let used = http.call(.Post, "/models/files", admin_headers(), "${prefix}used")
+        assert used.status == 409u16 && body_text(used).contains("The preset probe uses this file")
+        assert body_text(http.call(.Post, "/models/files", admin_headers(), "${prefix}loaded")).contains("Load a different preset first")
+        assert http.call(.Post, "/models/files", admin_headers(), "csrf_token=csrf-probe&op=other&id=free").status == 400u16
+        assert http.call(.Post, "/models/files", admin_headers(), "csrf_token=wrong&op=delete&id=free").status == 403u16
+        assert http.call(.Post, "/models/files", viewer_headers(), "csrf_token=viewer-csrf&op=delete&id=free").status == 403u16
+    }
+}
+
+test "a backup needs an administrator and their password" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        assert http.call(.Get, "/settings/backup", viewer_headers()).status == 403u16
+        assert http.call(.Post, "/settings/backup", viewer_headers(), "csrf_token=viewer-csrf&password=right-password").status == 403u16
+        assert http.call(.Post, "/settings/backup", admin_headers(), "csrf_token=wrong&password=right-password").status == 403u16
+        let wrong = http.call(.Post, "/settings/backup", admin_headers(), "csrf_token=csrf-probe&password=no")
+        assert wrong.status == 403u16 && !body_text(wrong).contains("radyard-backup")
+        let file = http.call(.Post, "/settings/backup", admin_headers(), "csrf_token=csrf-probe&password=right-password")
+        assert file.status == 200u16 && body_text(file).contains("radyard-backup")
+        assert file.header("Content-Disposition") == .Some("attachment; filename=\"radyard-backup.json\"")
+    }
+}
+
+test "key limits are read exactly or refused" {
+    let made = key_policy([("models", "a, b"), ("expires", "2027-01-31"), ("per_minute", "60"), ("at_once", ""), ("tokens", "50000")])
+    let .Ok(policy) = made else { assert false; return }
+    assert policy.requests_per_minute == 60u64 && policy.max_concurrent == 0u64 && policy.quota.tokens_per_day == 50000u64
+    assert key_summary(policy) == "a, b · Works until the end of 31 Jan 2027 (UTC) · 60 requests a minute · 50,000 tokens a day"
+    for bad in [("models", ","), ("expires", "31/01/2027"), ("expires", "2027-02-30"), ("expires", "9999-01-01"), ("per_minute", "ten"), ("per_day", "-1"), ("tokens", "1.5")] {
+        assert key_policy([bad.clone()]).is_err()
+    }
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let refused = http.call(.Post, "/connect/keys", admin_headers(), "csrf_token=csrf-probe&app_name=probe-app&per_day=lots")
+        assert refused.status == 400u16 && body_text(refused).contains("whole number")
     }
 }

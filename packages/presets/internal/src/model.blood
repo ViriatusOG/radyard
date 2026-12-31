@@ -180,6 +180,19 @@ pub fn presets_clone(
     .Ok(current)
 }
 
+/// The caller names the version it saw, so an edit made meanwhile is not lost.
+pub fn presets_delete(
+    mut state: PresetState,
+    model: str,
+    name: str,
+    expected_version: u64,
+) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> {
+    let index = find_index(state, model, name) ?? return .Err(.NotFound)
+    if state.records[index].current.version != expected_version { return .Err(.VersionConflict) }
+    let removed = state.records.remove(index) ?? return .Err(.NotFound)
+    .Ok(removed.current.clone())
+}
+
 pub fn presets_history(
     state: PresetState,
     model: str,

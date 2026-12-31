@@ -317,6 +317,15 @@ pub struct Member {
     pub root: str
 }
 
+pub enum FileRemoval {
+    Removed
+    /// The download ended before it could be cancelled.
+    Finished
+    UsedByPreset(str)
+    /// Radiance is set up to serve this file.
+    UsedByEngine
+}
+
 pub enum AccessChange {
     Create(str, str, Role)
     RoleChange(u64, Role)
@@ -563,6 +572,11 @@ pub shareable service AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { AuthError }
     fn host_cpu(token: str) -> str fails { AuthError }
     fn host_library(token: str) -> str fails { AuthError }
+    /// Accounts, presets and API keys as one file. The administrator confirms their own password,
+    /// because the file holds every password hash.
+    fn create_backup(token: str, password: str) -> str fails { AuthError }
+    /// Cancels a download, or deletes a downloaded file when `finished`.
+    fn remove_host_file(token: str, id: str, finished: bool) -> FileRemoval fails { AuthError }
     /// Free bytes where downloads are stored, or none when the host helper is absent.
     fn host_space(token: str) -> Option<u64>
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError }
@@ -658,6 +672,7 @@ pub shareable service AppApi {
         target_model: str,
         target_name: str,
     ) -> Preset fails { PresetError }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> Preset fails { PresetError }
     fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError }
     fn compare_presets(
         source_model: str,

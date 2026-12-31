@@ -49,6 +49,10 @@ priv fn run_alone(turn: Turn, action: str, args: Vec<str>) -> str
     HostBridge.run(action, args) ?? fail radyard.app.api.v1.AuthError.StorageFailed
 }
 
+/// The parts of a library entry that the server needs. The host helper writes the rest for the page.
+@derive(std.Json)
+priv struct StoredFile { id: str, mode: str = "public" }
+
 priv layer NoHost: HostBridge {
     fn run(action: str, args: Vec<str>) -> Option<str> { .None }
 }

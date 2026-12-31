@@ -49,16 +49,23 @@ priv layer VolatileStore: PresetStore {
 priv fn load_saved() -> radyard.presets.internal.PresetState needs { PresetStore }
     fails { radyard.presets.api.v1.PresetError }
 {
-    if PresetStore.read_state() is .Some(data) {
-        let state = std.json.decode<radyard.presets.internal.PresetState>(data) ?? fail radyard.presets.api.v1.PresetError.InvalidImport
-        for preset in radyard.presets.internal.presets_list(state, "".clone()) {
-            if radyard.presets.api.v1.validate_settings(preset.settings).is_err() {
-                fail radyard.presets.api.v1.PresetError.InvalidImport
-            }
-        }
-        return state
-    }
+    if PresetStore.read_state() is .Some(data) { return parse_saved(data)? }
     radyard.presets.internal.presets_state_new()
+}
+
+/// Whether the text is a presets file that Radyard would start with.
+pub fn presets_readable(data: str) -> bool {
+    try { let _ = parse_saved(data)?; true } catch { _ => false }
+}
+
+priv fn parse_saved(data: str) -> radyard.presets.internal.PresetState fails { radyard.presets.api.v1.PresetError } {
+    let state = std.json.decode<radyard.presets.internal.PresetState>(data) ?? fail radyard.presets.api.v1.PresetError.InvalidImport
+    for preset in radyard.presets.internal.presets_list(state, "".clone()) {
+        if radyard.presets.api.v1.validate_settings(preset.settings).is_err() {
+            fail radyard.presets.api.v1.PresetError.InvalidImport
+        }
+    }
+    state
 }
 
 priv fn state_mutex(initial: radyard.presets.internal.PresetState) -> std.sync.Mutex<radyard.presets.internal.PresetState> {
@@ -175,6 +182,20 @@ pub layer StoredRuntime: radyard.presets.api.v1.PresetService
                 let change = radyard.presets.internal.presets_clone(
                     mut candidate, source_model, source_name, target_model, target_name,
                 )
+                commit_change(mut st, move candidate, change)
+            })
+        result?
+    }
+
+    fn delete_preset(
+        model: str,
+        name: str,
+        expected_version: u64,
+    ) -> radyard.presets.api.v1.Preset fails { radyard.presets.api.v1.PresetError } {
+        let result: Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =
+            state.with({ (mut st: radyard.presets.internal.PresetState) -> Result<radyard.presets.api.v1.Preset, radyard.presets.api.v1.PresetError> =>
+                let candidate = st.clone()
+                let change = radyard.presets.internal.presets_delete(mut candidate, model, name, expected_version)
                 commit_change(mut st, move candidate, change)
             })
         result?

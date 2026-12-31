@@ -735,8 +735,16 @@ pub const WORKSPACE_SCRIPT: str = r#"
     get('preset-create').textContent = editing ? 'Save as a new preset' : 'Create preset'
     get('preset-create').classList.toggle('primary', !editing)
     const load = get('preset-load')
-    load.hidden = !editing
-    load.hash = new URLSearchParams({preset:picker.value})
+    if (load) {
+      load.hidden = !editing
+      load.hash = new URLSearchParams({preset:picker.value})
+    }
+    const actions = get('preset-actions')
+    actions.hidden = !editing
+    if (editing) {
+      for (const key of ['model','name','expected_version']) actions.elements.namedItem(key).value = saved.dataset[key]
+      actions.querySelector('[data-confirm]').dataset.confirm = 'Delete the preset ' + picker.value + ' and its history? If it is loaded, it keeps running until another preset is loaded.'
+    }
     update()
   }
   if (picker) {

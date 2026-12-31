@@ -196,6 +196,7 @@ layer ContractProbe: AppApi {
     fn clone_preset(source_model: str, source_name: str, target_model: str, target_name: str) -> Preset fails { PresetError } {
         probe_preset(target_model, target_name)
     }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> Preset fails { PresetError } { probe_preset(model, name) }
     fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError } {
         [PresetVersion { version: 1u64, settings: default_preset_settings(), raw_yaml: "models: {}\n".clone(), source: .Generated }]
     }
@@ -248,6 +249,8 @@ layer ContractProbe: AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { AuthError } { "{}".clone() }
     fn host_cpu(token: str) -> str fails { AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { AuthError } { fail .Forbidden }
+    fn create_backup(token: str, password: str) -> str fails { AuthError } { "{}".clone() }
+    fn remove_host_file(token: str, id: str, finished: bool) -> FileRemoval fails { AuthError } { .Removed }
     fn host_space(token: str) -> Option<u64> { .None }
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError } { fail .Forbidden }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { AuthError } { fail .Forbidden }

@@ -29,10 +29,14 @@ case ${1:-} in
     ;;
   server) exec bin/server ;;
   reset-password) exec bin/server "$@" ;;
+  restore-backup)
+    if [[ -n ${2:-} && $2 != /* ]]; then set -- "$1" "$start/$2"; fi
+    exec bin/server "$@"
+    ;;
   worker)
     exec 8>data/worker.lock
     flock -n 8 || exit 1
     while true; do "$RADYARD_HOST_BIN" work; sleep 5; done
     ;;
-  *) echo "Usage: $0 {server|engine|worker|reset-password USERNAME}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {server|engine|worker|reset-password USERNAME|restore-backup FILE}" >&2; exit 2 ;;
 esac

@@ -23,7 +23,9 @@ done
 case ${!#} in
  */api/models/*)
  jq -nc --arg hash "$HASH" --arg rev "$REV" '{sha:$rev,id:"local/model",private:false,gated:false,siblings:[{rfilename:"model.rad",size:5,lfs:{size:5,sha256:$hash}}]}' ;;
- */resolve/*) printf '%s' "${PAYLOAD:-hello}" > "$out" ;;
+ */resolve/*)
+ if [[ -n ${SLOW:-} ]];then echo $$ > slow-pid;printf he > "$out";exec sleep 60;fi
+ printf '%s' "${PAYLOAD:-hello}" > "$out" ;;
  */admin/reload/check) echo '{"models":["test"]}' ;;
  */admin/reload) echo reload >> calls; if grep -q reject radiance.yaml;then exit 22;fi ;;
  */health)
@@ -45,6 +47,33 @@ test ! -f "host/models/$HASH.rad"
 "$host" queue local/model "$REV" model.rad
 "$host" work
 "$host" library|jq -e '.[0].status=="Verified"'
+key="$HASH.rad"
+# A finished file is not a download any more.
+test "$("$host" cancel "$key")" = Finished
+for bad in ../models/x "$HASH" "$HASH.rad/../x" '*.rad';do
+ if "$host" cancel "$bad" 2>/dev/null||"$host" delete "$bad" 2>/dev/null;then exit 1;fi
+done
+# A file that Radiance is set up to use stays.
+printf 'model: %s\n' "$PWD/host/models/$key" > radiance.yaml
+test "$("$host" delete "$key")" = InUse
+test -f "host/models/$key"
+echo 'models: {}' > radiance.yaml
+test "$("$host" delete "$key")" = Removed
+test -z "$(ls host/models host/jobs | grep "$HASH" || :)"
+# Cancelling a queued download, then one that is running in the worker.
+"$host" queue local/model "$REV" model.rad
+test "$("$host" cancel "$key")" = Removed
+test "$("$host" library)" = '[]'
+"$host" queue local/model "$REV" model.rad
+SLOW=1 "$host" work 2>/dev/null & worker=$!
+for _ in {1..100};do [[ -s host/jobs/$key.part ]]&&break;sleep 0.1;done
+test "$("$host" cancel "$key")" = Removed
+wait "$worker"
+if kill -0 "$(cat slow-pid)" 2>/dev/null;then echo 'The download still runs' >&2;exit 1;fi
+test -z "$(ls host/models host/jobs | grep "$HASH" || :)"
+"$host" queue local/model "$REV" model.rad
+"$host" work
+test -f "host/models/$key"
 printf 'server:\n  port: 18555\n# radyard-managed-fleet\nmemory: {}\nmodels: {}\n' > radiance.yaml
 yaml=$'memory: {}\nmodels:\n  test:\n    cards: [0]'
 review=$("$host" review "$yaml" "")
@@ -59,4 +88,4 @@ review=$("$host" review "$bad" "")
 if "$host" activate "$bad" "${review%%$'\n'*}" 2>/dev/null; then exit 1;fi
 cmp expected radiance.yaml
 test "$(wc -l < calls)" -eq 3
-echo 'Host verification, activation, cold load and rollback passed.'
+echo 'Host verification, cancelling, deletion, activation, cold load and rollback passed.'

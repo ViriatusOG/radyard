@@ -877,6 +877,8 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     Settings,
     Turns,
     LogStore,
+    DataFiles,
+    std.sys.Clock,
     radyard.auth.api.v1.AuthService,
     radyard.auth.api.v1.AuditService,
     radyard.auth.api.v1.SessionService,
@@ -1209,6 +1211,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             err => fail map_preset_error(err),
         }
         app_preset(result)
+    }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        app_preset(radyard.presets.api.v1.PresetService.delete_preset(model, name, expected_version) catch {
+            err => fail map_preset_error(err),
+        })
     }
     fn history_preset(
         model: str,
@@ -2329,6 +2336,45 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { fail .Forbidden }
         HostBridge.run("library", []) ?? "[]".clone()
     }
+    fn create_backup(token: str, password: str) -> str fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        if !(session.role is .Admin) { fail .Forbidden }
+        radyard.auth.api.v1.AuthService.confirm_password(token, password) catch { e => fail map_auth_error(e) }
+        let backup = DataFiles.backup() ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        radyard.auth.api.v1.AuditService.record(.Some(token.clone()), "backup.create", "") catch { e => fail map_auth_error(e) }
+        backup
+    }
+    fn remove_host_file(token: str, id: str, finished: bool) -> radyard.app.api.v1.FileRemoval fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageModels, .None).allowed { fail .Forbidden }
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        let raw = HostBridge.run("library", []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        let files = std.json.decode<Vec<StoredFile>>(raw) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        let known = false
+        for file in files {
+            if file.id != id { continue }
+            // Only administrators can fetch these again.
+            if file.mode == "authenticated" && !(session.role is .Admin) { fail .Forbidden }
+            known = true
+        }
+        if !known { fail .NotFound }
+        if finished {
+            // Match the stored name, so a data folder that has moved is still recognised.
+            let stored = "/host/models/${id}"
+            for preset in radyard.presets.api.v1.PresetService.list_presets("".clone()) {
+                let draft = preset.settings.drafter.model ?? "".clone()
+                if preset.model.ends_with(stored) || draft.ends_with(stored) { return .UsedByPreset(preset.name.clone()) }
+            }
+        }
+        // Deleting takes the engine's turn, so no preset can be activated with a file that is going.
+        let outcome = if finished { run_alone(.Engine, "delete", [id.clone()])? }
+            else { HostBridge.run("cancel", [id.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed }
+        match outcome.trim() {
+            "Removed" => .Removed,
+            "Finished" => .Finished,
+            "InUse" => .UsedByEngine,
+            _ => fail radyard.app.api.v1.AuthError.StorageFailed,
+        }
+    }
     fn host_space(token: str) -> Option<u64> {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { return .None }
         let raw = HostBridge.run("space", []) ?? return .None
@@ -2839,18 +2885,24 @@ pub fn main() -> u8 {
         }
         if !args.is_empty() {
             if args[0] == "reset-password" {
+                if std.sys.Fs.exists(pending_restore(data_dir)) catch { _ => false } {
+                    std.sys.Stdio.eprintln("A restored backup is waiting. Restart Radyard first, then reset the password.")
+                    return 1
+                }
                 return provide { radyard.auth.argon2.Argon2C, radyard.auth.argon2.Live } {
                     reset_password(std.path.join(data_dir, "accounts.json"), args[1..])
                 }
             }
-            std.sys.Stdio.eprintln("Unknown command ${args[0]}. Run without one to start Radyard, or use: reset-password USERNAME")
+            if args[0] == "restore-backup" { return restore_backup(data_dir, args[1..]) }
+            std.sys.Stdio.eprintln("Unknown command ${args[0]}. Run without one to start Radyard, or use: reset-password USERNAME, restore-backup FILE")
             return 2
         }
         if (std.sys.Env.var("RADYARD_CAPTURE_LOGS") ?? "".clone()) == "1" {
             return capture_logs(std.path.join(data_dir, "engine-logs"))
         }
+        if !apply_restore(data_dir) { return 1 }
         try {
-            provide { StartupSettings(std.sys.Env.snapshot()), OneAtATime, FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, std.tasks.Tasks = std.tasks.PoolTasks, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
+            provide { StartupSettings(std.sys.Env.snapshot()), OneAtATime, SavedData(data_dir), FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, std.tasks.Tasks = std.tasks.PoolTasks, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
                 if durable_requested() {
                     try {
                         provide {

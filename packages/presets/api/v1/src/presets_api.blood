@@ -589,6 +589,8 @@ pub shareable service PresetService {
         target_model: str,
         target_name: str,
     ) -> Preset fails { PresetError }
+    /// Removes a preset with its history. What Radiance serves now does not change.
+    fn delete_preset(model: str, name: str, expected_version: u64) -> Preset fails { PresetError }
     fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError }
     fn compare_presets(
         source_model: str,

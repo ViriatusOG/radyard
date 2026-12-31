@@ -206,11 +206,11 @@ button[aria-pressed=true] {background:var(--panel-2);border-color:var(--accent);
 .subnav + h1,.link + h1 {margin-top:0} .list button,.list .button {white-space:nowrap}
 .link {border:0;padding:0;background:none;color:var(--accent);font-size:14px;font-weight:650;text-align:left;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .fit-good {color:var(--good)} .fit-warn {color:var(--warn)}
-.download-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 90px;gap:6px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--line)} .download-row small {display:block}
+.download-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto;gap:6px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--line)} .download-row small {display:block}
 @media (max-width:650px) {.download-row {grid-template-columns:1fr}}
 .library-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
 
-button[hidden],a[hidden] {display:none!important}
+button[hidden],a[hidden],form[hidden] {display:none!important}
 .vram-legend {display:flex;gap:8px 12px;flex-wrap:wrap;margin:10px 0;color:var(--muted);font-size:12px}
 .vram-legend span::before {content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;background:var(--segment)}
 .vram-panel .weights {--segment:#8060c4}
@@ -237,7 +237,7 @@ button[hidden],a[hidden] {display:none!important}
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-Dm/4Iyhbb7sH+1iv1mNiFRr7cMdRoAzVQ0fQ2O1Pnno='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-k/3G0G6m68r7lPrM1ulk1Jf6GqrF7E7WhSFUAg68MUk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -459,7 +459,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             else { b.raw_trusted("<p>Your account can’t download models. Ask an administrator, or open the Library to see what is ready to use.</p>") }
         },
         .Presets => {
-            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, .None).allowed {
+            if !radyard.app.api.v1.AppApi.authorize_any(context.session_token, .ManagePresets) {
                 b.raw_trusted("<div class='panel'><h3>Saved presets · read only</h3>")
                 for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
                     b.raw_trusted("<details><summary>")
@@ -472,7 +472,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 return
             }
             studio(mut b, context)
-            if !context.advanced { return }
+            if !context.advanced || !may(context, .ManagePresets) { return }
             b.raw_trusted("<div class=\"panel\"><h3>Validate candidate YAML</h3><p class=\"muted\">Validation status includes command and reload adapter results; unsupported adapters are not reported as valid.</p><form method=\"post\" action=\"/presets/validate\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field wide\">Candidate YAML<textarea name=\"yaml\" placeholder=\"models: {}\"></textarea></label><div class=\"actions\"><button type=\"submit\">Validate</button></div></form></div>")
@@ -566,9 +566,10 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 b.raw_trusted("<div class='bar key-row'><div><strong>")
                 b.text(key.app_name)
                 b.raw_trusted("</strong><p>")
-                b.text(if key.policy.allow_all_models { "All models".clone() } else { std.text.join(key.policy.allowed_models, ", ") })
+                b.text(key_summary(key.policy))
                 b.raw_trusted("</p></div>")
                 if key.revoked_at_ns.is_some() { b.raw_trusted("<span class='badge'>Revoked</span>") }
+                else if key.expired { b.raw_trusted("<span class='badge'>Expired</span>") }
                 else {
                     b.raw_trusted("<form method='post' action='/connect/revoke'>")
                     push_hidden_csrf(mut b, context.csrf_token)
@@ -585,7 +586,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             }
             b.raw_trusted(r#"</div><div class="panel"><h2>New API key</h2><p>Copy the key after creating it. Radyard stores its hash.</p><form method="post" action="/connect/keys">"#)
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted(r#"<div class="field-grid"><label class="field wide">Application name<input name="app_name" required></label><label class="field wide">Allowed models (comma separated, blank allows all)<input name="models"></label></div><div class="actions"><button type="submit" class="primary">Create key</button></div></form></div>"#)
+            b.raw_trusted(r#"<div class="field-grid"><label class="field wide">Application name<input name="app_name" required></label><label class="field wide">Allowed models (comma separated, blank allows all)<input name="models"></label><label class="field">Last day it works (optional)<input type="date" name="expires"></label></div><details><summary>Usage limits</summary><p>Leave a field blank for no limit. Days run from midnight to midnight UTC, and the counts start again when Radyard restarts.</p><div class="field-grid"><label class="field">Requests per minute<input type="number" name="per_minute" min="1"></label><label class="field">Requests at once<input type="number" name="at_once" min="1"></label><label class="field">Requests per day<input type="number" name="per_day" min="1"></label><label class="field">Tokens per day<input type="number" name="tokens" min="1"></label></div></details><div class="actions"><button type="submit" class="primary">Create key</button></div></form></div>"#)
         },
         .Benchmarks => {
             host_options(mut b, context, true)
@@ -833,6 +834,49 @@ priv fn message_links(status: u16, context: PageContext, title: str, message: st
     if logs { b.raw_trusted("</p><p><a class='button' href='/settings/logs'>Inspect engine logs</a>") }
     b.raw_trusted("</p><p><a class=\"button\" href=\"/\">Return to overview</a></p></div></section>")
     render_page(status, context, "", title, b.finish())
+}
+
+priv const DAY_NS: i64 = 86_400_000_000_000i64
+
+/// What a key may do, in one line: its models, then only the limits that are set.
+priv fn key_summary(policy: radyard.app.api.v1.GatewayApiKeyPolicy) -> str {
+    let parts: Vec<str> = [if policy.allow_all_models { "All models".clone() } else { std.text.join(policy.allowed_models, ", ") }]
+    if policy.expires_at_ns is .Some(expiry) {
+        let last = std.time.format_date(std.time.utc(std.time.Timestamp { ns: expiry - 1i64 }).date)
+        parts.push("Works until the end of ${date_label(last)} (UTC)")
+    }
+    if policy.requests_per_minute != 0u64 { parts.push("${count_label(policy.requests_per_minute)} requests a minute") }
+    if policy.max_concurrent != 0u64 { parts.push("${count_label(policy.max_concurrent)} at once") }
+    if policy.quota.requests_per_day != 0u64 { parts.push("${count_label(policy.quota.requests_per_day)} requests a day") }
+    if policy.quota.tokens_per_day != 0u64 { parts.push("${count_label(policy.quota.tokens_per_day)} tokens a day") }
+    std.text.join(parts, " · ")
+}
+
+/// Reads a key's models, expiry and limits. A field that cannot be read is an error, because
+/// ignoring it would create a key without the limit that was asked for.
+priv fn key_policy(pairs: [(str, str)]) -> Result<radyard.app.api.v1.GatewayApiKeyPolicy, str> {
+    let policy = radyard.app.api.v1.default_gateway_api_key_policy()
+    policy.allowed_models = form_string_list(pairs, "models")
+    policy.allow_all_models = policy.allowed_models.is_empty()
+    if policy.allow_all_models && !form_value(pairs, "models").trim().is_empty() { return .Err("Enter model names separated by commas, or leave the field blank.") }
+    let day = form_value(pairs, "expires").trim()
+    if !day.is_empty() {
+        let last = std.time.parse_date(day) catch { _ => return .Err("Enter the last day as a date, such as 2027-01-31.") }
+        // Later years do not fit in the saved time.
+        if last.year < 2000i32 || last.year > 2200i32 { return .Err("Choose an earlier last day, or leave it blank for a key that does not expire.") }
+        policy.expires_at_ns = .Some((std.time.days_from_civil(last) + 1i64) * DAY_NS)
+    }
+    let limits: Vec<u64> = []
+    for field in ["per_minute", "at_once", "per_day", "tokens"] {
+        let text = form_value(pairs, field).trim()
+        limits.push(if text.is_empty() { 0u64 } else {
+            std.num.parse_u64(text) catch { _ => return .Err("Enter each limit as a whole number, or leave it blank for no limit.") }
+        })
+    }
+    policy.requests_per_minute = limits[0]
+    policy.max_concurrent = limits[1]
+    policy.quota = radyard.app.api.v1.GatewayQuota { requests_per_day: limits[2], tokens_per_day: limits[3] }
+    .Ok(policy)
 }
 
 pub fn render_key(context: PageContext, address: str, issued: radyard.app.api.v1.GatewayIssuedApiKey) -> http.Response {

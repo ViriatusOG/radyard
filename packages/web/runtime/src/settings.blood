@@ -23,6 +23,7 @@ priv fn settings_page(req: http.Request) -> http.Response needs { radyard.app.ap
     if may(context, .ReadMetrics) { settings_link(mut b, "/settings/system", "Versions and hardware", "Installed software, available updates, CPU, memory and GPU addresses") }
     if may(context, .ViewEngineLogs) { settings_link(mut b, "/settings/logs", "Engine logs", "Search recent output and copy it for support") }
     if may(context, .UseHarnesses) { settings_link(mut b, "/harnesses", "Harnesses", "Install coding tools and run tasks in your workspace") }
+    if context.role == "Admin" { settings_link(mut b, "/settings/backup", "Backup", "Download your accounts, presets and API keys") }
     // List a page only where it works. Name the rest once instead of linking to a dead end.
     let missing: Vec<str> = []
     if may(context, .ManagePlugins) {
@@ -33,17 +34,50 @@ priv fn settings_page(req: http.Request) -> http.Response needs { radyard.app.ap
         if feature_works(radyard.app.api.v1.AppApi.restore_view()) { settings_link(mut b, "/restore", "Restore points", "Go back to earlier settings") }
         else { missing.push("restore points") }
         if feature_works(radyard.app.api.v1.AppApi.backups_view()) { settings_link(mut b, "/backups", "Backups", "Export or import a backup") }
-        else { missing.push("backups") }
+        else { missing.push("backups of restore points") }
     }
     b.raw_trusted("</div></div>")
     if !missing.is_empty() {
         b.raw_trusted("<h2>Not available on this server</h2><p>")
         b.text("${std.text.join(missing, ", ")}.")
-        if missing.contains("backups") { b.text(" Back up your data folder by hand until backups work here.") }
         b.raw_trusted("</p>")
     }
     b.raw_trusted("</section>")
     render_page(200, context, "/settings", "Settings", b.finish())
+}
+
+priv fn backup_page(status: u16, context: PageContext, notice: str) -> http.Response {
+    let b = html.Buffer.with_capacity(1024)
+    b.raw_trusted("<section class='panel'><h1>Backup</h1>")
+    if !notice.is_empty() {
+        b.raw_trusted("<p class='notice' role='alert'>")
+        b.text(notice)
+        b.raw_trusted("</p>")
+    }
+    b.raw_trusted("<p>Download one file with every account, preset and API key. Model files, Radiance settings and project folders are not in it.</p><p>Keep the file private. It holds the protected form of every password and key, which someone could try to guess from.</p><form method='post' action='/settings/backup'>")
+    push_hidden_csrf(mut b, context.csrf_token)
+    b.raw_trusted("<label class='field'>Your password<input type='password' name='password' autocomplete='current-password' required></label><div class='actions'><button class='primary'>Download backup</button></div></form><h2>Put a backup back</h2><p>This works only on the server itself. Copy the file there, run the <code>restore-backup</code> command from the install guide, then restart Radyard.</p></section>")
+    render_page(status, context, "/settings/backup", "Backup", b.finish())
+}
+
+priv fn handle_backup_file(req: http.Request, post: bool) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let context = match authorize_request(req, .ManageUsers) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if context.role != "Admin" { return settings_result(403, context, "Backup", "Only an administrator can make a backup.", "/settings", "Back to settings") }
+    if !post { return backup_page(200, context, "") }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) { return backup_page(403, context, "This page was out of date. Try again.") }
+    let data = radyard.app.api.v1.AppApi.create_backup(context.session_token, form_value(pairs, "password")) catch {
+        radyard.app.api.v1.AuthError.InvalidCredentials => return backup_page(403, context, "That isn’t your password."),
+        radyard.app.api.v1.AuthError.RateLimited => return backup_page(429, context, access_problem(.RateLimited)),
+        _ => return backup_page(503, context, "Radyard could not read its saved data. Check the server log and the data folder."),
+    }
+    secure_response(http.Response.bytes(200, std.bytes.of_str(data))
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "no-store")
+        .with_header("Content-Disposition", "attachment; filename=\"radyard-backup.json\""))
 }
 
 priv fn may(context: PageContext, permission: radyard.app.api.v1.Permission) -> bool needs { radyard.app.api.v1.AppApi } {

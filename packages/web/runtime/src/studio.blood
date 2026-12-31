@@ -220,10 +220,31 @@ priv fn inspector(mut b: html.Buffer, context: PageContext, fleet: Option<radyar
     b.raw_trusted("</div>")
 }
 
-priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
-    let presets = radyard.app.api.v1.AppApi.list_presets("".clone())
+/// The presets this account may change. Radiance serves a preset under its name, so a permission
+/// for one model is a permission for the preset of that name.
+priv fn editable_presets(context: PageContext) -> Vec<radyard.app.api.v1.Preset> needs { radyard.app.api.v1.AppApi } {
+    let out: Vec<radyard.app.api.v1.Preset> = []
+    for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
+        if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, .Some(preset.name.clone())).allowed { out.push(preset.clone()) }
+    }
+    out
+}
+
+/// A free name for a copy: "team-copy", then "team-copy-2" and so on.
+priv fn copy_name(name: str, taken: Vec<str>) -> str {
+    let base = "${name}-copy"
+    if !taken.contains(base) { return base }
+    let number = 2u64
+    while taken.contains("${base}-${number}") { number += 1u64 }
+    "${base}-${number}"
+}
+
+priv fn saved_choices(mut b: html.Buffer, context: PageContext, create: bool) needs { radyard.app.api.v1.AppApi } {
+    let presets = editable_presets(context)
     if presets.is_empty() { return }
-    b.raw_trusted("<div class='preset-bar'><label>Editing <select id='preset-picker'><option value=''>New preset</option>")
+    b.raw_trusted("<div class='preset-bar'><label>Editing <select id='preset-picker'><option value=''>")
+    b.text(if create { "New preset" } else { "Choose a preset" })
+    b.raw_trusted("</option>")
     for preset in presets {
         let s = preset.settings
         b.raw_trusted("<option")
@@ -268,7 +289,13 @@ priv fn saved_choices(mut b: html.Buffer) needs { radyard.app.api.v1.AppApi } {
         b.text("${preset.name}, version ${preset.version}")
         b.raw_trusted("</option>")
     }
-    b.raw_trusted("</select></label><a class='button' id='preset-load' href='/' hidden>Load this preset</a></div>")
+    b.raw_trusted("</select></label>")
+    if context.role == "Admin" { b.raw_trusted("<a class='button' id='preset-load' href='/' hidden>Load this preset</a>") }
+    b.raw_trusted("<form method='post' id='preset-actions' class='row-actions' action='/presets/clone' hidden>")
+    push_hidden_csrf(mut b, context.csrf_token)
+    b.raw_trusted("<input type='hidden' name='model'><input type='hidden' name='name'><input type='hidden' name='expected_version'>")
+    if create { b.raw_trusted("<button>Duplicate</button>") }
+    b.raw_trusted("<button formaction='/presets/delete' data-confirm='Delete this preset?'>Delete</button></form></div>")
 }
 
 priv fn preset_model_option(mut b: html.Buffer, value: str, label: str, bytes: u64) {
@@ -312,7 +339,8 @@ priv fn preset_models(mut b: html.Buffer, context: PageContext, fleet: Option<ra
 }
 
 priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api.v1.AppApi } {
-    saved_choices(mut b)
+    let create = may(context, .ManagePresets)
+    saved_choices(mut b, context, create)
     b.raw_trusted(r#"<form id="studio" method="post" action="/presets/create"><input type="hidden" name="studio" value="1"><div class="panel"><div class="field-grid preset-identity">"#)
     let fleet = radyard.app.api.v1.AppApi.fleet()
     preset_models(mut b, context, fleet)
@@ -357,7 +385,9 @@ priv fn studio(mut b: html.Buffer, context: PageContext) needs { radyard.app.api
 <div class="actions"><button id="import-flags" type="button">Import flags</button><span id="import-flags-status" role="status"></span></div></details>
 <details id="gpu-order"><summary>GPU order</summary><p>Ticking GPUs fills this in. Edit it only to choose which GPU comes first.</p><label class="field">PCI addresses in order<input name="cards" placeholder="0000:01:00.0, 0000:03:00.0"></label></details></details>
 <input type="hidden" name="expected_version" value="1"><textarea name="expected_raw_yaml" hidden></textarea>
-<div class="actions"><button class="primary" id="preset-save" formaction="/presets/update" hidden disabled>Save changes</button><button class="primary" id="preset-create">Create preset</button>"#)
+<div class="actions"><button class="primary" id="preset-save" formaction="/presets/update" hidden disabled>Save changes</button><button class="primary" id="preset-create""#)
+    if !create { b.raw_trusted(" hidden disabled") }
+    b.raw_trusted(r#">Create preset</button>"#)
     if context.role == "Admin" {
         b.raw_trusted(r#"<button formaction="/presets/check" title="Test this preset without loading it">Check with Radiance</button>"#)
     }
@@ -378,10 +408,14 @@ priv fn saved_preset(context: PageContext, preset: radyard.app.api.v1.Preset, ti
     }
     b.raw_trusted("<details><summary>Radiance YAML</summary><pre>")
     b.text(preset.raw_yaml)
-    b.raw_trusted("</pre></details><div class='actions'><a class='button primary'")
-    let _ = b.attr("href", "/#preset=${preset.name}")
-    b.raw_trusted(">Load this preset</a><a class='button' href='/presets'>Back to preset editor</a>")
-    if !preset.settings.replicas {
+    b.raw_trusted("</pre></details><div class='actions'>")
+    if context.role == "Admin" {
+        b.raw_trusted("<a class='button primary'")
+        let _ = b.attr("href", "/#preset=${preset.name}")
+        b.raw_trusted(">Load this preset</a>")
+    }
+    b.raw_trusted("<a class='button' href='/presets'>Back to preset editor</a>")
+    if !preset.settings.replicas && may(context, .ManageBenchmarks) {
         b.raw_trusted("<a class='button' href='/benchmarks'")
         let _ = b.attr("data-bench", preset.model)
         let _ = b.attr("data-name", preset.name)

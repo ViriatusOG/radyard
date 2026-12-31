@@ -33,6 +33,14 @@ test "presets fake supports typed CRUD clone history and export import" {
         )?
         assert cloned.version == 1u64
         assert cloned.raw_yaml.contains("other.rad")
+        let spare = radyard.presets.api.v1.PresetService.clone_preset(
+            "/models/fake.rad", "main", "/models/fake.rad", "spare",
+        )?
+        let stale = try { let _ = radyard.presets.api.v1.PresetService.delete_preset("/models/fake.rad", "spare", 2u64)?; false }
+            catch { radyard.presets.api.v1.PresetError.VersionConflict => true, err => fail err }
+        assert stale
+        let _ = radyard.presets.api.v1.PresetService.delete_preset("/models/fake.rad", "spare", spare.version)?
+        assert radyard.presets.api.v1.PresetService.list_presets("/models/fake.rad").len() == 1u64
         let exported = radyard.presets.api.v1.PresetService.export_preset("/models/fake.rad", "main")?
         let imported = radyard.presets.api.v1.PresetService.import_preset(
             radyard.presets.api.v1.PresetImport {
