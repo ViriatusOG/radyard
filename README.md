@@ -48,7 +48,17 @@ These screenshots show the Radyard interface with simulated Radiance telemetry a
 - [Project state](docs/STATE.md)
 - [Feature audit](docs/FEATURE-AUDIT.md)
 
-## Quick install
+## Install on a server
+
+On Ubuntu 24.04 or newer, this installs Radyard with everything it needs and starts it at every boot:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ViriatusOG/radyard/next/setup.sh | sudo bash
+```
+
+It uses what the server already has, adds only what is missing, and never installs or changes ROCm. Run it again to update. To remove what it added, run `sudo radyard uninstall`. Your data stays unless you add `--delete-data`. See [Install on a server](docs/INSTALL.md#install-on-a-server).
+
+## Build only the programs
 
 Run [`install.sh`](install.sh) for a user-local installation of the preflight, server, and `radctl` binaries. The script does not require sudo, Docker, Node, or npm. See [Installation](docs/INSTALL.md) for options and runtime setup.
 

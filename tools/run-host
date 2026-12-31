@@ -5,23 +5,26 @@ umask 077
 start=$PWD
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root"
+# setup.sh writes local.conf. It can name another data, workspace or engine directory and other ports.
+data="$root/data" workspaces="$root/workspaces" engine="$root/engine"
+if [[ -f local.conf ]]; then . ./local.conf; fi
 export HOME="$root/home" TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/home/.cache" XDG_CONFIG_HOME="$root/home/.config"
 export PATH="$root/deps/usr/lib/llvm-22/bin:$PATH" LD_LIBRARY_PATH="$root/deps/usr/lib/x86_64-linux-gnu"
-export RADYARD_DATA_DIR="$root/data" RADYARD_HOST_BIN="$root/src/tools/radyard-host"
-export RADYARD_WORKSPACES="$root/workspaces" RADYARD_WORKSPACE_BRIDGE="$root/bin/workspace-bridge"
-export RADYARD_MANAGED_CONFIG="$root/data/radiance.yaml" RADYARD_PID_FILE="$root/data/engine.pid"
+export RADYARD_DATA_DIR="$data" RADYARD_HOST_BIN="$root/src/tools/radyard-host"
+export RADYARD_WORKSPACES="$workspaces" RADYARD_WORKSPACE_BRIDGE="$root/bin/workspace-bridge"
+export RADYARD_MANAGED_CONFIG="$data/radiance.yaml" RADYARD_PID_FILE="$data/engine.pid"
 export RADYARD_PREFLIGHT_BIN="$root/bin/preflight" RADYARD_PORT=${RADYARD_PORT:-18482}
-export RADIANCE_HOME="$root/engine/radiance_home" RADYARD_RADIANCE_BIN="$root/engine/radiance"
+export RADIANCE_HOME="$engine/radiance_home" RADYARD_RADIANCE_BIN="$engine/radiance"
 export RADIANCE_URL=${RADIANCE_URL:-http://127.0.0.1:18481}
 export RADYARD_HARNESS_URL=${RADYARD_HARNESS_URL:-$RADIANCE_URL}
 mkdir -p "$HOME" "$TMPDIR" "$RADYARD_DATA_DIR" "$RADYARD_WORKSPACES"
 if [[ -f bin/server.revision ]]; then
   export RADYARD_BUILD_REVISION="$(cat bin/server.revision)"
 fi
-if [[ -f data/pci-order ]]; then export RADYARD_GPU_PCI="$(cat data/pci-order)"; fi
+if [[ -f $data/pci-order ]]; then export RADYARD_GPU_PCI="$(cat "$data/pci-order")"; fi
 case ${1:-} in
   engine)
-    exec 9>data/engine.lock
+    exec 9>"$data/engine.lock"
     flock -n 9 || exit 1
     "$RADYARD_RADIANCE_BIN" --config "$RADYARD_MANAGED_CONFIG" --check
     (echo "$BASHPID" > "$RADYARD_PID_FILE"; exec "$RADYARD_RADIANCE_BIN" --config "$RADYARD_MANAGED_CONFIG") 2>&1 |
@@ -34,7 +37,7 @@ case ${1:-} in
     exec bin/server "$@"
     ;;
   worker)
-    exec 8>data/worker.lock
+    exec 8>"$data/worker.lock"
     flock -n 8 || exit 1
     while true; do "$RADYARD_HOST_BIN" work; sleep 5; done
     ;;

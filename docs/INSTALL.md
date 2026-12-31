@@ -31,6 +31,43 @@ The host also needs git, CMake **3.25 or newer** (the actual Radiance preset req
 
 The native restore commit is published on `ViriatusOG/radyard-sqlite-restore`, and the SQL dependency URLs use that fork because upstream push access to `anomalyco/blood` was denied. The fork is public, and an unauthenticated clean fetch with a fresh cache verified all eight dependencies; hosted CI execution remains pending. The local canonical cache is only a verification aid, not a published release pin.
 
+### Install on a server
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ViriatusOG/radyard/next/setup.sh | sudo bash
+```
+
+[`setup.sh`](../setup.sh) needs Ubuntu 24.04 or newer on x86-64. It checks every requirement first, by version and, for compilers, by compiling a small file. Then it installs the missing packages, builds Radyard, and adds the services `radyard`, `radyard-worker` and, if it sets up the engine, `radyard-engine`. Everything goes in `~/radyard` of the account that used sudo, or in `/opt/radyard` with an account of its own when root ran it. At the end it prints how to open the site and the setup code. To pass an option, put it after `bash -s`:
+
+| Option | What it does |
+|---|---|
+| `install --check` | Shows what is there and what would be added, and changes nothing |
+| `install --dir PATH` | Uses another folder |
+| `install --data PATH`, `--fresh` | Uses a certain Radyard data folder, or ignores the ones it finds |
+| `install --no-engine` | Leaves Radiance out |
+| `install --engine-url http://127.0.0.1:8000` | Uses a Radiance that runs already |
+| `install --build-engine` | Builds a separate Radiance although one is running |
+
+Radyard data that is already on the server, from `install.sh` or from the [manual host layout](HOST.md), stays where it is and is used. Copies of its main files go to `before-setup` inside it. If Radyard still runs in a terminal, the script asks you to stop it first.
+
+**ROCm** is never installed, upgraded or removed. The script stops if installing a package would touch it. Without ROCm and its developer files, the script leaves Radiance out.
+
+**Radiance** 2.14.0 is built from its [pinned commit](#2-compiler-and-source-pins) for the GPUs that ROCm reports. If one runs already, Radyard connects to it instead and leaves it alone. Loading presets from Radyard needs an engine that Radyard manages, so it doesn't work with that one.
+
+Afterwards there is a `radyard` command: `status`, `code`, `logs`, `restart`, `reset-password NAME`, `restore-backup FILE` and `uninstall`. Use it with sudo. To update, run the install command again.
+
+#### Uninstall
+
+```sh
+sudo radyard uninstall
+```
+
+It removes the services, the programs, the engine it built and the packages it added. A package stays if other software needs it now or you have installed it yourself since. Packages that were there before are never removed. Ubuntu may have updated a few of those, such as `libc6`, to install the others. They keep the newer version.
+
+Accounts, presets, API keys and downloaded models stay in the `data` folder, and installing again picks them up. To delete them too, add `--delete-data`. That cannot be undone. Data that was there before the first install is never deleted.
+
+The record of what was added is in `/var/lib/radyard-setup`, with the log `install.log`.
+
 ### Quick user install
 
 Run `./install.sh` from the repository root for a user-local install. The script builds `preflight`, `radyard-server`, and `radctl` into `$HOME/.local/bin` and creates `$HOME/.local/share/radyard` for runtime data. It does not use sudo, Docker, Node, or npm, and it does not start the server automatically.
