@@ -223,6 +223,7 @@ priv fn phase8_chat_request(
 
 test "fake bundles compose an honestly simulated engine and monitor dashboard" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -240,7 +241,7 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
         radyard.engine.fake.FakeInventoryControl.set_count(2u64)
@@ -270,6 +271,7 @@ test "fake bundles compose an honestly simulated engine and monitor dashboard" {
 
 test "fake restore composition exposes honest points and mutations" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -287,7 +289,7 @@ test "fake restore composition exposes honest points and mutations" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
         let first = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("one"))?
@@ -344,6 +346,7 @@ test "fake restore composition exposes honest points and mutations" {
 
 test "fake model and preset composition crosses the app facade deterministically" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -361,7 +364,7 @@ test "fake model and preset composition crosses the app facade deterministically
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
         let results = radyard.app.api.v1.AppApi.search_models(
@@ -418,6 +421,7 @@ test "fake model and preset composition crosses the app facade deterministically
 
 test "fake Phase 6 composition crosses gateway plugin and update facades" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -435,7 +439,7 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
         let connected = radyard.app.api.v1.AppApi.connect_gateway_app(
@@ -449,7 +453,7 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
         assert !connected.issued.raw_key.is_empty()
         assert radyard.app.api.v1.AppApi.gateway_persistence() is .Volatile
 
-        let setup = radyard.app.api.v1.AppApi.begin_setup()?
+        let setup = radyard.auth.api.v1.AuthService.begin_setup()?
         let login = radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
             setup_token: setup.setup_token
             username: "admin".clone()
@@ -511,6 +515,7 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
 
 test "fake Phase 7 composition exposes honest benchmark and harness state" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -528,7 +533,7 @@ test "fake Phase 7 composition exposes honest benchmark and harness state" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
         radyard.gateway.fake.FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
@@ -579,8 +584,16 @@ test "fake Phase 7 composition exposes honest benchmark and harness state" {
     }
 }
 
+priv fn app_request_for(raw_key: str, request_id: str, model: str) -> radyard.app.api.v1.GatewayProxyRequest {
+    radyard.app.api.v1.GatewayProxyRequest {
+        request_id: request_id.clone(), api_key: raw_key.clone(), route: .OpenAi, protocol: .Http, method: .Post,
+        path: "/v1/chat/completions", query: "", body: "{}", headers: [], model: .Some(model.clone()), streaming: false,
+    }
+}
+
 test "fake Phase 8 playground enforces model and key permissions" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -598,10 +611,10 @@ test "fake Phase 8 playground enforces model and key permissions" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
-        let setup = radyard.app.api.v1.AppApi.begin_setup()?
+        let setup = radyard.auth.api.v1.AuthService.begin_setup()?
         let admin = radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
             setup_token: setup.setup_token
             username: "admin".clone()
@@ -689,6 +702,21 @@ test "fake Phase 8 playground enforces model and key permissions" {
         }
         assert denied_key
 
+        // An outside app has no session: the key's owner decides which models it may use.
+        let models = radyard.app.api.v1.AppApi.gateway_models(viewer_key.issued.raw_key.clone())?
+        for model in models { assert model == "model-a" }
+        assert radyard.app.api.v1.AppApi.open_gateway_request(app_request_for(viewer_key.issued.raw_key, "app-1", "model-a"))?
+            == "http://127.0.0.1:8000/v1/chat/completions"
+        radyard.app.api.v1.AppApi.close_gateway_request("app-1", radyard.app.api.v1.GatewayReplyUsage { response_bytes: 1u64, tokens: 1u64, cancelled: false })
+        assert (try radyard.app.api.v1.AppApi.open_gateway_request(app_request_for(viewer_key.issued.raw_key, "app-2", "model-b"))).err()
+            == .Some(radyard.app.api.v1.GatewayError.Forbidden)
+        let _ = radyard.auth.api.v1.AuthService.set_user_active(admin.session_token.clone(), viewer.id, false)?
+        assert (try radyard.app.api.v1.AppApi.open_gateway_request(app_request_for(viewer_key.issued.raw_key, "app-3", "model-a"))).err()
+            == .Some(radyard.app.api.v1.GatewayError.Forbidden)
+        assert radyard.app.api.v1.AppApi.gateway_models(viewer_key.issued.raw_key.clone())?.is_empty()
+        let _ = radyard.auth.api.v1.AuthService.set_user_active(admin.session_token.clone(), viewer.id, true)?
+        viewer_login = radyard.app.api.v1.AppApi.login("viewer".clone(), "password".clone())?
+
         radyard.gateway.fake.FakeGatewayControl.set_response(radyard.gateway.api.v1.ProxyResponse {
             status: 200u16
             content_type: "text/event-stream".clone()
@@ -735,6 +763,7 @@ test "fake Phase 8 playground enforces model and key permissions" {
 
 test "fake composition labels unsupported backup adapters explicitly" {
     provide {
+        StartupSettings(std.sys.EnvMap.from([])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -753,7 +782,7 @@ test "fake composition labels unsupported backup adapters explicitly" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
     } {
         let view = radyard.app.api.v1.AppApi.backups_view()
@@ -767,7 +796,7 @@ test "fake composition labels unsupported backup adapters explicitly" {
 
 test "native façade uses the saved image path for snapshot and import" {
     provide {
-        std.sys.Env.Test,
+        StartupSettings(std.sys.EnvMap.from([("RADYARD_RESTORE_SAVED_IMAGE", "/saved.db")])?),
         radyard.auth.runtime.Runtime,
         IntegrationAuthStatus,
         IntegrationAuthPasswords,
@@ -785,11 +814,10 @@ test "native façade uses the saved image path for snapshot and import" {
         radyard.updates.fake.Fake,
         radyard.benchmark.fake.Fake,
         IntegrationPhase7,
-        NoHost, EmptyLogs,
+        NoHost, OneAtATime, EmptyLogs, NoData,
         CompositionRoot,
         NativeRestoreCompositionRoot,
     } {
-        std.sys.Env.Test.set("RADYARD_RESTORE_SAVED_IMAGE", "/saved.db");
         let snapshot = radyard.app.api.v1.AppApi.create_snapshot(snapshot_request("native"))?;
         let exported = radyard.app.api.v1.AppApi.export_backup(snapshot.id)?;
         let imported = radyard.app.api.v1.AppApi.import_backup(radyard.app.api.v1.BackupImportRequest {
@@ -809,4 +837,18 @@ test "Radiance log prefixes take priority and sensitive details stay hidden" {
     assert log_row("I zero errors", 3u64).level == "INFO"
     assert log_row("D debug", 4u64).level == "DEBUG"
     assert log_row("E Authorization: fixture", 5u64).message == "[sensitive line hidden]"
+}
+
+test "engine changes and harness tasks each run one at a time" {
+    provide { NoHost, OneAtATime } {
+        assert Turns.take(.Engine)
+        assert Turns.taken(.Engine) && !Turns.taken(.Harness)
+        assert (try run_alone(.Engine, "activate", [])).err() == .Some(radyard.app.api.v1.AuthError.Busy)
+        // A refused request must not release the one that is still running.
+        assert Turns.taken(.Engine)
+        Turns.give(.Engine)
+        // NoHost fails every action, and a failure must still release the turn.
+        assert (try run_alone(.Engine, "activate", [])).err() == .Some(radyard.app.api.v1.AuthError.StorageFailed)
+        assert !Turns.taken(.Engine)
+    }
 }

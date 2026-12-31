@@ -29,11 +29,20 @@ src/tools/run-host worker
 src/tools/run-host server
 ```
 
-The engine command validates `data/radiance.yaml` and pipes stdout and stderr to the log collector. The worker processes queued downloads every five seconds. The web app listens on 127.0.0.1 port 18482. Forward only the app port to the client with `ssh -N -L 18482:127.0.0.1:18482 user@host`. Complete first-run setup immediately in a private browser window. Session cookies for the same hostname can collide across ports.
+The engine command validates `data/radiance.yaml` and pipes stdout and stderr to the log collector. The worker processes queued downloads every five seconds. The web app listens on 127.0.0.1 port 18482. Forward only the app port to the client with `ssh -N -L 18482:127.0.0.1:18482 user@host`. The server command prints a setup code. Enter it on the setup page to create the administrator. Session cookies for the same hostname can collide across ports.
+
+Two more commands run once and exit. They work while the server runs.
+
+```sh
+src/tools/run-host reset-password USERNAME
+src/tools/run-host restore-backup radyard-backup.json
+```
+
+The first prints a new password for an account. The second prepares a file from **Settings → Backup**, and a restart of the server puts it back. [Installation](INSTALL.md#locked-out) explains both.
 
 ## Models and activation
 
-Models can queue public RAD and GGUF files with Git LFS size and SHA-256 metadata. Queueing pins the exact revision. A single worker resumes partial transfers, checks free space, verifies length and digest and renames the file into `data/host/models`. Requeue a failed job to retry. The verified label describes the bytes at publication. It does not establish compatibility, trust in the publisher, or later file integrity. Gated repositories, arbitrary URLs and sharded checkpoint directories are unsupported.
+Models can queue public RAD and GGUF files with Git LFS size and SHA-256 metadata. Queueing pins the exact revision. A single worker resumes partial transfers, checks free space, verifies length and digest and renames the file into `data/host/models`. Requeue a failed job to retry. Cancelling removes the job and its partial file, and stops a running transfer within a second or so. Deleting a downloaded file is refused while a saved preset names it or `data/radiance.yaml` mentions it. The verified label describes the bytes at publication. It does not establish compatibility, trust in the publisher, or later file integrity. Gated repositories, arbitrary URLs and sharded checkpoint directories are unsupported.
 
 Use **Review and activate** only for a dedicated fleet. The exact line `# radyard-managed-fleet` marks the start of the replaceable section. All memory settings and all models below it are replaced together. Keep server settings above the marker and omit credentials from the managed block. A minimal layout follows.
 

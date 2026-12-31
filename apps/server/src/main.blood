@@ -31,6 +31,30 @@ priv fn auth_role(role: radyard.app.api.v1.Role) -> radyard.auth.api.v1.Role {
     match role { .Admin => .Admin, .Operator => .Operator, .User => .User, .Viewer => .Viewer }
 }
 
+priv fn map_permission(permission: radyard.auth.api.v1.Permission) -> radyard.app.api.v1.Permission {
+    match permission {
+        .ReadDashboard => .ReadDashboard,
+        .ReadModels => .ReadModels,
+        .ManageModels => .ManageModels,
+        .ReadPresets => .ReadPresets,
+        .ManagePresets => .ManagePresets,
+        .UseModels => .UseModels,
+        .LoadModels => .LoadModels,
+        .ManageUsers => .ManageUsers,
+        .ManageRoles => .ManageRoles,
+        .ManagePermissions => .ManagePermissions,
+        .ManagePlugins => .ManagePlugins,
+        .ManageUpdates => .ManageUpdates,
+        .ManageRestores => .ManageRestores,
+        .ManageHarnesses => .ManageHarnesses,
+        .ManageBenchmarks => .ManageBenchmarks,
+        .UseHarnesses => .UseHarnesses,
+        .ReadAudit => .ReadAudit,
+        .ReadMetrics => .ReadMetrics,
+        .ViewEngineLogs => .ViewEngineLogs,
+    }
+}
+
 priv fn auth_permission(permission: radyard.app.api.v1.Permission) -> radyard.auth.api.v1.Permission {
     match permission {
         .ReadDashboard => .ReadDashboard,
@@ -99,13 +123,6 @@ priv fn app_session(session: radyard.auth.api.v1.SessionInfo) -> radyard.app.api
         role: map_role(session.role),
         csrf_token: session.csrf_token.clone(),
         expires_at_ns: session.expires_at_ns,
-    }
-}
-
-priv fn app_setup(result: radyard.auth.api.v1.SetupResult) -> radyard.app.api.v1.SetupResult {
-    radyard.app.api.v1.SetupResult {
-        setup_token: result.setup_token.clone(),
-        expires_at_ns: result.expires_at_ns,
     }
 }
 
@@ -528,8 +545,8 @@ priv fn append_monitor_rows(mut rows: Vec<radyard.app.api.v1.ViewRow>)
 
 /// Cleartext loopback Radiance transport. The endpoint is configurable because
 /// Radiance's server.port is runtime configuration, not an application constant.
-priv fn radiance_url(path: str, query: str) -> str needs { std.sys.Env } {
-    let base: str = std.sys.Env.var("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
+priv fn radiance_url(path: str, query: str) -> str needs { Settings } {
+    let base: str = Settings.setting("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
     let target: str = if query.is_empty() { path.clone() } else { "${path}?${query}" }
     "${base}${target}"
 }
@@ -537,7 +554,7 @@ priv fn radiance_url(path: str, query: str) -> str needs { std.sys.Env } {
 priv fn http_send(
     request: radyard.engine.api.v1.RadianceRequest,
 ) -> radyard.engine.api.v1.RadianceResponse
-    needs { http.Client, std.sys.Env }
+    needs { http.Client, Settings }
     fails { radyard.engine.api.v1.EngineError }
 {
     let url: str = radiance_url(request.path.clone(), request.query.clone())
@@ -572,7 +589,7 @@ priv fn http_send(
 }
 
 pub layer HttpRadianceTransport: radyard.engine.api.v1.RadianceTransport
-    needs { http.Client, std.sys.Env }
+    needs { http.Client, Settings }
 {
     fn send(
         request: radyard.engine.api.v1.RadianceRequest,
@@ -633,9 +650,9 @@ priv fn pci_address_valid(pci: str) -> bool {
 }
 
 // Kernel utilization is device-wide, including work submitted outside Radiance.
-priv fn local_gpu_busy(pci: str) -> Option<f64> needs { std.sys.Fs, std.sys.Env } {
+priv fn local_gpu_busy(pci: str) -> Option<f64> needs { std.sys.Fs, Settings } {
     if !pci_address_valid(pci) { return .None }
-    let endpoint = std.sys.Env.var("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
+    let endpoint = Settings.setting("RADIANCE_URL") ?? "http://127.0.0.1:8000".clone()
     if !endpoint.starts_with("http://127.0.0.1:") && !endpoint.starts_with("http://[::1]:") { return .None }
     let text = read_optional_text("/sys/bus/pci/devices/${pci}/gpu_busy_percent") ?? return .None
     let percent = std.num.parse_u64(text.trim()) catch { _ => return .None }
@@ -645,10 +662,10 @@ priv fn local_gpu_busy(pci: str) -> Option<f64> needs { std.sys.Fs, std.sys.Env 
 
 /// Sysfs card numbers supply Radiance's process-local IDs while PCI addresses
 /// remain the stable identity exposed by the engine contract.
-pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs, std.sys.Env } {
+pub layer SysfsPciInventory: radyard.engine.api.v1.PciInventory needs { std.sys.Fs, Settings } {
     fn cards() -> Vec<radyard.engine.api.v1.GpuCard> fails { radyard.engine.api.v1.EngineError } {
         // A remote engine or reordered ROCm visibility can differ from local DRM.
-        if std.sys.Env.var("RADYARD_GPU_PCI") is .Some(mapping) {
+        if Settings.setting("RADYARD_GPU_PCI") is .Some(mapping) {
             let configured: Vec<radyard.engine.api.v1.GpuCard> = []
             for address in mapping.split(",") {
                 let pci = address.trim()
@@ -759,11 +776,11 @@ pub layer UnsupportedRestoreAdapters = {
 pub layer PublicModelAdapters: radyard.models.api.v1.ModelTransport,
     radyard.models.api.v1.ModelFileSystem,
     radyard.models.api.v1.ChecksumService,
-    radyard.models.api.v1.TokenCipher needs { http.Client, std.sys.Env } {
+    radyard.models.api.v1.TokenCipher needs { http.Client, Settings } {
     fn search(
         query: radyard.models.api.v1.SearchQuery,
     ) -> Vec<radyard.models.api.v1.ModelSearchResult> fails { radyard.models.api.v1.ModelsError } {
-        if (std.sys.Env.var("HF_HUB_OFFLINE") ?? "0".clone()) == "1" { fail radyard.models.api.v1.ModelsError.Unsupported }
+        if (Settings.setting("HF_HUB_OFFLINE") ?? "0".clone()) == "1" { fail radyard.models.api.v1.ModelsError.Unsupported }
         public_search(query)?
     }
     fn resolve(
@@ -857,7 +874,11 @@ priv fn playground_permitted(session_token: str, model: Option<str>) -> bool
 /// host adapters and simulated statuses are never silently reported as live readiness.
 pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     HostBridge,
+    Settings,
+    Turns,
     LogStore,
+    DataFiles,
+    std.sys.Clock,
     radyard.auth.api.v1.AuthService,
     radyard.auth.api.v1.AuditService,
     radyard.auth.api.v1.SessionService,
@@ -1191,6 +1212,11 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
         app_preset(result)
     }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        app_preset(radyard.presets.api.v1.PresetService.delete_preset(model, name, expected_version) catch {
+            err => fail map_preset_error(err),
+        })
+    }
     fn history_preset(
         model: str,
         name: str,
@@ -1511,6 +1537,35 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             err => fail map_gateway_error(err),
         }
         app_gateway_connect_result(result)
+    }
+    fn gateway_models(raw_key: str) -> Vec<str> fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.resolve(raw_key) catch { err => fail map_gateway_error(err) }
+        let snapshot = radyard.engine.api.v1.EngineService.fleet(radyard.engine.api.v1.local_caller()) catch {
+            _ => fail radyard.app.api.v1.GatewayError.Transport
+        }
+        let out: Vec<str> = []
+        for model in snapshot.models {
+            if radyard.gateway.api.v1.policy_allows(key.policy, model.name)
+                && radyard.auth.api.v1.PermissionService.authorize_user(key.user_id, .UseModels, .Some(model.name.clone())).allowed {
+                out.push(model.name.clone())
+            }
+        }
+        out
+    }
+    fn open_gateway_request(request: radyard.app.api.v1.GatewayProxyRequest) -> str fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.resolve(request.api_key.clone()) catch { err => fail map_gateway_error(err) }
+        if !radyard.auth.api.v1.PermissionService.authorize_user(key.user_id, .UseModels, request.model.clone()).allowed {
+            fail radyard.app.api.v1.GatewayError.Forbidden
+        }
+        let upstream = radyard.gateway.api.v1.GatewayService.begin(domain_gateway_proxy_request(request)) catch {
+            err => fail map_gateway_error(err),
+        }
+        radiance_url(upstream.path, "")
+    }
+    fn close_gateway_request(request_id: str, reply: radyard.app.api.v1.GatewayReplyUsage) {
+        radyard.gateway.api.v1.GatewayService.settle(request_id, radyard.gateway.api.v1.ReplyUsage {
+            response_bytes: reply.response_bytes, tokens: reply.tokens, cancelled: reply.cancelled,
+        })
     }
     fn proxy_gateway(
         request: radyard.app.api.v1.GatewayProxyRequest,
@@ -2243,18 +2298,18 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let dsh = operation.starts_with("dsh-")
         if operation == "remove" || operation == "dsh-remove" {
             if !(session.role is .Admin) { fail .Forbidden }
-            return HostBridge.run(if dsh { "dsh-remove" } else { "upi-remove" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+            return run_alone(.Harness, if dsh { "dsh-remove" } else { "upi-remove" }, [])?
         }
         if operation == "install" || operation == "dsh-install" {
             if !(session.role is .Admin) { fail .Forbidden }
-            return HostBridge.run(if dsh { "dsh-install" } else { "upi-install" }, []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+            return run_alone(.Harness, if dsh { "dsh-install" } else { "upi-install" }, [])?
         }
         if !radyard.auth.api.v1.PermissionService.authorize(token, .UseHarnesses, .None).allowed { fail .Forbidden }
         if operation == "version" || operation == "dsh-version" { return HostBridge.run(if dsh { "dsh-version" } else { "upi-version" }, []) ?? "".clone() }
         if (operation != "run" && operation != "dsh-run") || model.is_empty() || !playground_permitted(token, .Some(model.clone())) { fail .Forbidden }
         let root = radyard.auth.api.v1.AuthService.workspace_root(token, session.user_id) catch { e => fail map_auth_error(e) }
         if root.is_empty() || prompt.trim().is_empty() || prompt.len() > 8192u64 { fail .InvalidInput }
-        HostBridge.run(if dsh { "dsh-run" } else { "upi-run" }, [root, model.clone(), prompt.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        run_alone(.Harness, if dsh { "dsh-run" } else { "upi-run" }, [root, model.clone(), prompt.clone()])?
     }
     fn check_radiance_release(token: str) -> str fails { radyard.app.api.v1.AuthError } {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageUpdates, .None).allowed { fail .Forbidden }
@@ -2281,6 +2336,45 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { fail .Forbidden }
         HostBridge.run("library", []) ?? "[]".clone()
     }
+    fn create_backup(token: str, password: str) -> str fails { radyard.app.api.v1.AuthError } {
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        if !(session.role is .Admin) { fail .Forbidden }
+        radyard.auth.api.v1.AuthService.confirm_password(token, password) catch { e => fail map_auth_error(e) }
+        let backup = DataFiles.backup() ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        radyard.auth.api.v1.AuditService.record(.Some(token.clone()), "backup.create", "") catch { e => fail map_auth_error(e) }
+        backup
+    }
+    fn remove_host_file(token: str, id: str, finished: bool) -> radyard.app.api.v1.FileRemoval fails { radyard.app.api.v1.AuthError } {
+        if !radyard.auth.api.v1.PermissionService.authorize(token, .ManageModels, .None).allowed { fail .Forbidden }
+        let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
+        let raw = HostBridge.run("library", []) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        let files = std.json.decode<Vec<StoredFile>>(raw) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        let known = false
+        for file in files {
+            if file.id != id { continue }
+            // Only administrators can fetch these again.
+            if file.mode == "authenticated" && !(session.role is .Admin) { fail .Forbidden }
+            known = true
+        }
+        if !known { fail .NotFound }
+        if finished {
+            // Match the stored name, so a data folder that has moved is still recognised.
+            let stored = "/host/models/${id}"
+            for preset in radyard.presets.api.v1.PresetService.list_presets("".clone()) {
+                let draft = preset.settings.drafter.model ?? "".clone()
+                if preset.model.ends_with(stored) || draft.ends_with(stored) { return .UsedByPreset(preset.name.clone()) }
+            }
+        }
+        // Deleting takes the engine's turn, so no preset can be activated with a file that is going.
+        let outcome = if finished { run_alone(.Engine, "delete", [id.clone()])? }
+            else { HostBridge.run("cancel", [id.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed }
+        match outcome.trim() {
+            "Removed" => .Removed,
+            "Finished" => .Finished,
+            "InUse" => .UsedByEngine,
+            _ => fail radyard.app.api.v1.AuthError.StorageFailed,
+        }
+    }
     fn host_space(token: str) -> Option<u64> {
         if !radyard.auth.api.v1.PermissionService.authorize(token, .ReadModels, .None).allowed { return .None }
         let raw = HostBridge.run("space", []) ?? return .None
@@ -2300,8 +2394,12 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let preset = radyard.presets.api.v1.PresetService.get_preset(model, name) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
         if preset.version != version { fail .InvalidInput }
         let yaml = preview_yaml(model, name, app_preset_settings(preset.settings)) catch { _ => fail radyard.app.api.v1.AuthError.InvalidInput }
-        let action: str = if expected.is_empty() { "review" } else if load { "activate-load" } else { "activate" }
-        HostBridge.run(action, [yaml, expected.clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        if expected.is_empty() {
+            // An activation can take half an hour. Say so instead of waiting for its lock.
+            if Turns.taken(.Engine) { fail .Busy }
+            return HostBridge.run("review", [yaml, "".clone()]) ?? fail radyard.app.api.v1.AuthError.StorageFailed
+        }
+        run_alone(.Engine, if load { "activate-load" } else { "activate" }, [yaml, expected.clone()])?
     }
     fn check_candidate(token: str, yaml: str) -> str fails { radyard.app.api.v1.AuthError } {
         let session = radyard.auth.api.v1.SessionService.resolve(token) catch { e => fail map_auth_error(e) }
@@ -2341,13 +2439,12 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         let users = radyard.auth.api.v1.AuthService.list_users(token) catch { e => fail map_auth_error(e) }
         let out: Vec<radyard.app.api.v1.Member> = []
         for user in users {
-            let inherited: Vec<str> = []
-            for perm in radyard.auth.api.v1.role_permissions(user.role) { inherited.push(std.text.show(perm)) }
+            let inherited: Vec<radyard.app.api.v1.Permission> = []
+            for perm in radyard.auth.api.v1.role_permissions(user.role) { inherited.push(map_permission(perm)) }
             let grants: Vec<radyard.app.api.v1.AccessGrant> = []
             let entries = radyard.auth.api.v1.AuthService.list_permissions(token, user.id) catch { e => fail map_auth_error(e) }
             for grant in entries {
-                let scope = grant.model ?? "All models".clone()
-                grants.push(radyard.app.api.v1.AccessGrant { id: grant.id, label: "${std.text.show(grant.permission)} · ${scope}" })
+                grants.push(radyard.app.api.v1.AccessGrant { id: grant.id, permission: map_permission(grant.permission), model: grant.model.clone() })
             }
             let root = radyard.auth.api.v1.AuthService.workspace_root(token, user.id) catch { e => fail map_auth_error(e) }
             let sessions = radyard.auth.api.v1.AuthService.active_sessions(token, user.id) catch { e => fail map_auth_error(e) }
@@ -2370,21 +2467,27 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
                 .Grant(id, permission, scope) => { let _ = radyard.auth.api.v1.AuthService.grant_permission(token, id, auth_permission(permission), scope)? },
                 .Revoke(id) => radyard.auth.api.v1.AuthService.revoke_permission(token, id)?,
                 .EndSessions(id) => radyard.auth.api.v1.AuthService.end_sessions(token, id)?,
+                .ResetPassword(id, password) => radyard.auth.api.v1.AuthService.reset_password(token, id, password)?,
+                .Delete(id) => {
+                    radyard.auth.api.v1.AuthService.delete_user(token, id)?
+                    // The account is gone, so its keys already have nobody to act for. Mark them too.
+                    let keys = radyard.gateway.api.v1.ApiKeyService.list(id) catch { _ => [] }
+                    for key in keys {
+                        if key.revoked_at_ns is .None { let _ = radyard.gateway.api.v1.ApiKeyService.revoke(key.id, id) catch { _ => continue } }
+                    }
+                },
                 .Root(id, path) => radyard.auth.api.v1.AuthService.assign_root(token, id, path)?,
             }
         } catch { e => fail map_auth_error(e) }
+    }
+    fn change_password(token: str, current: str, password: str) fails { radyard.app.api.v1.AuthError } {
+        radyard.auth.api.v1.AuthService.change_password(token, current, password) catch { e => fail map_auth_error(e) }
     }
     fn workspace_root(token: str, id: u64) -> str fails { radyard.app.api.v1.AuthError } {
         radyard.auth.api.v1.AuthService.workspace_root(token, id) catch { e => fail map_auth_error(e) }
     }
     fn setup_status() -> radyard.app.api.v1.SetupState {
         map_setup_state(radyard.auth.api.v1.AuthService.setup_status())
-    }
-    fn begin_setup() -> radyard.app.api.v1.SetupResult fails { radyard.app.api.v1.AuthError } {
-        let result = radyard.auth.api.v1.AuthService.begin_setup() catch {
-            err => fail map_auth_error(err),
-        }
-        app_setup(result)
     }
     fn complete_setup(request: radyard.app.api.v1.SetupCompletion) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
         let auth_request = radyard.auth.api.v1.SetupCompletion {
@@ -2425,11 +2528,17 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
         }
     }
 
+    fn authorize_any(session_token: str, permission: radyard.app.api.v1.Permission) -> bool {
+        radyard.auth.api.v1.PermissionService.authorize_any(session_token, auth_permission(permission))
+    }
+
     fn control_model(session_token: str, model: str, command: radyard.app.api.v1.ModelCommand) -> str fails { radyard.app.api.v1.ControlError } {
         let permission: radyard.auth.api.v1.Permission = if command is .Load { .LoadModels } else { .ManageModels }
         if !radyard.auth.api.v1.PermissionService.authorize(session_token, permission, .Some(model.clone())).allowed {
             fail radyard.app.api.v1.ControlError.Forbidden
         }
+        // Loading or unloading now could undo a preset that is still being activated.
+        if Turns.taken(.Engine) { fail radyard.app.api.v1.ControlError.Conflict }
         let action: radyard.engine.api.v1.ModelAction = if command is .Load { .Load } else { .Unload }
         let result = radyard.engine.api.v1.EngineService.control_model(
             radyard.engine.api.v1.local_caller(), model, action, false,
@@ -2715,8 +2824,58 @@ priv layer FileKeys(path: str): radyard.gateway.runtime.KeyStore needs { std.sys
     fn persistence() -> radyard.gateway.api.v1.PersistenceStatus { .Durable }
 }
 
+/// Says where the site is and, until there is an administrator, prints the code that setup asks for.
+/// Only someone who can see this console can create the first account.
+priv fn announce(port: u16) needs { radyard.auth.api.v1.AuthService, std.sys.Stdio } {
+    std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+    if radyard.auth.api.v1.AuthService.setup_status() is .Complete { return }
+    let setup = radyard.auth.api.v1.AuthService.begin_setup() catch {
+        _ => {
+            std.sys.Stdio.eprintln("Could not create a setup code. Restart Radyard to try again.")
+            return
+        },
+    }
+    std.sys.Stdio.eprintln("Setup code: ${setup.setup_token}")
+    std.sys.Stdio.eprintln("Enter it on the setup page to create the administrator. It works once, for a day, until Radyard restarts.")
+}
+
+priv fn reset_password(accounts: str, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.Random, std.sys.Stdio, radyard.auth.api.v1.PasswordService }
+{
+    if !(std.sys.Fs.exists(accounts) catch { _ => false }) {
+        std.sys.Stdio.eprintln("There are no accounts in ${accounts}. Check RADYARD_DATA_DIR, or start Radyard to set it up.")
+        return 1
+    }
+    let names = radyard.auth.runtime.account_names(accounts) catch {
+        _ => {
+            std.sys.Stdio.eprintln("Cannot read ${accounts}. Run this as the account that runs Radyard.")
+            return 1
+        },
+    }
+    if args.len() != 1u64 {
+        std.sys.Stdio.eprintln("Say whose password to reset: reset-password USERNAME")
+        for name in names { std.sys.Stdio.eprintln("  ${name}") }
+        return 2
+    }
+    let password = radyard.auth.runtime.reset_offline(accounts, args[0]) catch {
+        radyard.auth.api.v1.AuthError.NotFound => {
+            std.sys.Stdio.eprintln("There is no account called ${args[0]}. The accounts are:")
+            for name in names { std.sys.Stdio.eprintln("  ${name}") }
+            return 1
+        },
+        _ => {
+            std.sys.Stdio.eprintln("Could not save the new password. Run this as the account that runs Radyard.")
+            return 1
+        },
+    }
+    std.sys.Stdio.eprintln("New password for ${args[0]}: ${password}")
+    std.sys.Stdio.eprintln("Log in with it, then choose your own under Change password in the account menu. Radyard does not need a restart.")
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host } {
+        let args = std.os.args()
         let port: u16 = std.num.parse_u16(std.sys.Env.var("RADYARD_PORT") ?? "8080".clone()) catch { _ => return 2 }
         if port == 0u16 { return 2 }
         let data_dir = std.sys.Env.var("RADYARD_DATA_DIR") ?? ""
@@ -2724,15 +2883,29 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("Set RADYARD_DATA_DIR to a private absolute data directory")
             return 2
         }
+        if !args.is_empty() {
+            if args[0] == "reset-password" {
+                if std.sys.Fs.exists(pending_restore(data_dir)) catch { _ => false } {
+                    std.sys.Stdio.eprintln("A restored backup is waiting. Restart Radyard first, then reset the password.")
+                    return 1
+                }
+                return provide { radyard.auth.argon2.Argon2C, radyard.auth.argon2.Live } {
+                    reset_password(std.path.join(data_dir, "accounts.json"), args[1..])
+                }
+            }
+            if args[0] == "restore-backup" { return restore_backup(data_dir, args[1..]) }
+            std.sys.Stdio.eprintln("Unknown command ${args[0]}. Run without one to start Radyard, or use: reset-password USERNAME, restore-backup FILE")
+            return 2
+        }
         if (std.sys.Env.var("RADYARD_CAPTURE_LOGS") ?? "".clone()) == "1" {
             return capture_logs(std.path.join(data_dir, "engine-logs"))
         }
+        if !apply_restore(data_dir) { return 1 }
         try {
-            provide { FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
+            provide { StartupSettings(std.sys.Env.snapshot()), OneAtATime, SavedData(data_dir), FileKeys(std.path.join(data_dir, "gateway-keys.json")), LocalHost, std.tasks.Tasks = std.tasks.PoolTasks, FileLogs(std.path.join(data_dir, "engine-logs")), radyard.auth.runtime.FileAccounts(std.path.join(data_dir, "accounts.json")) } {
                 if durable_requested() {
                     try {
                         provide {
-                            std.mem.Arena,
                             http.DnsLookup,
                             http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
                             radyard.auth.argon2.Argon2C,
@@ -2765,8 +2938,7 @@ pub fn main() -> u8 {
                             initialize_durable_restore()?
                             if sqlite_requested() {
                                 provide {
-                                    sql.sqlite.Open(sqlite_database_path(), readers: 0u64, busy_ms: 0u64),
-                                    radyard.restore.sqlite.SqliteOnlineBackup,
+                                    radyard.restore.sqlite.SqliteOnlineBackup(sqlite_database_path()),
                                     radyard.restore.runtime.DurableRuntime,
                                     radyard.restore.filesystem.FilesystemArtifacts(durable_artifact_root()),
                                     CompositionRoot,
@@ -2774,7 +2946,7 @@ pub fn main() -> u8 {
                                 } {
                                     if run_preflight_root() {
                                         std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal and native SQLite enabled")
-                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+                                        announce(port)
                                         radyard.web.runtime.serve(port)
                                     } else {
                                         std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
@@ -2789,7 +2961,7 @@ pub fn main() -> u8 {
                                 } {
                                     if run_preflight_root() {
                                         std.sys.Stdio.eprintln("web startup: allowed by preflight; durable restore journal enabled")
-                                        std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+                                        announce(port)
                                         radyard.web.runtime.serve(port)
                                     } else {
                                         std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")
@@ -2806,7 +2978,6 @@ pub fn main() -> u8 {
                     }
                 } else {
                     provide {
-                        std.mem.Arena,
                         http.DnsLookup,
                         http.ClientFetch(http.ClientFetchConfig { allow_http: true, allow_private_ips: true }),
                         radyard.auth.argon2.Argon2C,
@@ -2838,7 +3009,7 @@ pub fn main() -> u8 {
                     } {
                         if run_preflight_root() {
                             std.sys.Stdio.eprintln("web startup: allowed by preflight")
-                            std.sys.Stdio.eprintln("starting Radyard on http://127.0.0.1:${port}")
+                            announce(port)
                             radyard.web.runtime.serve(port)
                         } else {
                             std.sys.Stdio.eprintln("web startup: blocked by host preflight failure")

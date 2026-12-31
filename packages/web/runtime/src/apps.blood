@@ -1,0 +1,248 @@
+namespace radyard.web.runtime
+
+// Routes for other apps. They use an API key instead of a browser session, so they never read
+// cookies, never redirect and answer errors as JSON.
+
+priv const APP_MODELS_ROUTE: u32 = 85u32
+priv const LAST_APP_ROUTE: u32 = 90u32
+/// Long conversations and attached images need more than the 1 MiB that forms may send.
+priv const APP_MAX_BODY: u64 = 33_554_432u64
+/// Replies carried to other apps at the same time. They hold no worker, so pages are unaffected.
+priv const MAX_APP_REPLIES: u64 = 64u64
+/// The end of a reply is where the engine reports the tokens it used.
+priv const REPLY_TAIL: u64 = 2048u64
+
+priv fn app_route(route: u32) -> bool { route >= APP_MODELS_ROUTE && route <= LAST_APP_ROUTE }
+
+/// Naming a model that is not loaded makes the engine load it first, which can take half an hour.
+priv fn app_timeout() -> http.ClientTimeout {
+    http.ClientTimeout { connect_ms: 10_000u64, headers_ms: 1_800_000u64, total_ms: 0u64, idle_ms: 600_000u64 }
+}
+
+priv fn reply_lane() -> http.PipeConfig {
+    http.PipeConfig {
+        client: http.ClientReactorConfig { allow_http: true, allow_private_ips: true },
+        max_in_flight: MAX_APP_REPLIES,
+    }
+}
+
+priv fn app_key(req: http.Request) -> str {
+    req.bearer() ?? (req.header("X-Api-Key") ?? "")
+}
+
+@derive(std.Json)
+priv struct AppError { message: str, r#type: str, code: str }
+
+@derive(std.Json)
+priv struct AppErrorBody { error: AppError }
+
+@derive(std.Json)
+priv struct AppModel { id: str, object: str, created: u64, owned_by: str }
+
+@derive(std.Json)
+priv struct AppModelList { object: str, data: Vec<AppModel> }
+
+priv fn app_json(status: u16, move body: str) -> http.Response {
+    http.Response.text(status, move body).with_header("Content-Type", "application/json")
+}
+
+priv fn app_failure(status: u16, kind: str, code: str, message: str) -> http.Response {
+    app_json(status, std.json.encode(AppErrorBody {
+        error: AppError { message: message.clone(), r#type: kind.clone(), code: code.clone() },
+    }))
+}
+
+priv fn app_error(error: radyard.app.api.v1.GatewayError) -> http.Response {
+    match error {
+        .InvalidApiKey => app_failure(401, "authentication_error", "invalid_api_key", "Send a Radyard API key as a bearer token.")
+        .KeyExpired => app_failure(401, "authentication_error", "expired_api_key", "This API key has expired.")
+        .KeyRevoked => app_failure(401, "authentication_error", "revoked_api_key", "This API key was revoked.")
+        .Forbidden => app_failure(403, "permission_error", "model_not_allowed", "This API key may not use that model.")
+        .RateLimited => app_failure(429, "rate_limit_error", "rate_limited", "This API key reached its limit of requests per minute.").with_header("Retry-After", "60")
+        .ConcurrencyLimited => app_failure(429, "rate_limit_error", "too_many_requests", "This API key reached its limit of requests at the same time.").with_header("Retry-After", "5")
+        .QuotaExceeded => app_failure(429, "rate_limit_error", "insufficient_quota", "The daily limit is used up. It resets at midnight UTC.")
+        .InvalidInput => app_failure(400, "invalid_request_error", "invalid_request", "The request is not valid.")
+        .NotFound | .Conflict | .Unsupported | .Transport | .Cancelled | .HashFailed | .RandomFailed =>
+            app_failure(503, "server_error", "unavailable", "Radyard can’t reach the model engine right now.").with_header("Retry-After", "10")
+    }
+}
+
+/// The one top-level `model` of a JSON request. A second one is refused, because the engine could
+/// read a different one than the one checked here.
+priv fn requested_model(body: [u8]) -> Option<str> {
+    let found: Option<str> = .None
+    try {
+        let cursor = std.json.Cursor.new(body)
+        while true {
+            let .Some(field) = cursor.next_field()? else { break }
+            if field.key_str()? != "model" { continue }
+            if found.is_some() { return .None }
+            found = .Some(field.value.as_str()?)
+        }
+        if !cursor.at_end() { return .None }
+    } catch { _ => return .None }
+    if found is .Some(name) && name.is_empty() { return .None }
+    found
+}
+
+priv fn app_models(req: http.Request) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let names = radyard.app.api.v1.AppApi.gateway_models(app_key(req)) catch { error => return app_error(error) }
+    let data: Vec<AppModel> = []
+    for name in names { data.push(AppModel { id: name.clone(), object: "model", created: 0u64, owned_by: "radyard" }) }
+    app_json(200, std.json.encode(AppModelList { object: "list", data }))
+}
+
+priv fn app_request_kind(path: str) -> radyard.app.api.v1.GatewayProxyRoute {
+    if path == "/v1/messages" { .Anthropic }
+    else if path == "/v1/embeddings" { .Embeddings }
+    else if path == "/v1/rerank" { .Rerank }
+    else { .OpenAi }
+}
+
+/// Checks a request and hands it to the network thread, which carries the reply as it arrives.
+priv fn app_request(meta: http.RequestMeta, req: http.Request) -> http.Outcome
+    needs { radyard.app.api.v1.AppApi, std.sys.Random, Replies }
+{
+    let bytes = req.body_bytes()
+    let body = std.bytes.to_str(bytes) catch { _ => return .Reply(app_error(.InvalidInput)) }
+    let .Some(model) = requested_model(bytes) else {
+        return .Reply(app_failure(400, "invalid_request_error", "invalid_model", "Send a JSON object with one “model”."))
+    }
+    let ticket = new_token() catch { _ => return .Reply(app_error(.RandomFailed)) }
+    // The path comes from the route table, never from the client.
+    let path = route_definitions()[meta.route_id.to_u64()].path.clone()
+    let url = radyard.app.api.v1.AppApi.open_gateway_request(radyard.app.api.v1.GatewayProxyRequest {
+        request_id: ticket.clone(), api_key: app_key(req), route: app_request_kind(path), protocol: .Http, method: .Post,
+        path, query: "", body: body.clone(), headers: [], model: .Some(model), streaming: false,
+    }) catch { error => return .Reply(app_error(error)) }
+    if !Replies.start(meta.request_id, ticket, body.len()) {
+        // The app hung up while this ran, so nothing else will free its place.
+        radyard.app.api.v1.AppApi.close_gateway_request(ticket, radyard.app.api.v1.GatewayReplyUsage { response_bytes: 0u64, tokens: 0u64, cancelled: true })
+        return .Abort
+    }
+    // Client headers are not forwarded: the key must not reach the engine.
+    .Pipe {
+        upstream: http.ClientRequest.post(url).with_json_body(body).with_timeout(app_timeout()).with_max_response_bytes(std.u64.MAX),
+    }
+}
+
+/// Removes engine headers that would reach another app, such as cookies or cross-site permissions.
+priv fn clean_app_head(mut head: http.ResponseHead) {
+    let clean = http.ClientHeaders.new()
+    for name in ["Content-Type", "Retry-After"] {
+        if head.headers.get(name) is .Some(value) { clean.set(name, value) ?? () }
+    }
+    clean.set("Cache-Control", "no-store") ?? ()
+    clean.set("X-Content-Type-Options", "nosniff") ?? ()
+    // Tells a proxy such as nginx to pass a stream on at once.
+    clean.set("X-Accel-Buffering", "no") ?? ()
+    head.headers = clean
+}
+
+/// Replies on their way to other apps. The network thread sees a connection end, a worker starts
+/// the request, and either can come first, so both go through here.
+priv shareable service Replies {
+    fn expect(id: u64)
+    /// False when the connection has already ended.
+    fn start(id: u64, ticket: str, request_bytes: u64) -> bool
+    fn refuse(id: u64)
+    fn note(id: u64, chunk: [u8])
+    /// The request's ticket and usage when it had started.
+    fn end(id: u64, cancelled: bool) -> Option<(str, radyard.app.api.v1.GatewayReplyUsage)>
+}
+
+priv struct AppReply {
+    id: u64
+    ticket: str
+    refused: bool
+    request_bytes: u64
+    bytes: u64
+    events: u64
+    tail: std.bytes.Bytes
+}
+
+priv layer OpenReplies: Replies {
+    let open: std.sync.Mutex<Vec<AppReply>> = std.sync.Mutex.new<Vec<AppReply>>([])
+
+    fn expect(id: u64) {
+        open.with({ (mut all: Vec<AppReply>) -> () => {
+            all.push(AppReply { id, ticket: "", refused: false, request_bytes: 0u64, bytes: 0u64, events: 0u64, tail: std.bytes.Bytes.new() })
+        } })
+    }
+    fn start(id: u64, ticket: str, request_bytes: u64) -> bool {
+        open.with({ (mut all: Vec<AppReply>) -> bool =>
+            let .Some(i) = reply_index(all, id) else { return false }
+            all[i].ticket = ticket.clone()
+            all[i].request_bytes = request_bytes
+            true
+        })
+    }
+    fn refuse(id: u64) {
+        open.with({ (mut all: Vec<AppReply>) -> () => {
+            if reply_index(all, id) is .Some(i) { all[i].refused = true }
+        } })
+    }
+    fn note(id: u64, chunk: [u8]) {
+        open.with({ (mut all: Vec<AppReply>) -> () => {
+            if reply_index(all, id) is .Some(i) { note_chunk(mut all[i], chunk) }
+        } })
+    }
+    fn end(id: u64, cancelled: bool) -> Option<(str, radyard.app.api.v1.GatewayReplyUsage)> {
+        open.with({ (mut all: Vec<AppReply>) -> Option<(str, radyard.app.api.v1.GatewayReplyUsage)> =>
+            let .Some(i) = reply_index(all, id) else { return .None }
+            let reply = all.remove(i) ?? return .None
+            if reply.ticket.is_empty() { return .None }
+            .Some((reply.ticket.clone(), radyard.app.api.v1.GatewayReplyUsage {
+                response_bytes: reply.bytes, tokens: reply_tokens(reply), cancelled,
+            }))
+        })
+    }
+}
+
+priv fn reply_index(all: Vec<AppReply>, id: u64) -> Option<u64> {
+    for i in 0u64..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn note_chunk(mut reply: AppReply, chunk: [u8]) {
+    let data: [u8] = b"data:"
+    reply.bytes += chunk.len()
+    let at = std.bytes.find(chunk, 0u64, chunk.len(), data)
+    while at < chunk.len() {
+        reply.events += 1u64
+        at = std.bytes.find(chunk, at + data.len(), chunk.len(), data)
+    }
+    let from = if chunk.len() > REPLY_TAIL { chunk.len() - REPLY_TAIL } else { 0u64 }
+    reply.tail.push_bytes(chunk[from..chunk.len()])
+    if reply.tail.len() > REPLY_TAIL {
+        let kept = std.bytes.Bytes.new()
+        kept.push_bytes(reply.tail.view_range(reply.tail.len() - REPLY_TAIL, reply.tail.len()))
+        reply.tail = kept
+    }
+}
+
+/// The last number reported under `name`, such as `"total_tokens": 12`.
+priv fn reported(tail: [u8], name: str) -> Option<u64> {
+    let key = "\"${name}\":"
+    let at = (std.bytes.rfind(tail, std.bytes.of_str(key).view_of()) ?? return .None) + key.len()
+    while at < tail.len() && tail[at] == 32u8 { at += 1u64 }
+    let value = 0u64
+    let digits = 0u64
+    while at < tail.len() && digits < 15u64 && tail[at] >= 48u8 && tail[at] <= 57u8 {
+        value = value * 10u64 + (tail[at] - 48u8).to_u64()
+        digits += 1u64
+        at += 1u64
+    }
+    if digits == 0u64 { .None } else { .Some(value) }
+}
+
+/// Uses the engine's own count when the reply has one. Otherwise it estimates: four bytes to a
+/// token, and one token to each streamed event.
+priv fn reply_tokens(reply: AppReply) -> u64 {
+    if reply.refused || reply.bytes == 0u64 { return 0u64 }
+    let tail = reply.tail.view_of()
+    if reported(tail, "total_tokens") is .Some(total) { return total }
+    let written = reported(tail, "output_tokens") ?? (if reply.events > 0u64 { reply.events } else { reply.bytes / 4u64 })
+    let read = reported(tail, "input_tokens") ?? reply.request_bytes / 4u64
+    written + read
+}

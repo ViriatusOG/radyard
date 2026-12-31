@@ -1,6 +1,7 @@
 namespace radyard.gateway.runtime
 
 priv const DAY_NS: i64 = 86_400_000_000_000i64
+priv const PRUNE_USAGE: u64 = 4096u64
 priv const RATE_WINDOW_NS: i64 = 60_000_000_000i64
 
 @derive(std.Json)
@@ -21,14 +22,23 @@ priv struct UserQuotaRecord {
     quota: radyard.gateway.api.v1.Quota,
 }
 
+/// Totals of usage records that no limit needs any more.
+priv struct OlderUsage {
+    key_id: u64,
+    user_id: u64,
+    summary: radyard.gateway.api.v1.UsageSummary,
+}
+
 priv struct State {
     keys: Vec<ApiKeyRecord>,
     keys_ok: bool,
     active: Vec<ActiveRequest>,
     usage: Vec<radyard.gateway.api.v1.UsageRecord>,
+    older: Vec<OlderUsage>,
     user_quotas: Vec<UserQuotaRecord>,
     next_id: u64,
     content_storage: bool,
+    prune_at: u64,
 }
 
 priv fn empty_state() -> State {
@@ -37,9 +47,11 @@ priv fn empty_state() -> State {
         keys_ok: true,
         active: [],
         usage: [],
+        older: [],
         user_quotas: [],
         next_id: 1u64,
         content_storage: false,
+        prune_at: PRUNE_USAGE,
     }
 }
 
@@ -116,10 +128,9 @@ priv fn validate_policy(
 }
 
 priv fn model_allowed(key: radyard.gateway.api.v1.ApiKey, model: Option<str>) -> bool {
-    if key.policy.allow_all_models { return true }
     match model {
-        .Some(name) => key.policy.allowed_models.contains(name),
-        .None => false,
+        .Some(name) => radyard.gateway.api.v1.policy_allows(key.policy, name),
+        .None => key.policy.allow_all_models,
     }
 }
 
@@ -199,6 +210,48 @@ priv fn quota_allows(quota: radyard.gateway.api.v1.Quota, requests: u64, tokens:
 }
 
 priv fn day_start(at_ns: i64) -> i64 { at_ns - at_ns % DAY_NS }
+
+priv fn empty_summary() -> radyard.gateway.api.v1.UsageSummary {
+    radyard.gateway.api.v1.UsageSummary { requests: 0u64, tokens: 0u64, request_bytes: 0u64, response_bytes: 0u64 }
+}
+
+priv fn record_summary(record: radyard.gateway.api.v1.UsageRecord) -> radyard.gateway.api.v1.UsageSummary {
+    radyard.gateway.api.v1.UsageSummary {
+        requests: 1u64, tokens: record.tokens, request_bytes: record.request_bytes, response_bytes: record.response_bytes,
+    }
+}
+
+priv fn add_summary(mut total: radyard.gateway.api.v1.UsageSummary, more: radyard.gateway.api.v1.UsageSummary) {
+    total.requests += more.requests
+    total.tokens += more.tokens
+    total.request_bytes += more.request_bytes
+    total.response_bytes += more.response_bytes
+}
+
+/// Outside apps can send requests for months, so keep single records only while a limit reads them.
+/// Older ones become totals. Runs once the list doubles past what the last run kept.
+priv fn prune_usage(mut state: State, at_ns: i64) {
+    if state.usage.len() < state.prune_at { return }
+    let kept: Vec<radyard.gateway.api.v1.UsageRecord> = []
+    for record in state.usage {
+        let running = false
+        for active in state.active { if active.usage_id == record.id { running = true } }
+        if running || day_start(record.at_ns) == day_start(at_ns) || at_ns - record.at_ns < RATE_WINDOW_NS {
+            kept.push(record.clone())
+            continue
+        }
+        let found = false
+        for i in 0u64..state.older.len() {
+            if state.older[i].key_id == record.key_id && state.older[i].user_id == record.user_id {
+                add_summary(mut state.older[i].summary, record_summary(record))
+                found = true
+            }
+        }
+        if !found { state.older.push(OlderUsage { key_id: record.key_id, user_id: record.user_id, summary: record_summary(record) }) }
+    }
+    state.prune_at = std.num.max(PRUNE_USAGE, kept.len() * 2u64)
+    state.usage = kept
+}
 
 priv fn key_rate_count(state: State, key_id: u64, at_ns: i64) -> u64 {
     let count = 0u64

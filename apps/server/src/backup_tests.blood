@@ -1,0 +1,55 @@
+namespace radyard.server
+
+priv const TEST_ACCOUNTS: str = r#"{"version":1,"users":[{"id":1,"username":"ada","password_hash":"h","salt":"s","role":"Admin","active":true,"created_at_ns":1}],"grants":[],"next_id":2}"#
+
+priv fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.write(path, std.bytes.of_str(text))? }
+
+test "a backup goes back at the next start and keeps the older files" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/data")?
+        assert pack_backup("/data").is_none()
+        put("/data/accounts.json", TEST_ACCOUNTS)?
+        let packed = pack_backup("/data") ?? ""
+        assert packed.contains("ada")
+        put("/copy.json", packed)?
+
+        // Later the names change and a key file appears that the backup did not have.
+        let later = TEST_ACCOUNTS.replace("ada", "bob")
+        put("/data/accounts.json", later)?
+        put("/data/gateway-keys.json", "[]")?
+        put("/data/accounts.json.reset", "{}")?
+        assert restore_backup("/data", ["/copy.json".clone()]) == 0u8
+        assert std.sys.Fs.read_text("/data/accounts.json")? == later
+        assert apply_restore("/data")
+        assert std.sys.Fs.read_text("/data/accounts.json")? == TEST_ACCOUNTS
+        assert std.sys.Fs.read_text("/data/accounts.json.before-restore")? == later
+        assert !std.sys.Fs.exists("/data/gateway-keys.json")? && std.sys.Fs.exists("/data/gateway-keys.json.before-restore")?
+        assert !std.sys.Fs.exists("/data/restore-pending.json")? && !std.sys.Fs.exists("/data/accounts.json.reset")?
+
+        // The same backup applied again, as after a crash, leaves the older copy alone.
+        assert restore_backup("/data", ["/copy.json".clone()]) == 0u8
+        assert apply_restore("/data")
+        assert std.sys.Fs.read_text("/data/accounts.json.before-restore")? == later
+    }
+}
+
+test "damaged and foreign files are refused without a change" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/data")?
+        put("/data/accounts.json", TEST_ACCOUNTS)?
+        put("/a.json", "{}")?
+        put("/b.json", r#"{"kind":"radyard-data","version":1,"created":"","accounts":"{}"}"#)?
+        put("/c.json", (pack_backup("/data") ?? "").replace("\"version\":1,\"created\"", "\"version\":2,\"created\""))?
+        for path in ["/a.json", "/b.json", "/c.json", "/none.json", "relative.json"] {
+            assert restore_backup("/data", [path.clone()]) != 0u8
+        }
+        assert !std.sys.Fs.exists("/data/restore-pending.json")?
+        // Radyard does not start on half a restore.
+        put("/data/restore-pending.json", "{")?
+        assert !apply_restore("/data")
+        assert std.sys.Fs.read_text("/data/accounts.json")? == TEST_ACCOUNTS
+        // Unreadable data is not packed as if it were fine.
+        put("/data/presets.json", "{")?
+        assert pack_backup("/data").is_none()
+    }
+}

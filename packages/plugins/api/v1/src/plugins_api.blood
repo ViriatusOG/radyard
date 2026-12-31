@@ -310,19 +310,19 @@ pub struct ActivationResult {
 
 /// Narrow host boundary. Live implementations must perform native file installation and must
 /// never modify the installed Radiance prefix. Unsupported implementations fail explicitly.
-pub service NativePluginHost {
+pub shareable service NativePluginHost {
     fn install(request: NativeInstallRequest) -> NativeInstallResult fails { PluginError }
     fn activate(request: NativeActivationRequest) -> NativeActivationResult fails { PluginError }
 }
 
 /// Narrow rad-info/plugins boundary. Implementations run the candidate engine's rad-info with
 /// the candidate RADIANCE_HOME and return typed metadata rather than trusting release notes.
-pub service RadInfoPlugins {
+pub shareable service RadInfoPlugins {
     fn inspect(request: RadInfoRequest) -> RadInfoReport fails { PluginError }
 }
 
 /// Version 1 plugin domain contract. All mutations require an authenticated admin principal.
-pub service PluginService {
+pub shareable service PluginService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn durable_status() -> OperationStatus

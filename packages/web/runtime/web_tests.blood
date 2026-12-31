@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 85u64
+        assert routes.len() == 98u64
         assert routes[73].permission == .Some(.ManageUsers)
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
@@ -56,8 +56,29 @@ test "first run setup is gated and uses a one-time token" {
         assert setup.headers.contains("Set-Cookie: radyard_login_csrf=")
         assert setup.headers.contains("Secure") && setup.headers.contains("HttpOnly") && setup.headers.contains("SameSite=Lax")
         let body = body_text(setup)
-        assert body.contains("One-time setup token") && body.contains("setup-probe")
+        assert body.contains("Setup code") && !body.contains("setup-probe")
         assert !body.contains("https://unpkg.com")
+        let csrf: str = new_token()?
+        let cookie = "Cookie: radyard_login_csrf=${csrf}\r\n"
+        let form = "csrf_token=${csrf}&username=admin&password=long-enough-one&password_confirm=long-enough-one"
+        for wrong in ["", "&setup_token=guess"] {
+            let refused = http.call(.Post, "/setup", cookie, "${form}${wrong}")
+            assert refused.status == 403u16 && !body_text(refused).contains("setup-probe")
+        }
+        let short = http.call(.Post, "/setup", cookie, "csrf_token=${csrf}&username=admin&password=short&password_confirm=short&setup_token=setup-probe")
+        assert short.status == 400u16
+        assert http.call(.Post, "/setup", cookie, "${form}&setup_token=setup-probe").status == 303u16
+    }
+}
+
+test "members change their own password with the current one" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        assert http.call(.Get, "/settings/password", viewer_headers()).status == 200u16
+        let form = "csrf_token=viewer-csrf&password=long-enough-two&password_confirm=long-enough-two"
+        assert http.call(.Post, "/settings/password", viewer_headers(), "password=long-enough-two").status == 403u16
+        assert body_text(http.call(.Post, "/settings/password", viewer_headers(), "${form}&current=wrong")).contains("isn’t your current password")
+        assert body_text(http.call(.Post, "/settings/password", viewer_headers(), "${form}x&current=password")).contains("don’t match")
+        assert body_text(http.call(.Post, "/settings/password", viewer_headers(), "${form}&current=password")).contains("Password changed")
     }
 }
 
@@ -187,7 +208,7 @@ test "Phase 6 routes preserve CSRF permissions and simulated labels" {
         let checked = http.call(.Post, "/updates/check", admin_headers(), "csrf_token=csrf-probe&channel_id=app")
         assert checked.status == 200u16 && body_text(checked).contains("Update check completed") && body_text(checked).contains("Simulated")
         let connected = http.call(.Post, "/connect/keys", admin_headers(), "csrf_token=csrf-probe&app_name=probe-app")
-        assert connected.status == 200u16 && body_text(connected).contains("Application connected") && body_text(connected).contains("rd_probe")
+        assert connected.status == 200u16 && body_text(connected).contains("API key created") && body_text(connected).contains("rd_probe")
     }
 }
 
@@ -344,4 +365,142 @@ test "search labels are readable" {
     assert count_label(48_200u64) == "48,200" && count_label(1_002_003u64) == "1,002,003" && count_label(7u64) == "7"
     assert licence_label("apache-2.0") == "Apache 2.0" && licence_label("Unknown") == "Not stated"
     assert is_file_part("q8/model-00001-of-00003.gguf") && !is_file_part("model-q8.gguf")
+}
+
+test "slow work leaves workers free for pages and signing in" {
+    let definitions = route_definitions()
+    for i in 0..definitions.len() {
+        let path = definitions[i].path.clone()
+        let local = path == "/setup" || path == "/login" || path == "/logout" || path.starts_with("/v1/")
+        assert slow_route(i.to_u32()) == (definitions[i].method == "POST" && !local)
+    }
+    assert SLOW_WORKERS < WORKERS && WORKERS < MAX_REQUESTS
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, LimitedSlowLane(2u64) } {
+        assert SlowLane.enter(1u64)
+        // A refused batch must not use up places it never had.
+        assert !SlowLane.enter(2u64)
+        assert SlowLane.enter(1u64)
+        assert !SlowLane.enter(1u64)
+        SlowLane.leave(1u64)
+        assert SlowLane.enter(1u64)
+    }
+}
+
+priv fn asked(text: str) -> Option<str> { requested_model(std.bytes.of_str(text).view_of()) }
+
+test "an app request names exactly one model" {
+    assert asked("{\"messages\":[{\"model\":\"inner\"}],\"model\":\"demo\"}") == .Some("demo")
+    assert asked("{\"mod\\u0065l\":\"demo\"}") == .Some("demo")
+    assert asked("{\"model\":\"demo\",\"mod\\u0065l\":\"other\"}") is .None
+    assert asked("{\"model\":\"demo\"} {\"model\":\"other\"}") is .None
+    assert asked("{\"model\":\"\"}") is .None
+    assert asked("{\"model\":7}") is .None
+    assert asked("{\"messages\":[]}") is .None
+    assert asked("[\"model\"]") is .None
+    assert asked("{\"model\":\"demo\"") is .None
+}
+
+priv fn counted(request_bytes: u64, chunks: Vec<str>) -> radyard.app.api.v1.GatewayReplyUsage needs { Replies } {
+    Replies.expect(1u64)
+    let _ = Replies.start(1u64, "ticket", request_bytes)
+    for chunk in chunks { Replies.note(1u64, std.bytes.of_str(chunk).view_of()) }
+    match Replies.end(1u64, false) {
+        .Some((_, usage)) => usage
+        .None => radyard.app.api.v1.GatewayReplyUsage { response_bytes: 0u64, tokens: 0u64, cancelled: true }
+    }
+}
+
+test "reply usage prefers the engine's own count" {
+    provide { OpenReplies } {
+        assert counted(400u64, ["{\"usage\":{\"total_", "tokens\": 42}}"]).tokens == 42u64
+        assert counted(400u64, ["data: {}\n\n", "data: {}\n\ndata: [DONE]\n\n"]).tokens == 103u64
+        assert counted(400u64, ["{\"input_tokens\":3,\"output_tokens\":4}"]).tokens == 7u64
+        assert counted(400u64, []).tokens == 0u64
+        Replies.expect(2u64)
+        assert Replies.end(2u64, true) is .None
+        assert !Replies.start(2u64, "late", 0u64)
+    }
+}
+
+test "app routes need a key and answer as JSON" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let models = http.call(.Get, "/v1/models", "Authorization: Bearer rd_probe\r\n")
+        assert models.status == 200u16 && body_text(models).contains("\"id\":\"demo\"")
+        assert app_error(.InvalidApiKey).status == 401u16
+        assert app_error(.Forbidden).status == 403u16
+        assert app_error(.ConcurrencyLimited).status == 429u16
+        assert !slow_route(86u32) && slow_route(75u32)
+    }
+}
+
+test "presets can be copied and deleted" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let page = body_text(http.call(.Get, "/presets", admin_headers()))
+        assert page.contains("Duplicate</button>") && page.contains("formaction='/presets/delete'")
+        let copied = http.call(.Post, "/presets/clone", admin_headers(), "csrf_token=csrf-probe&model=/models/fake.rad&name=probe")
+        assert copied.status == 303u16 && copied.header("Location") == .Some("/presets#model=probe-copy")
+        let removed = http.call(.Post, "/presets/delete", admin_headers(), "csrf_token=csrf-probe&model=/models/fake.rad&name=probe&expected_version=1")
+        assert removed.status == 303u16
+        let gone = http.call(.Post, "/presets/delete", admin_headers(), "csrf_token=csrf-probe&model=/models/fake.rad&name=other&expected_version=1")
+        assert gone.status == 404u16 && body_text(gone).contains("no longer exists")
+        for path in ["/presets/clone", "/presets/delete"] {
+            assert http.call(.Post, path, admin_headers(), "csrf_token=wrong&name=probe").status == 403u16
+            assert http.call(.Post, path, viewer_headers(), "csrf_token=viewer-csrf&name=probe").status == 403u16
+        }
+    }
+}
+
+test "a copy takes the first free name" {
+    assert copy_name("team", []) == "team-copy"
+    assert copy_name("team", ["team-copy", "team-copy-2"]) == "team-copy-3"
+}
+
+test "a model file in use is kept and the page says why" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let prefix: str = "csrf_token=csrf-probe&op=delete&id="
+        assert http.call(.Post, "/models/files", admin_headers(), "${prefix}free").status == 303u16
+        let used = http.call(.Post, "/models/files", admin_headers(), "${prefix}used")
+        assert used.status == 409u16 && body_text(used).contains("The preset probe uses this file")
+        assert body_text(http.call(.Post, "/models/files", admin_headers(), "${prefix}loaded")).contains("Load a different preset first")
+        assert http.call(.Post, "/models/files", admin_headers(), "csrf_token=csrf-probe&op=other&id=free").status == 400u16
+        assert http.call(.Post, "/models/files", admin_headers(), "csrf_token=wrong&op=delete&id=free").status == 403u16
+        assert http.call(.Post, "/models/files", viewer_headers(), "csrf_token=viewer-csrf&op=delete&id=free").status == 403u16
+    }
+}
+
+test "a backup needs an administrator and their password" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        assert http.call(.Get, "/settings/backup", viewer_headers()).status == 403u16
+        assert http.call(.Post, "/settings/backup", viewer_headers(), "csrf_token=viewer-csrf&password=right-password").status == 403u16
+        assert http.call(.Post, "/settings/backup", admin_headers(), "csrf_token=wrong&password=right-password").status == 403u16
+        let wrong = http.call(.Post, "/settings/backup", admin_headers(), "csrf_token=csrf-probe&password=no")
+        assert wrong.status == 403u16 && !body_text(wrong).contains("radyard-backup")
+        let file = http.call(.Post, "/settings/backup", admin_headers(), "csrf_token=csrf-probe&password=right-password")
+        assert file.status == 200u16 && body_text(file).contains("radyard-backup")
+        assert file.header("Content-Disposition") == .Some("attachment; filename=\"radyard-backup.json\"")
+    }
+}
+
+test "key limits are read exactly or refused" {
+    let made = key_policy([("models", "a, b"), ("expires", "2027-01-31"), ("per_minute", "60"), ("at_once", ""), ("tokens", "50000")])
+    let .Ok(policy) = made else { assert false; return }
+    assert policy.requests_per_minute == 60u64 && policy.max_concurrent == 0u64 && policy.quota.tokens_per_day == 50000u64
+    assert key_summary(policy) == "a, b · Works until the end of 31 Jan 2027 (UTC) · 60 requests a minute · 50,000 tokens a day"
+    for bad in [("models", ","), ("expires", "31/01/2027"), ("expires", "2027-02-30"), ("expires", "9999-01-01"), ("per_minute", "ten"), ("per_day", "-1"), ("tokens", "1.5")] {
+        assert key_policy([bad.clone()]).is_err()
+    }
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        let refused = http.call(.Post, "/connect/keys", admin_headers(), "csrf_token=csrf-probe&app_name=probe-app&per_day=lots")
+        assert refused.status == 400u16 && body_text(refused).contains("whole number")
+    }
+}
+
+test "the permission form sends names that the server reads" {
+    assert permission_name(.ManagePresets) == "ManagePresets"
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        for choice in grant_choices() {
+            let granted = http.call(.Post, "/settings/users", admin_headers(), "csrf_token=csrf-probe&op=grant&id=2&permission=${permission_name(choice.0)}")
+            assert granted.status == 303u16
+        }
+    }
 }

@@ -121,18 +121,20 @@ pub fn domain_gateway_policy(policy: radyard.app.api.v1.GatewayApiKeyPolicy) -> 
     }
 }
 
-pub fn app_gateway_key(key: radyard.gateway.api.v1.ApiKey) -> radyard.app.api.v1.GatewayApiKey {
+pub fn app_gateway_key(key: radyard.gateway.api.v1.ApiKey) -> radyard.app.api.v1.GatewayApiKey needs { std.sys.Clock } {
+    let expired = if key.policy.expires_at_ns is .Some(expiry) { expiry <= std.sys.Clock.wall().ns } else { false }
     radyard.app.api.v1.GatewayApiKey {
         id: key.id
         user_id: key.user_id
         app_name: key.app_name.clone()
         created_at_ns: key.created_at_ns
         revoked_at_ns: key.revoked_at_ns
+        expired
         policy: app_gateway_policy(key.policy)
     }
 }
 
-pub fn app_gateway_issued(issued: radyard.gateway.api.v1.IssuedApiKey) -> radyard.app.api.v1.GatewayIssuedApiKey {
+pub fn app_gateway_issued(issued: radyard.gateway.api.v1.IssuedApiKey) -> radyard.app.api.v1.GatewayIssuedApiKey needs { std.sys.Clock } {
     radyard.app.api.v1.GatewayIssuedApiKey {
         key: app_gateway_key(issued.key)
         raw_key: issued.raw_key.clone()
@@ -162,7 +164,7 @@ pub fn domain_gateway_connect_request(
 
 pub fn app_gateway_connect_result(
     result: radyard.gateway.api.v1.ConnectAppResult,
-) -> radyard.app.api.v1.GatewayConnectAppResult {
+) -> radyard.app.api.v1.GatewayConnectAppResult needs { std.sys.Clock } {
     radyard.app.api.v1.GatewayConnectAppResult {
         base_url: result.base_url.clone()
         issued: app_gateway_issued(result.issued)

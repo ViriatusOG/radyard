@@ -346,12 +346,12 @@ pub struct AbRequest {
 }
 
 /// Injected clock effect; the fake uses a fixed value and no host clock is required.
-pub service BenchmarkClock {
+pub shareable service BenchmarkClock {
     fn now_ns() -> i64
 }
 
 /// Injected BetterBench subprocess boundary. No live subprocess is claimed by the runtime.
-pub service BetterBenchSubprocess {
+pub shareable service BetterBenchSubprocess {
     fn environment() -> EnvironmentMetadata fails { BenchmarkError }
     fn run(execution: BetterBenchExecution) -> BetterBenchOutput fails { BenchmarkError }
     fn ab(execution: AbExecution) -> AbOutput fails { BenchmarkError }
@@ -359,27 +359,27 @@ pub service BetterBenchSubprocess {
 }
 
 /// OpenAI-compatible transport seam used for warmup and fake-server tests.
-pub service BenchmarkTransport {
+pub shareable service BenchmarkTransport {
     fn send(request: BenchmarkTransportRequest) -> BenchmarkTransportResponse fails { BenchmarkError }
     fn cancel(request_id: str)
 }
 
 /// Engine model-control seam. Implementations adapt the public engine API; they do not
 /// open engine tables or restart the application.
-pub service BenchmarkModelControl {
+pub shareable service BenchmarkModelControl {
     fn snapshot() -> BenchmarkFleet fails { BenchmarkError }
     fn control(model: str, action: BenchmarkModelAction, wait: bool) -> BenchmarkModelState fails { BenchmarkError }
 }
 
 /// Filesystem seam for retained artifacts. Paths are benchmark-owned relative paths.
-pub service BenchmarkFileSystem {
+pub shareable service BenchmarkFileSystem {
     fn write(path: str, content: str) fails { BenchmarkError }
     fn read(path: str) -> str fails { BenchmarkError }
 }
 
 /// Version 1 benchmark contract. Volatile runtime state and unsupported durable/live
 /// adapters are reported explicitly through the status methods.
-pub service BenchmarkService {
+pub shareable service BenchmarkService {
     fn status() -> OperationStatus
     fn live_status() -> OperationStatus
     fn persistence() -> PersistenceStatus

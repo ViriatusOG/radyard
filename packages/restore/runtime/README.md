@@ -19,7 +19,7 @@ and returns an empty list if that save cannot be completed.
 
 The native SQLite adapter is deliberately separate in `radyard.restore.sqlite` so this runtime keeps
 the capabilities granted by existing server/radctl composition roots. Compose
-`radyard.restore.sqlite.SqliteOnlineBackup` as the `DatabaseBackup` implementation when the root
+`radyard.restore.sqlite.SqliteOnlineBackup(path)` as the `DatabaseBackup` implementation when the root
 grant and lock entries are present. The real lockfile and adapter source pin must include Blood
 commit `503fdf0a4da293164a253af5737c35bdd399e58b`; older pins retain explicit unsupported behavior.
 

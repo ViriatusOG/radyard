@@ -8,9 +8,10 @@ die() { printf '%s\n' "$1" >&2; exit 1; }
 base="$RADYARD_DATA_DIR/host"
 mkdir -p "$base/jobs" "$base/models"
 sha() { sha256sum < "$1" | awk '{print $1}'; }
+# Set run=exec in a background call, so that its process ID is curl's own.
 hub() {
   [[ ${HF_HUB_OFFLINE:-0} != 1 ]] || die 'Hub offline'
-  curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 "$@"
+  ${run:-} curl -q -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 "$@"
 }
 # Read only a private token file. Feed the header on stdin to keep it out of argv.
 hub_authenticated() {
@@ -22,7 +23,7 @@ hub_authenticated() {
   [[ $permissions == 600 || $permissions == 400 ]] || die 'Token file must have mode 600 or 400'
   IFS= read -r token < "$token_file" || [[ -n $token ]] || die 'Missing token'
   [[ $token =~ ^hf_[a-zA-Z0-9]{10,256}$ ]] || die 'Invalid Hugging Face token'
-  curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 \
+  ${run:-} curl -q -fsS --proto '=https' --proto-redir '=https' --connect-timeout 10 --speed-limit 1024 --speed-time 60 \
     --header @- "$@" "$original_url" <<< "Authorization: Bearer $token"
 }
 # All names are data. Local names are hashes, never repository paths.
@@ -72,10 +73,21 @@ transfer() {
   if (( have < size )); then
     mode=$(jq -er '.mode // "public"' "$job.json")
     if [[ $mode == authenticated ]]; then
-      hub_authenticated "https://huggingface.co/$repo/resolve/$commit/$file" --location --max-filesize "$size" --continue-at - -o "$part"
+      run=exec hub_authenticated "https://huggingface.co/$repo/resolve/$commit/$file" --location --max-filesize "$size" --continue-at - -o "$part" &
     else
-      hub --max-filesize "$size" --continue-at - -o "$part" "https://huggingface.co/$repo/resolve/$commit/$file"
+      run=exec hub --max-filesize "$size" --continue-at - -o "$part" "https://huggingface.co/$repo/resolve/$commit/$file" &
     fi
+    local download=$!
+    # Cancelling removes the job. The website may run elsewhere, so it can't stop curl itself.
+    while kill -0 "$download" 2>/dev/null; do
+      if [[ ! -f $job.json ]]; then
+        kill "$download" 2>/dev/null || :
+        wait "$download" || :
+        die 'Cancelled'
+      fi
+      sleep 0.5
+    done
+    wait "$download"
   fi
   [[ $(wc -c < "$part") -eq $size ]] || die 'Incomplete download'
   if [[ $(sha "$part") != "${key%.*}" ]]; then
@@ -84,8 +96,43 @@ transfer() {
   fi
   mv "$part" "$base/models/$key"
   printf 'Verified\n' > "$job.status"
+  # Cancelled while the checksum ran.
+  if [[ ! -f $job.json ]]; then
+    rm -f -- "$base/models/$key"
+    die 'Cancelled'
+  fi
+}
+valid_key() { [[ $1 =~ ^[0-9a-f]{64}\.(rad|gguf)$ ]] || die 'Invalid file'; }
+# Removes what cancelled downloads left. Only the holder of the downloads lock may run it.
+sweep() {
+  local left
+  for left in "$base"/jobs/*.part "$base"/jobs/*.status "$base"/jobs/*.rejected; do
+    if [[ -f $left && ! -f ${left%.*}.json ]]; then rm -f -- "$left"; fi
+  done
+}
+cancel() {
+  local key=$1 job="$base/jobs/$1"
+  valid_key "$key"
+  if [[ -f $base/models/$key ]]; then echo Finished; return; fi
+  rm -f -- "$job.json"
+  # A running worker notices that the job is gone, stops, and cleans up. Otherwise do it here.
+  (lock downloads; sweep) 2>/dev/null || :
+  echo Removed
+}
+# The caller holds the config lock, so Radiance can't be pointed at the file meanwhile.
+delete_model() {
+  local key=$1 job="$base/jobs/$1" config=${RADYARD_MANAGED_CONFIG:-}
+  valid_key "$key"
+  if [[ -n $config ]]; then
+    [[ -r $config ]] || die 'Cannot read the engine configuration'
+    if grep -Fq -- "$key" "$config"; then echo InUse; return; fi
+  fi
+  rm -f -- "$base/models/$key"
+  rm -f -- "$job.json" "$job.status" "$job.part" "$job.rejected"
+  echo Removed
 }
 worker() {
+  sweep
   for job in "$base"/jobs/*.json; do
     [[ -f $job ]] || continue
     job=${job%.json}
@@ -93,6 +140,7 @@ worker() {
     printf 'Downloading\n' > "$job.status"
     local problem
     if ! problem=$("$0" transfer "$job" 2>&1 >/dev/null); then
+      if [[ ! -f $job.json ]]; then sweep; continue; fi
       printf '%s\n' "$problem" >&2
       printf 'Failed · %s\n' "$(failure_reason "$problem")" > "$job.status"
     fi
@@ -236,11 +284,12 @@ cpu() {
   if [[ -n $rate ]]; then printf 'Using %s CPU cores and %s GiB of system RAM\n' "$rate" "$rss"
   else printf 'Using %s GiB of system RAM\n' "$rss"; fi
 }
+# The second argument waits up to that many seconds for a short job to finish.
 lock() {
   # flock is standard on the Linux host. macOS uses an exclusive directory in local tests.
   if command -v flock >/dev/null; then
     exec 9>"$base/$1.lock"
-    flock -n 9 || die 'Host busy'
+    flock -w "${2:-0}" 9 || die 'Host busy'
   else
     lockdir="$base/$1.lockdir"
     mkdir "$lockdir" || die 'Host busy'
@@ -437,8 +486,10 @@ case $1 in
   work) lock downloads; worker ;;
   transfer) transfer "$2" ;;
   library) library ;;
+  cancel) cancel "$2" ;;
+  delete) lock config 5; delete_model "$2" ;;
   space) space ;;
   cpu) cpu ;;
-  check|review|activate|activate-load) lock config; (activate "$1" "$2" "$3") ;;
+  check|review|activate|activate-load) lock config 30; (activate "$1" "$2" "$3") ;;
   *) die 'Unknown action' ;;
 esac

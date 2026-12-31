@@ -34,3 +34,24 @@ test "gateway runtime reports ready domain with unsupported durable migration" {
         assert rejected
     }
 }
+
+test "old usage becomes totals while limits keep the records they need" {
+    let state = empty_state()
+    let now = 10i64 * DAY_NS + 30i64
+    for i in 0u64..6u64 {
+        let at_ns = if i < 4u64 { now - 2i64 * DAY_NS } else { now }
+        state.usage.push(radyard.gateway.api.v1.UsageRecord {
+            id: i, at_ns, key_id: 7u64, user_id: 1u64, route: .OpenAi, model: .None, request_bytes: 2u64, response_bytes: 3u64,
+            tokens: 5u64, prompt: .None, response: .None, cancelled: false,
+        })
+    }
+    state.active.push(ActiveRequest { request_id: "running", key_id: 7u64, user_id: 1u64, usage_id: 0u64 })
+    prune_usage(mut state, now)
+    assert state.usage.len() == 6u64
+    state.prune_at = 6u64
+    prune_usage(mut state, now)
+    // Two from today and the one still running.
+    assert state.usage.len() == 3u64 && find_usage(state, 0u64).is_some()
+    assert state.older.len() == 1u64 && state.older[0].summary.requests == 3u64 && state.older[0].summary.tokens == 15u64
+    assert key_day_requests(state, 7u64, now) == 2u64
+}

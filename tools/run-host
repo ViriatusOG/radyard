@@ -2,6 +2,7 @@
 # Project-local Linux runtime. Place the source tree in ROOT/src.
 set -euo pipefail
 umask 077
+start=$PWD
 root=$(cd "$(dirname "$0")/../.." && pwd -P)
 cd "$root"
 export HOME="$root/home" TMPDIR="$root/tmp" XDG_CACHE_HOME="$root/home/.cache" XDG_CONFIG_HOME="$root/home/.config"
@@ -27,10 +28,15 @@ case ${1:-} in
       RADYARD_CAPTURE_LOGS=1 bin/server
     ;;
   server) exec bin/server ;;
+  reset-password) exec bin/server "$@" ;;
+  restore-backup)
+    if [[ -n ${2:-} && $2 != /* ]]; then set -- "$1" "$start/$2"; fi
+    exec bin/server "$@"
+    ;;
   worker)
     exec 8>data/worker.lock
     flock -n 8 || exit 1
     while true; do "$RADYARD_HOST_BIN" work; sleep 5; done
     ;;
-  *) echo "Usage: $0 {server|engine|worker}" >&2; exit 2 ;;
+  *) echo "Usage: $0 {server|engine|worker|reset-password USERNAME|restore-backup FILE}" >&2; exit 2 ;;
 esac

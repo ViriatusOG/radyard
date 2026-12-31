@@ -268,3 +268,29 @@ test "fake gateway proxies all route families without forwarding gateway credent
         }
     }
 }
+
+test "a carried request holds its place until it settles" {
+    provide { Fake } {
+        let limited = policy()
+        limited.max_concurrent = 1u64
+        limited.quota.tokens_per_day = 100u64
+        let issued = issue(1u64, limited)?
+        let upstream = radyard.gateway.api.v1.GatewayService.begin(request(issued.raw_key, "one", .Some("model-a")))?
+        assert upstream.path == "/v1/chat/completions"
+        for header in upstream.headers { assert header.name != "Authorization" }
+        let second = try radyard.gateway.api.v1.GatewayService.begin(request(issued.raw_key, "two", .Some("model-a")))
+        assert second.err() == .Some(radyard.gateway.api.v1.GatewayError.ConcurrencyLimited)
+        radyard.gateway.api.v1.GatewayService.settle("one", radyard.gateway.api.v1.ReplyUsage { response_bytes: 40u64, tokens: 100u64, cancelled: false })
+        // Settling again, or settling an unknown request, changes nothing.
+        radyard.gateway.api.v1.GatewayService.settle("one", radyard.gateway.api.v1.ReplyUsage { response_bytes: 0u64, tokens: 0u64, cancelled: true })
+        let summary = radyard.gateway.api.v1.UsageService.summary_for_key(issued.key.id)?
+        assert summary.requests == 1u64 && summary.tokens == 100u64 && summary.response_bytes == 40u64
+        let third = try radyard.gateway.api.v1.GatewayService.begin(request(issued.raw_key, "three", .Some("model-a")))
+        assert third.err() == .Some(radyard.gateway.api.v1.GatewayError.QuotaExceeded)
+        let scoped = issue(1u64, scoped_policy())?
+        let other = try radyard.gateway.api.v1.GatewayService.begin(request(scoped.raw_key, "four", .Some("model-b")))
+        assert other.err() == .Some(radyard.gateway.api.v1.GatewayError.Forbidden)
+        // No prompt is kept unless an admin turned that on.
+        for record in radyard.gateway.api.v1.UsageService.list_for_user(1u64, 10u64)? { assert record.prompt is .None }
+    }
+}

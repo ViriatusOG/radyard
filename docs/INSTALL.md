@@ -56,7 +56,7 @@ sudo install -d -o radyard -g radyard /var/lib/radyard
 sudo install -d -o radyard -g radyard /var/cache/radyard
 ```
 
-Set `RADYARD_DATA_DIR=/var/lib/radyard` or another private absolute directory for account storage and the preflight disk check. Use one server per directory. The installer creates new directories with owner-only access. Check existing permissions before upgrading. Keep `accounts.json` private and back it up separately while the server is stopped. The restore archive does not include it. If the file disappears, setup opens again. If the file cannot be read or decoded, startup fails. Restore the original file before restarting.
+Set `RADYARD_DATA_DIR=/var/lib/radyard` or another private absolute directory for account storage and the preflight disk check. Use one server per directory. The installer creates new directories with owner-only access. Check existing permissions before upgrading. Keep `accounts.json` private, and [back it up](#6-backup). If the file disappears, setup opens again and asks for a new code from the server's console. If the file cannot be read or decoded, startup fails. Restore the original file before restarting.
 
  Database, plugin, harness, and backup destination paths supplied to the application must be absolute paths under the service user's writable storage; the restore import contract rejects unsafe paths. Default app composition roots use volatile/in-memory domain runtimes, so setting this variable does **not** claim that all state is durable or that migrations have been applied. Restore durable composition is separately opt-in with `RADYARD_RESTORE_DURABLE=1`; the public `RestoreInitializer` creates and recovers the journal before `DurableRuntime` loads. `RADYARD_RESTORE_JOURNAL` and `RADYARD_RESTORE_ARTIFACT_ROOT` can override the default paths below `RADYARD_DATA_DIR`. Native SQLite mode additionally requires `RADYARD_RESTORE_SQLITE=1`, `RADYARD_RESTORE_SQLITE_DATABASE` for the dedicated live pool, and `RADYARD_RESTORE_SAVED_IMAGE` for a distinct saved standalone image source. Other domain runtimes remain volatile.
 
@@ -73,6 +73,19 @@ radyard.example.com {
 ```
 
 Use HTTPS in production because the session and CSRF cookies are `Secure; HttpOnly; SameSite=Lax; Path=/`. The proxy must preserve the Host header and forward the request body without buffering unbounded backup uploads. Do not expose the Radiance admin API or harness web interfaces directly to the internet.
+
+### Other apps
+
+An app on the same machine uses `http://127.0.0.1:8080/v1` and an API key. For an app on another machine, keep Radyard on loopback and choose one of these:
+
+- An SSH tunnel for one computer: run `ssh -N -L 8080:127.0.0.1:8080 user@server` there, and give the app `http://127.0.0.1:8080/v1`.
+- The HTTPS reverse proxy above for several: give the app `https://radyard.example.com/v1`. This also exposes the sign-in page. To publish only the app routes, proxy just `/v1/*`.
+
+Finish first-run setup before you put a proxy in front. Setup needs the code from the server's console, so a stranger cannot take the server, but there is no reason to expose the page. The proxy must pass `Authorization` or `X-Api-Key` on, must not buffer replies, and needs a read timeout above ten minutes, because an engine that loads a model first can stay silent for a long time.
+
+Apps send the engine's own JSON. Radyard checks the key, the owner's access, the `model` and the key's limits, then passes the body on unchanged and streams the reply back. It accepts bodies up to 32 MiB and 64 replies at once. It does not serve WebSocket, audio, image, file or `/v1/responses` routes, or browser pages from other sites. Naming a model that is not loaded makes the engine load it, so limit each key to the models its app needs.
+
+Usage counters record the time, key, model, sizes and token count, never the prompt or the reply. They stay in memory, so a restart resets daily limits. A day runs from midnight to midnight UTC. A key with a last day stops at the end of that day, also in UTC. Token counts come from the engine when its reply includes them and are estimated otherwise.
 
 ## 5. Build and verification
 
@@ -115,7 +128,43 @@ export RADYARD_DATA_DIR=/var/lib/radyard
 
 The server executes preflight before starting HTTP. On Apple Silicon, preflight allows the web frontend with a warning. Connect it to Radiance via a trusted local endpoint such as a loopback tunnel to a Linux host. Host failures block startup with exit code 2; GPU-only failures are reported but do not prevent the web process from starting. `GET /health` is public and returns `ok`; the dashboard redirects to first-run setup until an administrator is created.
 
-## 6. Backup export and import
+### First-run setup
+
+Until there is an administrator, Radyard prints a setup code in its terminal or service log at every start:
+
+```text
+Setup code: ...
+```
+
+The setup page asks for it. The code works once, for 24 hours, and only until Radyard restarts. The page never shows it.
+
+### Locked out
+
+An administrator can set a new password for anyone else under **Settings → Users and workspaces**. If no administrator can sign in, run the server program with `reset-password` on the server, as the account that runs Radyard and with the same `RADYARD_DATA_DIR`:
+
+```sh
+export RADYARD_DATA_DIR=/var/lib/radyard
+radyard-server reset-password USERNAME
+```
+
+Without a name it lists the accounts. It prints a new random password, which works from the next sign-in and ends that account's sessions. Radyard can keep running. Nothing on the web can start this, so it needs access to the data directory.
+
+## 6. Backup
+
+An administrator can download accounts, presets and API keys as one file under **Settings → Backup**, after entering their own password. Model files, Radiance's configuration, logs and project folders are not in it. The file holds password hashes and key hashes, not the passwords and keys themselves. Keep it private: someone who has it can try to guess weak passwords.
+
+A backup can only be put back on the server, as the account that runs Radyard:
+
+```sh
+export RADYARD_DATA_DIR=/var/lib/radyard
+radyard-server restore-backup /path/to/radyard-backup.json
+```
+
+The command checks the file and leaves it for the next start, so restart Radyard afterwards. Everything then goes back to the moment of the backup: later accounts, presets and keys are gone, and passwords, keys and accounts that were changed or removed since then work as before. Remove those again. The replaced files stay in the data directory with `.before-restore` at the end until the next restore.
+
+### Snapshot archives
+
+This is a separate feature for restore points, and it does not work in the default server.
 
 Open `/backups` as a user with `ManageRestores`. The page and all backup mutations require server-side permission checks and a valid session CSRF token. Existing route IDs 0–66 are unchanged; backup routes are appended as IDs 67–70.
 
@@ -154,7 +203,8 @@ Do not promote this pre-release to `main` until the following are addressed and 
 - Validate durable app initialization and recovery under real concurrent writers and power loss; deterministic fresh/reopen/tamper tests do not replace host validation.
 - Compose and validate live snapshot participants, health-gate, filesystem, artifact, and a real application SQL pool. The native SQLite export/write/verify/restore adapter exists in explicit opt-in mode, but default app roots retain unsupported adapters. Validate configured-reader `Busy` behavior, active transactions, failure atomicity, and the required `503fdf0a4da293164a253af5737c35bdd399e58b` source pin on the production host.
 - Validate the 128 MiB backup cap, writer contention, active transactions, power-loss recovery, retention, and real SQLite databases.
-- Compose and test live Hugging Face, external gateway routes and streaming, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
+- Test the app routes and streaming against a real Radiance server; only a simulated engine was used.
+- Compose and test live Hugging Face, plugin native/rad-info, update release/artifact/platform/restore/health, BetterBench subprocess, and harness CLI/network/systemd adapters.
 - Validate Radiance, ROCm, AMD GPU, plugin ABI, and model requests on the supported host baseline; this environment has no exposed KFD/DRI hardware.
 - Test the reverse proxy, HTTPS, remaining browser workflows, streaming/cancellation, accessibility, and untrusted report rendering.
 - Choose and test glibc/musl packaging and audit `libargon2` deployment packaging.
@@ -166,4 +216,4 @@ Use `./install.sh --upgrade` with the same prefix and existing data directory. F
 
 The development suite requires Node, npm and Chromium or Chrome. Set `RADYARD_TEST_SERVER` to the absolute path of the built binary and `RADYARD_BROWSER_CHANNEL=chrome` to use installed Chrome. Run `make browser-test` with port 8080 free. For Playwright Chromium, omit the channel and first run `npm ci` and `npx playwright install chromium` inside `.github/browser`. CI runs the test in the existing build job and sets `RADYARD_TEST_PREFLIGHT` to the real preflight executable. The local test uses the preflight binary beside the server and provides temporary data and a stub Radiance server. This affects only the test process.
 
-Chat currently supports one user message per request. Both gateway and browser permissions are checked. The live adapter accepts only HTTP POST to `/v1/chat/completions` with a matching model, no query and no streaming. Restarting the server clears gateway keys and usage. Reissue keys after a restart.
+The Playground supports one user message per request, without streaming. Both gateway and browser permissions are checked. Restarting the server clears usage counters. Keys and revocations are kept.

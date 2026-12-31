@@ -206,11 +206,11 @@ button[aria-pressed=true] {background:var(--panel-2);border-color:var(--accent);
 .subnav + h1,.link + h1 {margin-top:0} .list button,.list .button {white-space:nowrap}
 .link {border:0;padding:0;background:none;color:var(--accent);font-size:14px;font-weight:650;text-align:left;text-decoration:underline;text-underline-offset:3px;overflow-wrap:anywhere}
 .fit-good {color:var(--good)} .fit-warn {color:var(--warn)}
-.download-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) 90px;gap:6px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--line)} .download-row small {display:block}
+.download-row {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) auto;gap:6px 20px;align-items:center;padding:12px 0;border-top:1px solid var(--line)} .download-row small {display:block}
 @media (max-width:650px) {.download-row {grid-template-columns:1fr}}
 .library-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px}
 
-button[hidden],a[hidden] {display:none!important}
+button[hidden],a[hidden],form[hidden] {display:none!important}
 .vram-legend {display:flex;gap:8px 12px;flex-wrap:wrap;margin:10px 0;color:var(--muted);font-size:12px}
 .vram-legend span::before {content:"";display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:5px;background:var(--segment)}
 .vram-panel .weights {--segment:#8060c4}
@@ -223,6 +223,7 @@ button[hidden],a[hidden] {display:none!important}
 .vram-bar span {background:var(--segment);border-inline-end:1px solid var(--panel)}
 .gpu-choice {display:flex;gap:12px;align-items:center;cursor:pointer} .gpu-choice input {flex:none} #gpu-table td {vertical-align:middle} #gpu-table .negative {font-weight:700}
 .list th:last-child,.list td:last-child {text-align:right} .list th,.list td {overflow-wrap:break-word} .settings-location {margin-top:16px} #log-text {margin-top:12px}
+.panel form + h2,.panel form + h3 {margin-top:24px} .field-grid + details {margin-top:18px}
 .preset-bar {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px} .preset-bar label {display:flex;gap:8px;align-items:center;font-weight:600} .preset-bar select {width:auto}
 .field-grid.three {grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));align-items:start} #advanced-settings summary {font-size:14px}
 @media (max-width:650px) {.list {min-width:560px} #gpu-table {min-width:0} #gpu-table th,#gpu-table td {padding-inline:6px} .vram-bar {min-width:70px} .header-nav {flex-wrap:wrap}}
@@ -237,7 +238,7 @@ button[hidden],a[hidden] {display:none!important}
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-YdlqwLvkkLQmlk3AXBMrqR899LriIYljmDfs8C6MGEM='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-k/3G0G6m68r7lPrM1ulk1Jf6GqrF7E7WhSFUAg68MUk='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -377,7 +378,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
         let _ = b.attr("href", switch_href)
         b.raw_trusted(">")
         b.text(switch_label)
-        b.raw_trusted("</a><form method='post' action='/logout'>")
+        b.raw_trusted("</a><a href='/settings/password'>Change password</a><form method='post' action='/logout'>")
         push_hidden_csrf(mut b, context.csrf_token)
         b.raw_trusted("<button type='submit'>Log out</button></form></div></details>")
     } else {
@@ -423,16 +424,14 @@ priv fn render_form_page(status: u16, context: PageContext, action: str, csrf_to
 
 pub fn render_login(status: u16, context: PageContext, csrf_token: str, error: str) -> http.Response {
     let fields = html.Buffer.with_capacity(512)
-    fields.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Username<input name=\"username\" autocomplete=\"username\" required></label><label class=\"field\">Password<input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label></div>")
+    fields.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Username<input name=\"username\" autocomplete=\"username\" required></label><label class=\"field\">Password<input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label></div><p class=\"muted\">Forgot your password? Ask an administrator to set a new one. If nobody can log in, reset it on the server as the install guide describes.</p>")
     render_form_page(status, context, "/login", csrf_token, FormCopy { title: "Log in to Radyard", description: "Use your local account. There is no default password." }, fields.finish(), error)
 }
 
-pub fn render_setup(status: u16, context: PageContext, setup_token: str, csrf_token: str, error: str) -> http.Response {
+pub fn render_setup(status: u16, context: PageContext, csrf_token: str, error: str) -> http.Response {
     let fields = html.Buffer.with_capacity(640)
-    fields.raw_trusted("<label class=\"field wide\">One-time setup token<input name=\"setup_token\" readonly required")
-    let _ = fields.attr("value", setup_token)
-    fields.raw_trusted("></label><div class=\"field-grid\"><label class=\"field\">Admin username<input name=\"username\" autocomplete=\"username\" required></label><label class=\"field\">Password<input type=\"password\" name=\"password\" autocomplete=\"new-password\" required></label><label class=\"field wide\">Confirm password<input type=\"password\" name=\"password_confirm\" autocomplete=\"new-password\" required></label></div><p class=\"muted\">The first account becomes the administrator. The setup token is single-use.</p>")
-    render_form_page(status, context, "/setup", csrf_token, FormCopy { title: "Create the first administrator", description: "First-run setup uses a one-time token and never creates a default password." }, fields.finish(), error)
+    fields.raw_trusted(r#"<label class="field wide">Setup code<input name="setup_token" autocomplete="off" autocapitalize="off" spellcheck="false" required></label><div class="field-grid"><label class="field">Admin username<input name="username" autocomplete="username" required></label><label class="field">Password<input type="password" name="password" autocomplete="new-password" minlength="12" required></label><label class="field wide">Confirm password<input type="password" name="password_confirm" autocomplete="new-password" minlength="12" required></label></div>"#)
+    render_form_page(status, context, "/setup", csrf_token, FormCopy { title: "Create the first administrator", description: "Radyard printed a setup code in the terminal or service log where it was started. Enter it here to show that this is your server." }, fields.finish(), error)
 }
 
 priv fn push_snapshot_rows(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel) {
@@ -461,7 +460,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             else { b.raw_trusted("<p>Your account can’t download models. Ask an administrator, or open the Library to see what is ready to use.</p>") }
         },
         .Presets => {
-            if !radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, .None).allowed {
+            if !radyard.app.api.v1.AppApi.authorize_any(context.session_token, .ManagePresets) {
                 b.raw_trusted("<div class='panel'><h3>Saved presets · read only</h3>")
                 for preset in radyard.app.api.v1.AppApi.list_presets("".clone()) {
                     b.raw_trusted("<details><summary>")
@@ -474,7 +473,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 return
             }
             studio(mut b, context)
-            if !context.advanced { return }
+            if !context.advanced || !may(context, .ManagePresets) { return }
             b.raw_trusted("<div class=\"panel\"><h3>Validate candidate YAML</h3><p class=\"muted\">Validation status includes command and reload adapter results; unsupported adapters are not reported as valid.</p><form method=\"post\" action=\"/presets/validate\">")
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted("<label class=\"field wide\">Candidate YAML<textarea name=\"yaml\" placeholder=\"models: {}\"></textarea></label><div class=\"actions\"><button type=\"submit\">Validate</button></div></form></div>")
@@ -556,7 +555,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field wide\">Base64 archive<textarea name=\"archive_base64\" required></textarea></label><label class=\"field\">Expected BLAKE3 checksum (optional)<input name=\"expected_checksum\"></label><label class=\"field\">Destination database path<input name=\"database_path\" placeholder=\"/var/lib/radyard/radyard.db\" required></label></div><div class=\"actions\"><button type=\"submit\">Import backup</button></div></form></div>")
         },
         .Connect => {
-            b.raw_trusted(r#"<div class="panel"><h2>Your API keys</h2><p>Use these keys with Playground and Benchmarks.</p>"#)
+            b.raw_trusted(r#"<div class="panel"><h2>Your API keys</h2><p>A key lets another app use your models through Radyard. Keys also work in Playground and Benchmarks. An app gets at most the access that your own account has.</p><details><summary>Connect an app</summary><p>Most apps that support OpenAI ask for a base URL and an API key. The base URL is the address where you open Radyard, followed by <code>/v1</code>. Apps built for Anthropic usually want the address without <code>/v1</code>.</p><p>Radyard only accepts connections from its own machine. To reach it from another machine, put an HTTPS proxy in front or use an SSH tunnel, as the install guide describes.</p></details>"#)
             let keys = radyard.app.api.v1.AppApi.list_gateway_keys(context.user_id) catch {
                 _ => {
                     b.raw_trusted("<p role='alert'>Key storage is unavailable.</p></div>")
@@ -568,9 +567,10 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 b.raw_trusted("<div class='bar key-row'><div><strong>")
                 b.text(key.app_name)
                 b.raw_trusted("</strong><p>")
-                b.text(if key.policy.allow_all_models { "All models".clone() } else { std.text.join(key.policy.allowed_models, ", ") })
+                b.text(key_summary(key.policy))
                 b.raw_trusted("</p></div>")
                 if key.revoked_at_ns.is_some() { b.raw_trusted("<span class='badge'>Revoked</span>") }
+                else if key.expired { b.raw_trusted("<span class='badge'>Expired</span>") }
                 else {
                     b.raw_trusted("<form method='post' action='/connect/revoke'>")
                     push_hidden_csrf(mut b, context.csrf_token)
@@ -585,9 +585,9 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 b.text("${usage.requests} requests · ${usage.tokens} tokens")
                 b.raw_trusted("</p>")
             }
-            b.raw_trusted(r#"</div><div class="panel"><h2>New playground key</h2><p>Copy the key after creating it. Radyard stores its hash.</p><form method="post" action="/connect/keys">"#)
+            b.raw_trusted(r#"</div><div class="panel"><h2>New API key</h2><p>Copy the key after creating it. Radyard stores its hash.</p><form method="post" action="/connect/keys">"#)
             push_hidden_csrf(mut b, context.csrf_token)
-            b.raw_trusted(r#"<div class="field-grid"><label class="field wide">Application name<input name="app_name" required></label><label class="field wide">Allowed models (comma separated, blank allows all)<input name="models"></label></div><div class="actions"><button type="submit" class="primary">Create key</button></div></form></div>"#)
+            b.raw_trusted(r#"<div class="field-grid"><label class="field wide">Application name<input name="app_name" required></label><label class="field wide">Allowed models (comma separated, blank allows all)<input name="models"></label><label class="field">Last day it works (optional)<input type="date" name="expires"></label></div><details><summary>Usage limits</summary><p>Leave a field blank for no limit. Days run from midnight to midnight UTC, and the counts start again when Radyard restarts.</p><div class="field-grid"><label class="field">Requests per minute<input type="number" name="per_minute" min="1"></label><label class="field">Requests at once<input type="number" name="at_once" min="1"></label><label class="field">Requests per day<input type="number" name="per_day" min="1"></label><label class="field">Tokens per day<input type="number" name="tokens" min="1"></label></div></details><div class="actions"><button type="submit" class="primary">Create key</button></div></form></div>"#)
         },
         .Benchmarks => {
             host_options(mut b, context, true)
@@ -605,7 +605,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
 <label class="wide"><input type="checkbox" name="warm" checked> Warm up once before measuring</label>
 <label class="wide"><input type="checkbox" name="confirm" required> I understand this consumes inference capacity.</label></div>
 <div class="actions"><button class="primary">Run test</button><button type="button" id="stop" disabled>Stop after batch</button></div></form></div>
-<div class="panel"><h3>Compare runs</h3><p class="muted">End-to-end latency includes queueing, inference and transport. Output throughput uses reported token counts. Results last until you leave this page.</p><p id="sample-status" role="status"></p><div id="runs"></div><button id="export-runs" disabled>Save results as JSON</button></div></div>
+<div class="panel"><h3>Compare runs</h3><p class="muted">Latency is measured on the Radyard server and includes queueing and inference. Output throughput uses reported token counts. Results last until you leave this page.</p><p id="sample-status" role="status"></p><div id="runs"></div><button id="export-runs" disabled>Save results as JSON</button></div></div>
 "#)
             if !context.advanced && !(model.status is .Simulated) { return }
             b.raw_trusted("<details><summary>Advanced benchmark jobs &amp; reports</summary>")
@@ -837,14 +837,61 @@ priv fn message_links(status: u16, context: PageContext, title: str, message: st
     render_page(status, context, "", title, b.finish())
 }
 
-pub fn render_key(context: PageContext, issued: radyard.app.api.v1.GatewayIssuedApiKey) -> http.Response {
+priv const DAY_NS: i64 = 86_400_000_000_000i64
+
+/// What a key may do, in one line: its models, then only the limits that are set.
+priv fn key_summary(policy: radyard.app.api.v1.GatewayApiKeyPolicy) -> str {
+    let parts: Vec<str> = [if policy.allow_all_models { "All models".clone() } else { std.text.join(policy.allowed_models, ", ") }]
+    if policy.expires_at_ns is .Some(expiry) {
+        let last = std.time.format_date(std.time.utc(std.time.Timestamp { ns: expiry - 1i64 }).date)
+        parts.push("Works until the end of ${date_label(last)} (UTC)")
+    }
+    if policy.requests_per_minute != 0u64 { parts.push("${count_label(policy.requests_per_minute)} requests a minute") }
+    if policy.max_concurrent != 0u64 { parts.push("${count_label(policy.max_concurrent)} at once") }
+    if policy.quota.requests_per_day != 0u64 { parts.push("${count_label(policy.quota.requests_per_day)} requests a day") }
+    if policy.quota.tokens_per_day != 0u64 { parts.push("${count_label(policy.quota.tokens_per_day)} tokens a day") }
+    std.text.join(parts, " · ")
+}
+
+/// Reads a key's models, expiry and limits. A field that cannot be read is an error, because
+/// ignoring it would create a key without the limit that was asked for.
+priv fn key_policy(pairs: [(str, str)]) -> Result<radyard.app.api.v1.GatewayApiKeyPolicy, str> {
+    let policy = radyard.app.api.v1.default_gateway_api_key_policy()
+    policy.allowed_models = form_string_list(pairs, "models")
+    policy.allow_all_models = policy.allowed_models.is_empty()
+    if policy.allow_all_models && !form_value(pairs, "models").trim().is_empty() { return .Err("Enter model names separated by commas, or leave the field blank.") }
+    let day = form_value(pairs, "expires").trim()
+    if !day.is_empty() {
+        let last = std.time.parse_date(day) catch { _ => return .Err("Enter the last day as a date, such as 2027-01-31.") }
+        // Later years do not fit in the saved time.
+        if last.year < 2000i32 || last.year > 2200i32 { return .Err("Choose an earlier last day, or leave it blank for a key that does not expire.") }
+        policy.expires_at_ns = .Some((std.time.days_from_civil(last) + 1i64) * DAY_NS)
+    }
+    let limits: Vec<u64> = []
+    for field in ["per_minute", "at_once", "per_day", "tokens"] {
+        let text = form_value(pairs, field).trim()
+        limits.push(if text.is_empty() { 0u64 } else {
+            std.num.parse_u64(text) catch { _ => return .Err("Enter each limit as a whole number, or leave it blank for no limit.") }
+        })
+    }
+    policy.requests_per_minute = limits[0]
+    policy.max_concurrent = limits[1]
+    policy.quota = radyard.app.api.v1.GatewayQuota { requests_per_day: limits[2], tokens_per_day: limits[3] }
+    .Ok(policy)
+}
+
+pub fn render_key(context: PageContext, address: str, issued: radyard.app.api.v1.GatewayIssuedApiKey) -> http.Response {
     let b = html.Buffer.with_capacity(512)
-    b.raw_trusted("<section class=\"panel\"><h1>Application connected</h1><p>Copy this key now. To revoke it, use key ID ")
+    b.raw_trusted("<section class=\"panel\"><h1>API key created</h1><p>Copy this key now. To revoke it, use key ID ")
     b.text(std.text.show(issued.key.id))
     b.raw_trusted(".</p><label class=\"copy-field\">Your API key<input readonly autocomplete=\"off\"")
     let _ = b.attr("value", issued.raw_key)
-    b.raw_trusted("></label><a class=\"button\" href=\"/playground\">Open playground</a> <a class=\"button\" href=\"/connect\">Back to API keys</a></section>")
-    render_page(200, context, "/connect", "Application connected", b.finish())
+    b.raw_trusted("></label><label class=\"copy-field\">Base URL<input readonly")
+    let _ = b.attr("value", "${address}/v1")
+    b.raw_trusted("></label><p>Test it from a terminal:</p><pre>")
+    b.text("curl ${address}/v1/models -H \"Authorization: Bearer ${issued.raw_key}\"")
+    b.raw_trusted("</pre><a class=\"button\" href=\"/playground\">Open playground</a> <a class=\"button\" href=\"/connect\">Back to API keys</a></section>")
+    render_page(200, context, "/connect", "API key created", b.finish())
 }
 
 @derive(std.Json)

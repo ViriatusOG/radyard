@@ -12,24 +12,39 @@ priv struct Accounts {
 @derive(std.Json)
 priv struct WorkspaceRoot { user_id: u64, path: str }
 
-pub service AccountStore {
+pub shareable service AccountStore {
     fn initial() -> State
     fn persistence() -> radyard.auth.api.v1.PersistenceStatus
     fn save(state: State) fails { radyard.auth.api.v1.AuthError }
+    /// Takes a password reset left by `reset_offline`, at most once.
+    fn take_reset() -> Option<PasswordReset>
 }
+
+@derive(std.Json)
+priv struct PasswordReset { user_id: u64, password_hash: str }
 
 priv layer VolatileAccounts: AccountStore {
     fn initial() -> State { empty_state() }
     fn persistence() -> radyard.auth.api.v1.PersistenceStatus { .Unsupported }
     fn save(state: State) fails { radyard.auth.api.v1.AuthError } {}
+    fn take_reset() -> Option<PasswordReset> { .None }
 }
 
 priv fn load_accounts(path: str) -> State needs { std.sys.Fs } fails { radyard.auth.api.v1.AuthError } {
     let exists = std.sys.Fs.exists(path) catch { _ => fail .StorageFailed }
     if !exists { return empty_state() }
     let bytes = std.sys.Fs.read(path) catch { _ => fail .StorageFailed }
+    parse_accounts(bytes.view_of())?
+}
+
+/// Whether the text is an accounts file that Radyard would start with.
+pub fn accounts_readable(text: str) -> bool {
+    try { let _ = parse_accounts(std.bytes.of_str(text).view_of())?; true } catch { _ => false }
+}
+
+priv fn parse_accounts(bytes: [u8]) -> State fails { radyard.auth.api.v1.AuthError } {
     let state = empty_state()
-    let accounts: Accounts = std.json.decode_bytes(bytes.view_of()) catch { _ => fail .StorageFailed }
+    let accounts: Accounts = std.json.decode_bytes(bytes) catch { _ => fail .StorageFailed }
     if accounts.version != 1u64 { fail radyard.auth.api.v1.AuthError.StorageFailed }
     state.roots = accounts.roots.clone()
     state.next_id = accounts.next_id
@@ -67,4 +82,39 @@ pub layer FileAccounts(path: str): AccountStore needs { std.sys.Fs } fails { rad
         std.sys.Fs.write(temp, std.bytes.of_str(std.json.encode(data))) catch { _ => fail .StorageFailed }
         std.sys.Fs.rename(temp, path) catch { _ => fail .StorageFailed }
     }
+    fn take_reset() -> Option<PasswordReset> {
+        let pending = "${path}.reset"
+        if !(std.sys.Fs.exists(pending) catch { _ => false }) { return .None }
+        let bytes = std.sys.Fs.read(pending) catch { _ => return .None }
+        // Remove it first. A reset that stayed behind would undo later password changes.
+        std.sys.Fs.remove(pending) catch { _ => return .None }
+        try { .Some(std.json.decode_bytes<PasswordReset>(bytes.view_of())?) } catch { _ => .None }
+    }
+}
+
+/// The active account names in an accounts file, administrators first.
+pub fn account_names(path: str) -> Vec<str> needs { std.sys.Fs } fails { radyard.auth.api.v1.AuthError } {
+    let state = load_accounts(path)?
+    let names: Vec<str> = []
+    for user in state.users { if user.role is .Admin { names.push("${user.username} (administrator)") } }
+    for user in state.users { if !(user.role is .Admin) { names.push(user.username.clone()) } }
+    names
+}
+
+/// Sets a new random password for someone who can already write the data directory, and returns it.
+/// It works while the server runs: the server applies the reset at the next login.
+pub fn reset_offline(path: str, username: str) -> str
+    needs { std.sys.Fs, std.sys.Random, radyard.auth.api.v1.PasswordService }
+    fails { radyard.auth.api.v1.AuthError }
+{
+    let state = load_accounts(path)?
+    let .Some(index) = find_user_by_name(state, username) else { fail radyard.auth.api.v1.AuthError.NotFound }
+    let password = random_text(15u64)?
+    let salt = random_text(16u64)?
+    let reset = PasswordReset {
+        user_id: state.users[index].id,
+        password_hash: radyard.auth.api.v1.PasswordService.hash(password, salt)?,
+    }
+    std.sys.Fs.write("${path}.reset", std.bytes.of_str(std.json.encode(reset))) catch { _ => fail .StorageFailed }
+    password
 }

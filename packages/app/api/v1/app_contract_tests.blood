@@ -196,6 +196,7 @@ layer ContractProbe: AppApi {
     fn clone_preset(source_model: str, source_name: str, target_model: str, target_name: str) -> Preset fails { PresetError } {
         probe_preset(target_model, target_name)
     }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> Preset fails { PresetError } { probe_preset(model, name) }
     fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError } {
         [PresetVersion { version: 1u64, settings: default_preset_settings(), raw_yaml: "models: {}\n".clone(), source: .Generated }]
     }
@@ -248,6 +249,8 @@ layer ContractProbe: AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { AuthError } { "{}".clone() }
     fn host_cpu(token: str) -> str fails { AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { AuthError } { fail .Forbidden }
+    fn create_backup(token: str, password: str) -> str fails { AuthError } { "{}".clone() }
+    fn remove_host_file(token: str, id: str, finished: bool) -> FileRemoval fails { AuthError } { .Removed }
     fn host_space(token: str) -> Option<u64> { .None }
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError } { fail .Forbidden }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { AuthError } { fail .Forbidden }
@@ -257,11 +260,9 @@ layer ContractProbe: AppApi {
     fn harness_adapters() -> Vec<HarnessAdapterManifest> { [] }
     fn members(token: str) -> Vec<Member> fails { AuthError } { [] }
     fn change_access(token: str, change: AccessChange) fails { AuthError } { fail .Forbidden }
+    fn change_password(token: str, current: str, password: str) fails { AuthError } {}
     fn workspace_root(token: str, id: u64) -> str fails { AuthError } { "".clone() }
     fn setup_status() -> SetupState { .Required }
-    fn begin_setup() -> SetupResult fails { AuthError } {
-        SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
-    }
     fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError } { probe_login() }
     fn login(username: str, password: str) -> LoginResult fails { AuthError } { probe_login() }
     fn logout(session_token: str) fails { AuthError } {}
@@ -278,6 +279,7 @@ layer ContractProbe: AppApi {
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization {
         Authorization { allowed: true, reason: .Allowed }
     }
+    fn authorize_any(session_token: str, permission: Permission) -> bool { true }
     fn control_model(session_token: str, model: str, command: ModelCommand) -> str fails { ControlError } { "Simulated" }
     fn dashboard_view() -> ViewModel { probe_view("dashboard") }
     fn models_view() -> ViewModel { probe_view("models") }
@@ -307,6 +309,9 @@ layer ContractProbe: AppApi {
     fn connect_gateway_app(request: GatewayConnectAppRequest) -> GatewayConnectAppResult fails { GatewayError } {
         fail GatewayError.Unsupported
     }
+    fn gateway_models(raw_key: str) -> Vec<str> fails { GatewayError } { fail GatewayError.Unsupported }
+    fn open_gateway_request(request: GatewayProxyRequest) -> str fails { GatewayError } { fail GatewayError.Unsupported }
+    fn close_gateway_request(request_id: str, reply: GatewayReplyUsage) {}
     fn proxy_gateway(request: GatewayProxyRequest) -> GatewayProxyResponse fails { GatewayError } { fail GatewayError.Unsupported }
     fn next_gateway_chunk(request_id: str) -> Option<GatewayProxyChunk> fails { GatewayError } { fail GatewayError.Unsupported }
     fn finish_gateway(request_id: str) fails { GatewayError } { fail GatewayError.Unsupported }

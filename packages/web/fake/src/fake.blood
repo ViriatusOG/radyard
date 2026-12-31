@@ -201,6 +201,7 @@ priv fn fake_gateway_key() -> radyard.app.api.v1.GatewayApiKey {
         app_name: "probe-app".clone()
         created_at_ns: 1i64
         revoked_at_ns: .None
+        expired: false
         policy: radyard.app.api.v1.default_gateway_api_key_policy()
     }
 }
@@ -368,6 +369,34 @@ priv fn fake_simulated_view(title: str) -> radyard.app.api.v1.ViewModel {
     }
 }
 
+priv fn fake_authorize(session_token: str, permission: radyard.app.api.v1.Permission, model: Option<str>) -> radyard.app.api.v1.Authorization {
+    if session_token != "session-probe" && session_token != "viewer-session" {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .NoSession }
+    } else if session_token == "viewer-session" && permission is .ManageUsers {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageRestores {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageModels {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManagePresets {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && (permission is .ManagePlugins || permission is .ViewEngineLogs) {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageUpdates {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageHarnesses {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageBenchmarks {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .UseHarnesses {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .UseModels {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else {
+        radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
+    }
+}
+
 /// Configurable app fake for route tests. `setup_required` selects the first-run
 /// flow; the viewer session is denied ManageUsers to exercise server authorization.
 pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
@@ -452,6 +481,10 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn clone_preset(source_model: str, source_name: str, target_model: str, target_name: str) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
         fake_preset(target_model, target_name)
     }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> radyard.app.api.v1.Preset fails { radyard.app.api.v1.PresetError } {
+        if name != "probe" { fail radyard.app.api.v1.PresetError.NotFound }
+        fake_preset(model, name)
+    }
     fn history_preset(model: str, name: str) -> Vec<radyard.app.api.v1.PresetVersion> fails { radyard.app.api.v1.PresetError } {
         [radyard.app.api.v1.PresetVersion { version: 1u64, settings: radyard.app.api.v1.default_preset_settings(), raw_yaml: "models: {}\n".clone(), source: .Generated }]
     }
@@ -515,6 +548,13 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { radyard.app.api.v1.AuthError } { "{}".clone() }
     fn host_cpu(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn host_library(token: str) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn create_backup(token: str, password: str) -> str fails { radyard.app.api.v1.AuthError } {
+        if password != "right-password" { fail .InvalidCredentials }
+        "{\"kind\":\"radyard-backup\"}".clone()
+    }
+    fn remove_host_file(token: str, id: str, finished: bool) -> radyard.app.api.v1.FileRemoval fails { radyard.app.api.v1.AuthError } {
+        match id { "used" => .UsedByPreset("probe".clone()), "loaded" => .UsedByEngine, _ => .Removed }
+    }
     fn host_space(token: str) -> Option<u64> { .None }
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
     fn deploy_saved(token: str, model: str, name: str, version: u64, expected: str, load: bool) -> str fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
@@ -523,18 +563,19 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn access_log(token: str) -> Vec<radyard.app.api.v1.ViewRow> fails { radyard.app.api.v1.AuthError } { [] }
     fn harness_adapters() -> Vec<radyard.app.api.v1.HarnessAdapterManifest> { [] }
     fn members(token: str) -> Vec<radyard.app.api.v1.Member> fails { radyard.app.api.v1.AuthError } { [] }
-    fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } {
+        if !(change is .Grant(_, _, _)) { fail .Forbidden }
+    }
+    fn change_password(token: str, current: str, password: str) fails { radyard.app.api.v1.AuthError } {
+        if current != "password" { fail radyard.app.api.v1.AuthError.InvalidCredentials }
+    }
     fn workspace_root(token: str, id: u64) -> str fails { radyard.app.api.v1.AuthError } { "".clone() }
     fn setup_status() -> radyard.app.api.v1.SetupState {
         if setup_required { .Required } else { .Complete }
     }
-    fn begin_setup() -> radyard.app.api.v1.SetupResult fails { radyard.app.api.v1.AuthError } {
-        if !setup_required { fail radyard.app.api.v1.AuthError.SetupComplete }
-        radyard.app.api.v1.SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
-    }
     fn complete_setup(request: radyard.app.api.v1.SetupCompletion) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
         if !setup_required { fail radyard.app.api.v1.AuthError.SetupComplete }
-        if request.setup_token != "setup-probe" { fail radyard.app.api.v1.AuthError.InvalidInput }
+        if request.setup_token != "setup-probe" { fail radyard.app.api.v1.AuthError.InvalidSession }
         fake_login()
     }
     fn login(username: str, password: str) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
@@ -556,32 +597,11 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn verify_csrf(session_token: str, csrf_token: str) -> bool {
         if session_token == "session-probe" { csrf_token == "csrf-probe" } else if session_token == "viewer-session" { csrf_token == "viewer-csrf" } else { false }
     }
+    fn authorize_any(session_token: str, permission: radyard.app.api.v1.Permission) -> bool {
+        fake_authorize(session_token, permission, .Some("model-a")).allowed
+    }
     fn authorize(session_token: str, permission: radyard.app.api.v1.Permission, model: Option<str>) -> radyard.app.api.v1.Authorization {
-        if session_token != "session-probe" && session_token != "viewer-session" {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .NoSession }
-        } else if session_token == "viewer-session" && permission is .ManageUsers {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageRestores {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageModels {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManagePresets {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && (permission is .ManagePlugins || permission is .ViewEngineLogs) {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageUpdates {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageHarnesses {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageBenchmarks {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .UseHarnesses {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .UseModels {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else {
-            radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
-        }
+        fake_authorize(session_token, permission, model)
     }
     fn control_model(session_token: str, model: str, command: radyard.app.api.v1.ModelCommand) -> str fails { radyard.app.api.v1.ControlError } {
         if model.is_empty() { fail radyard.app.api.v1.ControlError.InvalidModel }
@@ -610,6 +630,12 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn connect_gateway_app(request: radyard.app.api.v1.GatewayConnectAppRequest) -> radyard.app.api.v1.GatewayConnectAppResult fails { radyard.app.api.v1.GatewayError } {
         fake_gateway_connect_result()
     }
+    fn gateway_models(raw_key: str) -> Vec<str> fails { radyard.app.api.v1.GatewayError } { ["demo"] }
+    fn open_gateway_request(request: radyard.app.api.v1.GatewayProxyRequest) -> str fails { radyard.app.api.v1.GatewayError } {
+        if request.model != .Some("demo") { fail radyard.app.api.v1.GatewayError.Forbidden }
+        "http://127.0.0.1:1${request.path}"
+    }
+    fn close_gateway_request(request_id: str, reply: radyard.app.api.v1.GatewayReplyUsage) {}
     fn proxy_gateway(request: radyard.app.api.v1.GatewayProxyRequest) -> radyard.app.api.v1.GatewayProxyResponse fails { radyard.app.api.v1.GatewayError } {
         radyard.app.api.v1.GatewayProxyResponse {
             status: 200u16

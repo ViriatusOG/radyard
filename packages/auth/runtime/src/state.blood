@@ -1,7 +1,9 @@
 namespace radyard.auth.runtime
 
 priv const SESSION_TTL_NS: i64 = 28_800_000_000_000i64
-priv const SETUP_TTL_NS: i64 = 900_000_000_000i64
+// The token is only shown on the server console, and a restart replaces it.
+priv const SETUP_TTL_NS: i64 = 86_400_000_000_000i64
+pub const MIN_PASSWORD_BYTES: u64 = 12u64
 priv const LOGIN_WINDOW_NS: i64 = 900_000_000_000i64
 priv const MAX_LOGIN_FAILURES: u64 = 5u64
 
@@ -395,6 +397,39 @@ priv fn revoke_sessions_for_user(mut state: State, user_id: u64, at_ns: i64) {
             state.sessions[i].revoked_at_ns = .Some(at_ns)
         }
     }
+}
+
+priv fn remove_user(mut state: State, user_id: u64) {
+    let users: Vec<UserRecord> = []
+    for user in state.users { if user.id != user_id { users.push(user.clone()) } }
+    let grants: Vec<GrantRecord> = []
+    for grant in state.grants { if grant.user_id != user_id { grants.push(grant.clone()) } }
+    let roots: Vec<WorkspaceRoot> = []
+    for root in state.roots { if root.user_id != user_id { roots.push(root.clone()) } }
+    let sessions: Vec<SessionRecord> = []
+    for session in state.sessions { if session.user_id != user_id { sessions.push(session.clone()) } }
+    state.users = users
+    state.grants = grants
+    state.roots = roots
+    state.sessions = sessions
+}
+
+/// Checks the caller's own password. The caller keeps the state lock, so guesses run one at a time.
+priv fn check_own_password(mut state: State, actor: Actor, password: str, at_ns: i64)
+    needs { radyard.auth.api.v1.PasswordService } fails { radyard.auth.api.v1.AuthError }
+{
+    let user: UserRecord = state.users[actor.user_index].clone()
+    if is_rate_limited(state, user.username, at_ns) { fail radyard.auth.api.v1.AuthError.RateLimited }
+    if !radyard.auth.api.v1.PasswordService.verify(user.password_hash, password)? {
+        note_login_failure(mut state, user.username, at_ns)
+        fail radyard.auth.api.v1.AuthError.InvalidCredentials
+    }
+    clear_login_failures(mut state, user.username, at_ns)
+}
+
+priv fn setup_token_valid(state: State, token: str, at_ns: i64) -> bool {
+    let .Some(index) = find_setup_by_hash(state, token_hash(token)) else { return false }
+    state.setup_tokens[index].consumed_at_ns is .None && state.setup_tokens[index].expires_at_ns > at_ns
 }
 
 priv fn active_admin_count(state: State, exclude_user_id: u64) -> u64 {

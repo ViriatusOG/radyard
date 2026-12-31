@@ -56,7 +56,52 @@ priv fn free_space(mut b: html.Buffer, context: PageContext) needs { radyard.app
     }
 }
 
-priv fn ready_row(mut b: html.Buffer, file: str, repo: str, size: u64, path: str) {
+/// A button that cancels a download or deletes a file, after asking.
+priv fn file_action(mut b: html.Buffer, context: PageContext, id: str, op: str, label: str, file: str, question: str) {
+    b.raw_trusted("<form method='post' action='/models/files'>")
+    push_hidden_csrf(mut b, context.csrf_token)
+    host_input(mut b, "id", id)
+    b.raw_trusted("<button name='op'")
+    let _ = b.attr("value", op)
+    let _ = b.attr("aria-label", "${label} ${file}")
+    if !question.is_empty() { let _ = b.attr("data-confirm", question) }
+    b.raw_trusted(">")
+    b.text(label)
+    b.raw_trusted("</button></form>")
+}
+
+priv fn handle_file_removal(req: http.Request) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let context = match authorize_request(req, .ManageModels) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    let pairs = form_pairs(req)
+    let back: str = "/models?tab=library"
+    let title: str = "Nothing was removed"
+    if !session_csrf_ok(req, context, pairs) { return settings_result(403, context, title, "This page was out of date. Try again.", back, "Back to library") }
+    let op = form_value(pairs, "op")
+    if op != "cancel" && op != "delete" { return settings_result(400, context, title, "Choose a file in the library.", back, "Back to library") }
+    let result = radyard.app.api.v1.AppApi.remove_host_file(context.session_token, form_value(pairs, "id"), op == "delete") catch {
+        error => {
+            let detail: str = match error {
+                .NotFound => "That file is not in the library any more.",
+                .Forbidden => "Only an administrator can remove files that needed the server’s Hugging Face token.",
+                .Busy => "A preset is being activated. Wait for it to finish, then try again.",
+                _ => "Radyard could not remove the file. Check the server log.",
+            }
+            return settings_result(409, context, title, detail, back, "Back to library")
+        },
+    }
+    match result {
+        .Removed => redirect(back),
+        .Finished => settings_result(409, context, title, "The download had already finished. Delete it under Ready to use if you don’t want it.", back, "Back to library"),
+        .UsedByPreset(name) => settings_result(409, context, title, "The preset ${name} uses this file. Delete the preset first, or choose another model for it.", back, "Back to library"),
+        .UsedByEngine => settings_result(409, context, title, "Radiance is set up to use this file. Load a different preset first.", back, "Back to library"),
+    }
+}
+
+/// Writes one finished file and leaves its actions open for more buttons.
+priv fn ready_row(mut b: html.Buffer, file: str, repo: str, size: u64, path: str, edit: bool) {
     b.raw_trusted("<tr><th scope='row'><strong>")
     b.text(file)
     b.raw_trusted("</strong><small>")
@@ -65,14 +110,17 @@ priv fn ready_row(mut b: html.Buffer, file: str, repo: str, size: u64, path: str
     b.text(if path.ends_with(".rad") { "RAD" } else if path.ends_with(".gguf") { "GGUF" } else { "Other" })
     b.raw_trusted("</td><td class='num'>")
     b.text(bytes_label(size))
-    b.raw_trusted("</td><td><a class='button' href='/presets'")
+    b.raw_trusted("</td><td><div class='row-actions'>")
+    if !edit { return }
+    b.raw_trusted("<a class='button' href='/presets'")
     let _ = b.attr("data-select", path)
-    b.raw_trusted(">New preset</a></td></tr>")
+    b.raw_trusted(">New preset</a>")
 }
 
 priv fn library(mut b: html.Buffer, context: PageContext, manage: bool) needs { radyard.app.api.v1.AppApi } {
     let hosted = hosted_files(context)
     let jobs = radyard.app.api.v1.AppApi.list_model_downloads()
+    let edit = may(context, .ManagePresets)
     b.raw_trusted("<div id='library'>")
     free_space(mut b, context)
     b.raw_trusted("<p class='muted' id='download-live-status' role='status'></p>")
@@ -90,10 +138,12 @@ priv fn library(mut b: html.Buffer, context: PageContext, manage: bool) needs { 
         let file = if job.file.is_empty() { job.name.clone() } else { job.file.clone() }
         open_download(mut b, "host-${id}", file, job.repo, job.status, job.received, job.size)
         let allowed = manage && !job.commit.is_empty() && (job.mode != "authenticated" || context.role == "Admin")
-        if job.status.starts_with("Failed") && allowed {
+        b.raw_trusted("<div class='row-actions'>")
+        if allowed && job.status.starts_with("Failed") {
             download_form(mut b, context, job.repo, job.commit, job.file, job.mode == "authenticated", "Retry")
-        }
-        b.raw_trusted("</div>")
+            file_action(mut b, context, job.id, "cancel", "Remove", file, "")
+        } else if allowed { file_action(mut b, context, job.id, "cancel", "Cancel", file, "Cancel this download? What has arrived so far is deleted.") }
+        b.raw_trusted("</div></div>")
     }
     for job in jobs {
         let status: str = match job.status {
@@ -118,9 +168,17 @@ priv fn library(mut b: html.Buffer, context: PageContext, manage: bool) needs { 
         b.raw_trusted("<div class='table-wrap'><table class='list'><thead><tr><th>File</th><th>Format</th><th class='num'>Size</th><th></th></tr></thead><tbody>")
         for job in hosted {
             if job.path.is_empty() { continue }
-            ready_row(mut b, if job.file.is_empty() { job.name.clone() } else { job.file.clone() }, job.repo, job.size, job.path)
+            let file = if job.file.is_empty() { job.name.clone() } else { job.file.clone() }
+            ready_row(mut b, file, job.repo, job.size, job.path, edit)
+            if manage && !job.id.is_empty() && (job.mode != "authenticated" || context.role == "Admin") {
+                file_action(mut b, context, job.id, "delete", "Delete", file, "Delete ${file} from this server? You would have to download it again.")
+            }
+            b.raw_trusted("</div></td></tr>")
         }
-        for item in stored { ready_row(mut b, item.file_path, item.repo_id, item.size_on_disk_bytes, item.path) }
+        for item in stored {
+            ready_row(mut b, item.file_path, item.repo_id, item.size_on_disk_bytes, item.path, edit)
+            b.raw_trusted("</div></td></tr>")
+        }
         b.raw_trusted("</tbody></table></div>")
     }
     b.raw_trusted("</div></div>")

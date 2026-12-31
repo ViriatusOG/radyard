@@ -82,7 +82,7 @@ pub fn app_playground_response(
 
 /// Keys contain 32 random bytes. Retain only a digest for lookup in the volatile gateway.
 pub layer ChatGateway: radyard.gateway.api.v1.ApiKeyHashService, radyard.gateway.api.v1.GatewayTransport
-    needs { http.Client, std.sys.Env } {
+    needs { http.Client, Settings } {
     fn hash(api_key: str) -> str fails { radyard.gateway.api.v1.GatewayError } {
         let bytes = std.bytes.of_str(api_key)
         std.enc.hex_str(std.hash.blake3(bytes.view_of()))

@@ -1,7 +1,7 @@
 namespace radyard.gateway.fake
 
 /// Test controls for the deterministic transport. No socket, clock, GPU, or internet is required.
-pub service FakeGatewayControl {
+pub shareable service FakeGatewayControl {
     fn set_response(response: radyard.gateway.api.v1.ProxyResponse)
     fn set_next(chunks: Vec<radyard.gateway.api.v1.ProxyChunk>)
     fn set_failure(error: Option<radyard.gateway.api.v1.GatewayError>)

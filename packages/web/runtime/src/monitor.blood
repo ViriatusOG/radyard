@@ -32,7 +32,7 @@ priv fn model_monitor(req: http.Request) -> http.Response needs { radyard.app.ap
             b.text(model_place(item, fleet.devices))
             b.raw_trusted("</p></div><div class='row-actions'>")
             live_controls(mut b)
-            if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, .None).allowed {
+            if radyard.app.api.v1.AppApi.authorize(context.session_token, .ManagePresets, target).allowed {
                 b.raw_trusted("<a class='button' href='/presets'")
                 let _ = b.attr("data-select", model)
                 b.raw_trusted(">Edit preset</a>")

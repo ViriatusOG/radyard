@@ -33,7 +33,7 @@ Native SQLite restore is a second, explicit opt-in: set `RADYARD_RESTORE_SQLITE=
 `RADYARD_RESTORE_DURABLE=1`. Configure the dedicated pool with `RADYARD_RESTORE_SQLITE_DATABASE` and
 the distinct saved standalone image source with `RADYARD_RESTORE_SAVED_IMAGE`; defaults are below
 `RADYARD_DATA_DIR`, and identical paths are rejected before journal initialization. The native branch
-composes a file-backed `sql.sqlite.Open` pool and `SqliteOnlineBackup`, while participant and health-gate
+composes `SqliteOnlineBackup(path)`, which opens the database for each operation, while participant and health-gate
 adapters remain unsupported. Restore uses the connection-replacing `restore_bytes` path and an
 `integrity_check`; configured WAL readers return `BackupError.Busy`. The real lockfile and adapter
 source must pin Blood commit `503fdf0a4da293164a253af5737c35bdd399e58b`.

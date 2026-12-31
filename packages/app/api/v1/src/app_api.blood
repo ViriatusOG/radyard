@@ -27,6 +27,8 @@ pub enum AuthError {
     RandomFailed
     StorageFailed
     RateLimited
+    /// Another request is already doing work that cannot overlap.
+    Busy
 }
 
 /// Restore persistence is part of the web-facing contract so a volatile or
@@ -96,12 +98,6 @@ pub struct User {
     pub role: Role
     pub active: bool
     pub created_at_ns: i64
-}
-
-@derive(Eq, Show)
-pub struct SetupResult {
-    pub setup_token: str
-    pub expires_at_ns: i64
 }
 
 @derive(Eq, Show)
@@ -310,13 +306,24 @@ pub struct LogPage {
     pub problem: str = ""
 }
 
-pub struct AccessGrant { pub id: u64, pub label: str }
+/// `model == None` covers every model.
+pub struct AccessGrant { pub id: u64, pub permission: Permission, pub model: Option<str> }
 pub struct Member {
     pub user: User
     pub sessions: u64
-    pub inherited: Vec<str>
+    /// What the role already allows.
+    pub inherited: Vec<Permission>
     pub grants: Vec<AccessGrant>
     pub root: str
+}
+
+pub enum FileRemoval {
+    Removed
+    /// The download ended before it could be cancelled.
+    Finished
+    UsedByPreset(str)
+    /// Radiance is set up to serve this file.
+    UsedByEngine
 }
 
 pub enum AccessChange {
@@ -327,9 +334,11 @@ pub enum AccessChange {
     Revoke(u64)
     Root(u64, str)
     EndSessions(u64)
+    ResetPassword(u64, str)
+    Delete(u64)
 }
 
-pub service AppApi {
+pub shareable service AppApi {
     fn dashboard() -> OperationStatus
     fn models() -> OperationStatus
     fn presets() -> OperationStatus
@@ -414,6 +423,13 @@ pub service AppApi {
         policy: GatewayApiKeyPolicy,
     ) -> GatewayApiKey fails { GatewayError }
     fn connect_gateway_app(request: GatewayConnectAppRequest) -> GatewayConnectAppResult fails { GatewayError }
+    /// Models an outside app may use: those the key covers and its owner still has access to.
+    fn gateway_models(raw_key: str) -> Vec<str> fails { GatewayError }
+    /// Checks an outside app's request and returns the engine address to send it to. The web module
+    /// carries the reply so that it can stream, then calls `close_gateway_request` exactly once.
+    fn open_gateway_request(request: GatewayProxyRequest) -> str fails { GatewayError }
+    /// Only takes a short lock, so the network thread may call it.
+    fn close_gateway_request(request_id: str, reply: GatewayReplyUsage)
     fn proxy_gateway(request: GatewayProxyRequest) -> GatewayProxyResponse fails { GatewayError }
     fn next_gateway_chunk(request_id: str) -> Option<GatewayProxyChunk> fails { GatewayError }
     fn finish_gateway(request_id: str) fails { GatewayError }
@@ -556,6 +572,11 @@ pub service AppApi {
     fn system_inventory(token: str, check: bool) -> str fails { AuthError }
     fn host_cpu(token: str) -> str fails { AuthError }
     fn host_library(token: str) -> str fails { AuthError }
+    /// Accounts, presets and API keys as one file. The administrator confirms their own password,
+    /// because the file holds every password hash.
+    fn create_backup(token: str, password: str) -> str fails { AuthError }
+    /// Cancels a download, or deletes a downloaded file when `finished`.
+    fn remove_host_file(token: str, id: str, finished: bool) -> FileRemoval fails { AuthError }
     /// Free bytes where downloads are stored, or none when the host helper is absent.
     fn host_space(token: str) -> Option<u64>
     fn queue_public(token: str, repo: str, commit: str, file: str, authenticated: bool) -> str fails { AuthError }
@@ -566,15 +587,17 @@ pub service AppApi {
     fn harness_adapters() -> Vec<HarnessAdapterManifest>
     fn members(token: str) -> Vec<Member> fails { AuthError }
     fn change_access(token: str, change: AccessChange) fails { AuthError }
+    fn change_password(token: str, current: str, password: str) fails { AuthError }
     fn workspace_root(token: str, id: u64) -> str fails { AuthError }
     fn setup_status() -> SetupState
-    fn begin_setup() -> SetupResult fails { AuthError }
     fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError }
     fn login(username: str, password: str) -> LoginResult fails { AuthError }
     fn logout(session_token: str) fails { AuthError }
     fn resolve_session(session_token: str) -> SessionInfo fails { AuthError }
     fn verify_csrf(session_token: str, csrf_token: str) -> bool
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
+    /// Whether the permission is held for at least one model.
+    fn authorize_any(session_token: str, permission: Permission) -> bool
 
     // Presentation use cases. The dashboard combines engine and monitor services;
     // Phase 6 views expose the composed gateway, plugin, and update statuses.
@@ -649,6 +672,7 @@ pub service AppApi {
         target_model: str,
         target_name: str,
     ) -> Preset fails { PresetError }
+    fn delete_preset(model: str, name: str, expected_version: u64) -> Preset fails { PresetError }
     fn history_preset(model: str, name: str) -> Vec<PresetVersion> fails { PresetError }
     fn compare_presets(
         source_model: str,

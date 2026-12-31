@@ -12,13 +12,15 @@ Four primary destinations now cover Overview, Models, Playground and Settings. T
 
 Account records include optional workspace roots. Existing account files without roots remain readable. Preset snapshots include edit history and are written separately in the private data directory. Both stores write a temporary file and rename it. One server must own each data directory. Account sessions, access events and gateway usage counters remain process-local. Gateway key hashes, policies and revocations persist in the private data directory.
 
+The same directory holds two short-lived files. `accounts.json.reset` comes from `reset-password` and is applied at the next sign-in. `restore-pending.json` comes from `restore-backup` and is applied before anything loads at the next start, because a running server keeps this data in memory and would write over it.
+
 Public repository search was exercised against Hugging Face. Runtime counters come from Radiance 2.14 fleet and model statistics. Chrome exercises the local gateway, simulated engine responses, settings, harness selection, saved presets, benchmark timing and narrow layouts. The standard browser suite uses offline Hub mode.
 
 Engine logs use an optional stdin collector with segmented storage. The UI supports permissioned viewing, search, clipboard excerpts and admin retention. The preset editor can check standalone candidates with Radiance. The benchmark UI can sweep concurrency against the running model and export measurements.
 
 The optional [Linux host integration](HOST.md) adds digest-verified public single-file downloads, a managed fleet diff and rollback, sequential preset benchmarks, engine process CPU and RSS, and isolated one-shot tasks. The isolated bridge uses a static Go helper. Native checks used Radiance v2.14.0 commit 9de96b5faed138c869a36611e8f269d229454c4c, HIP 7.15.0-0000000, a Radeon RX 9070 XT and two Radeon AI PRO R9700 boards. All three ran a checked HIP kernel. The worker verified MiniCPM5 2B IQ8R. The browser compared TP1 to TP2 on the R9700s with 96 MiB reserve. Eight simultaneous requests reached decode slots 0 through 7 and all completed. Both harnesses answered through the UI. These are functional checks, not a performance baseline.
 
-Known limits include exact CPU attribution within a shared engine, plugin compatibility across architectures, gated and sharded downloads, streaming external gateway keys, persistent harness sessions and production isolation hardening. Only the specific loaded model and its required kernel and architecture plugins were validated.
+Known limits include exact CPU attribution within a shared engine, plugin compatibility across architectures, gated and sharded downloads, persistent harness sessions and production isolation hardening. Only the specific loaded model and its required kernel and architecture plugins were validated.
 
 ## Repository rules
 

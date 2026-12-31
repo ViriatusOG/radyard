@@ -2,7 +2,7 @@ namespace radyard.presets.fake
 
 /// Test-only controls for the deterministic Radiance adapter. No socket, GPU, clock, or internet
 /// is used, and every call is recorded so validation/restart boundaries can be asserted.
-pub service FakeRadianceControl {
+pub shareable service FakeRadianceControl {
     fn set_command(result: radyard.presets.api.v1.RadianceCheckResult)
     fn set_reload_check(result: radyard.presets.api.v1.RadianceCheckResult)
     fn set_reload_result(result: radyard.presets.api.v1.ApplyResult)

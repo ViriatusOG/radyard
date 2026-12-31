@@ -236,31 +236,31 @@ pub struct HealthReport {
 }
 
 /// Individual participant contract. The composition root aggregates participants in a registry.
-pub service SnapshotParticipant {
+pub shareable service SnapshotParticipant {
     fn capture(snapshot_id: u64) -> SnapshotFragment fails { RestoreError }
     fn restore(snapshot_id: u64, fragment: SnapshotFragment) fails { RestoreError }
     fn validate(snapshot_id: u64, fragment: SnapshotFragment) fails { RestoreError }
 }
 
 /// Composite participant boundary used by restore; providers depend on this API, never runtime.
-pub service SnapshotParticipantRegistry {
+pub shareable service SnapshotParticipantRegistry {
     fn capture(snapshot_id: u64) -> Vec<SnapshotFragment> fails { RestoreError }
     fn restore(snapshot_id: u64, fragments: Vec<SnapshotFragment>) fails { RestoreError }
     fn validate(snapshot_id: u64, fragments: Vec<SnapshotFragment>) fails { RestoreError }
 }
 
-pub service HealthGateParticipant {
+pub shareable service HealthGateParticipant {
     fn check(snapshot_id: u64) -> HealthCheck fails { RestoreError }
 }
 
 /// Composite health-gate boundary. Every check must pass before a restore is committed.
-pub service HealthGateRegistry {
+pub shareable service HealthGateRegistry {
     fn check(snapshot_id: u64) -> Vec<HealthCheck> fails { RestoreError }
 }
 
 /// Online-backup adapter contract. Implementations must not raw-copy a WAL database.
 /// Image paths name saved standalone sources; restore writes to the composed Sqlite pool.
-pub service DatabaseBackup {
+pub shareable service DatabaseBackup {
     fn export_image() -> Vec<u8> fails { BackupError }
     fn write_image(path: str, image: Vec<u8>) fails { BackupError }
     fn verify_image(path: str) fails { BackupError }
@@ -269,14 +269,14 @@ pub service DatabaseBackup {
 }
 
 /// Host artifact boundary used by retention. The fake records deletions without touching disk.
-pub service ArtifactStore {
+pub shareable service ArtifactStore {
     fn delete_snapshot(snapshot_id: u64) fails { RestoreError }
     fn delete_installed_build(path: str) fails { RestoreError }
     fn delete_plugin_file(path: str) fails { RestoreError }
 }
 
 /// Version 1 restore contract. `durable_status` and `migrate` make missing durable adapters explicit.
-pub service RestoreService {
+pub shareable service RestoreService {
     fn status() -> OperationStatus
     fn persistence() -> PersistenceStatus
     fn durable_status() -> OperationStatus
@@ -296,13 +296,13 @@ pub service RestoreService {
 /// Public pre-initialization boundary for durable restore journals. Applications invoke this
 /// before composing DurableRuntime so migration and interrupted-operation recovery happen before
 /// the runtime loads its in-memory state.
-pub service RestoreInitializer {
+pub shareable service RestoreInitializer {
     fn initialize() -> Vec<RestoreOperation> fails { RestoreError }
 }
 
 /// Version 1 portable backup contract. Import registers a snapshot; the existing
 /// `RestoreService.restore(snapshot_id)` performs the validated restore/rollback workflow.
-pub service BackupService {
+pub shareable service BackupService {
     fn export_backup(snapshot_id: u64) -> BackupExport fails { RestoreError }
     fn inspect_backup(bytes: [u8]) -> BackupMetadata fails { RestoreError }
     fn import_backup(request: BackupImportRequest) -> BackupImportResult fails { RestoreError }

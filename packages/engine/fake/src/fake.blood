@@ -1,7 +1,7 @@
 namespace radyard.engine.fake
 
 /// Test-only controls for the fake Radiance server. No socket, GPU, clock, or internet is needed.
-pub service FakeRadianceControl {
+pub shareable service FakeRadianceControl {
     fn configure(api_key: Option<str>, remote_dashboard: bool, healthy: bool)
     fn set_fleet(fleet: radyard.engine.internal.WireFleet)
     fn set_reload(refusal: str, path: str)
@@ -10,7 +10,7 @@ pub service FakeRadianceControl {
     fn requests() -> Vec<radyard.engine.api.v1.RadianceRequest>
 }
 
-pub service FakeInventoryControl {
+pub shareable service FakeInventoryControl {
     fn set_cards(cards: Vec<radyard.engine.api.v1.GpuCard>)
     fn set_count(count: u64)
 }

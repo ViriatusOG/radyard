@@ -6,6 +6,7 @@ const { mkdtemp, rm, readFile, writeFile } = require('node:fs/promises')
 const { createServer } = require('node:http')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
+const { watchConsole } = require('./support')
 
 test('first run, model controls, navigation, restart and logout', async ({ page }) => {
   page.setDefaultTimeout(5000)
@@ -74,9 +75,10 @@ case "$1" in
 esac
 `, {mode: 0o700})
   let child
+  let setupCode
   async function start() {
     child = spawn(binary, [], {
-      stdio: 'inherit',
+      stdio: ['ignore', 'inherit', 'pipe'],
       env: {
         PATH: process.env.PATH,
         RADYARD_HOST_BIN: hostHelper,
@@ -92,6 +94,7 @@ esac
         RADIANCE_URL: 'http://' + host + ':' + engine.address().port
       }
     })
+    setupCode = watchConsole(child)
     await once(child, 'spawn')
     await expect.poll(async () => {
       if (child.exitCode !== null) throw Error('Server exited during startup')
@@ -109,7 +112,13 @@ esac
   async function signIn(first) {
     await page.locator('[name=username]').fill('local-admin')
     await page.locator('[name=password]').fill(password)
-    if (first) await page.locator('[name=password_confirm]').fill(password)
+    if (first) {
+      await page.locator('[name=password_confirm]').fill(password)
+      // The page must not give away the code that proves who owns the server.
+      await expect(page.getByLabel('Setup code')).toHaveValue('')
+      expect(await page.content()).not.toContain(setupCode())
+      await page.getByLabel('Setup code').fill(setupCode())
+    }
     await page.getByRole('button', { name: 'Continue' }).click()
     await expect(page.locator('.account-menu summary')).toHaveText('local-admin')
   }
@@ -158,7 +167,7 @@ esac
     await page.getByLabel('Username').fill('reviewer')
     await page.getByLabel('Password').fill(randomUUID())
     await page.getByText('Create account').click()
-    await page.getByText('reviewer · Viewer · Active').click()
+    await page.getByText('reviewer · Viewer').click()
     await page.locator('details[open] input[name=root]').fill('/srv/projects/reviewer')
     await page.locator('details[open] button[value=root]').click()
     await expect(page.locator('details[open] input[name=root]')).toHaveValue('/srv/projects/reviewer')
@@ -237,7 +246,7 @@ esac
     await page.goto('/presets')
     await signIn(false)
     await page.goto('/settings/users')
-    await page.getByText('reviewer · Viewer · Active').click()
+    await page.getByText('reviewer · Viewer').click()
     await expect(page.locator('details[open] input[name=root]')).toHaveValue('/srv/projects/reviewer')
     await page.goto('/presets')
     await expect(page.getByRole('button', {name:'Save changes'})).toBeHidden()
