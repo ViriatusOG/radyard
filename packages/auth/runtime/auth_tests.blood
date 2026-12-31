@@ -262,6 +262,7 @@ priv layer ReadOnlyAccounts: AccountStore {
     fn save(state: State) fails { radyard.auth.api.v1.AuthError } {
         fail radyard.auth.api.v1.AuthError.StorageFailed
     }
+    fn take_reset() -> Option<PasswordReset> { .None }
 }
 
 test "failed account write never publishes the new administrator" {
@@ -300,5 +301,103 @@ test "workspace assignments are admin only and reject ambiguous directories" {
         assert radyard.auth.api.v1.AuthService.workspace_root(login.session_token, user.id)? == "/srv/project"
         radyard.auth.api.v1.AuthService.assign_root(admin.session_token, user.id, "")?
         assert radyard.auth.api.v1.AuthService.workspace_root(login.session_token, user.id)?.is_empty()
+    }
+}
+
+priv fn add_user(token: str, name: str, role: radyard.auth.api.v1.Role) -> radyard.auth.api.v1.User
+    needs { radyard.auth.api.v1.AuthService } fails { radyard.auth.api.v1.AuthError }
+{
+    radyard.auth.api.v1.AuthService.create_user(token, radyard.auth.api.v1.CreateUserRequest {
+        username: name.clone(), password: "first-password", role,
+    })?
+}
+
+test "setup only accepts the token from the server" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let setup = radyard.auth.api.v1.AuthService.begin_setup()?
+        let attempt = radyard.auth.api.v1.SetupCompletion { setup_token: "guess", username: "intruder", password: "secret" }
+        let guessed = try { let _ = radyard.auth.api.v1.AuthService.complete_setup(attempt)?; true }
+            catch { radyard.auth.api.v1.AuthError.InvalidSession => false, err => fail err }
+        assert !guessed && radyard.auth.api.v1.AuthService.setup_status() is .Required
+        attempt.setup_token = setup.setup_token.clone()
+        let _ = radyard.auth.api.v1.AuthService.complete_setup(attempt)?
+        assert radyard.auth.api.v1.AuthService.setup_status() is .Complete
+    }
+}
+
+test "administrators reset passwords and members change their own" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let admin = setup_admin()?
+        let member = add_user(admin.session_token, "member", .User)?
+        let login = radyard.auth.api.v1.AuthService.login("member", "first-password")?
+        let denied = try { radyard.auth.api.v1.AuthService.reset_password(login.session_token, admin.user.id, "taken-over-now")?; false }
+            catch { radyard.auth.api.v1.AuthError.Forbidden => true, err => fail err }
+        assert denied
+        let own = try { radyard.auth.api.v1.AuthService.reset_password(admin.session_token, admin.user.id, "without-current")?; false }
+            catch { radyard.auth.api.v1.AuthError.Forbidden => true, err => fail err }
+        assert own
+        radyard.auth.api.v1.AuthService.reset_password(admin.session_token, member.id, "second-password")?
+        assert !radyard.auth.api.v1.PermissionService.authorize(login.session_token, .UseModels, .None).allowed
+        let first = radyard.auth.api.v1.AuthService.login("member", "second-password")?
+        let other = radyard.auth.api.v1.AuthService.login("member", "second-password")?
+        let wrong = try { radyard.auth.api.v1.AuthService.change_password(first.session_token, "first-password", "third-password")?; false }
+            catch { radyard.auth.api.v1.AuthError.InvalidCredentials => true, err => fail err }
+        assert wrong
+        let short = try { radyard.auth.api.v1.AuthService.change_password(first.session_token, "second-password", "short")?; false }
+            catch { radyard.auth.api.v1.AuthError.InvalidInput => true, err => fail err }
+        assert short
+        radyard.auth.api.v1.AuthService.change_password(first.session_token, "second-password", "third-password")?
+        assert radyard.auth.api.v1.PermissionService.authorize(first.session_token, .UseModels, .None).allowed
+        assert !radyard.auth.api.v1.PermissionService.authorize(other.session_token, .UseModels, .None).allowed
+        let _ = radyard.auth.api.v1.AuthService.login("member", "third-password")?
+    }
+}
+
+test "deleting an account removes its access and never reuses its ID" {
+    provide { Runtime, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        let admin = setup_admin()?
+        let member = add_user(admin.session_token, "member", .Viewer)?
+        let _ = radyard.auth.api.v1.AuthService.grant_permission(admin.session_token, member.id, .UseModels, .Some("model-a"))?
+        radyard.auth.api.v1.AuthService.assign_root(admin.session_token, member.id, "/srv/project")?
+        let login = radyard.auth.api.v1.AuthService.login("member", "first-password")?
+        assert radyard.auth.api.v1.PermissionService.authorize_any(login.session_token, .UseModels)
+        assert !radyard.auth.api.v1.PermissionService.authorize_any(login.session_token, .LoadModels)
+        for id in [admin.user.id, member.id] {
+            let denied = try { radyard.auth.api.v1.AuthService.delete_user(login.session_token, id)?; false }
+                catch { radyard.auth.api.v1.AuthError.Forbidden => true, err => fail err }
+            assert denied
+        }
+        let own = try { radyard.auth.api.v1.AuthService.delete_user(admin.session_token, admin.user.id)?; false }
+            catch { radyard.auth.api.v1.AuthError.Forbidden => true, err => fail err }
+        assert own
+        radyard.auth.api.v1.AuthService.delete_user(admin.session_token, member.id)?
+        assert !radyard.auth.api.v1.PermissionService.authorize(login.session_token, .ReadDashboard, .None).allowed
+        assert !radyard.auth.api.v1.PermissionService.authorize_any(login.session_token, .UseModels)
+        let again = add_user(admin.session_token, "member", .Viewer)?
+        assert again.id > member.id
+        assert radyard.auth.api.v1.AuthService.list_permissions(admin.session_token, again.id)?.len() == 0u64
+        assert radyard.auth.api.v1.AuthService.workspace_root(admin.session_token, again.id)?.is_empty()
+    }
+}
+
+test "a reset made on the server applies once, even while the server runs" {
+    provide { std.sys.MemFs, TestPasswords, std.sys.Clock.Test, DeterministicRandom } {
+        provide { FileAccounts("/accounts.json"), AccountRuntime } {
+            let admin = setup_admin()?
+            for _i in 0u64..5u64 { let _ = radyard.auth.api.v1.AuthService.login("admin", "wrong") catch { _ => continue } }
+            let unknown = try { let _ = reset_offline("/accounts.json", "nobody")?; false }
+                catch { radyard.auth.api.v1.AuthError.NotFound => true, err => fail err }
+            assert unknown
+            assert account_names("/accounts.json")? == ["admin (administrator)"]
+            let password = reset_offline("/accounts.json", "admin")?
+            assert password.len() >= MIN_PASSWORD_BYTES
+            let login = radyard.auth.api.v1.AuthService.login("admin", password)?
+            assert !radyard.auth.api.v1.PermissionService.authorize(admin.session_token, .ReadDashboard, .None).allowed
+            radyard.auth.api.v1.AuthService.change_password(login.session_token, password, "chosen-password")?
+            assert !std.sys.Fs.exists("/accounts.json.reset")?
+        }
+        provide { FileAccounts("/accounts.json"), AccountRuntime } {
+            let _ = radyard.auth.api.v1.AuthService.login("admin", "chosen-password")?
+        }
     }
 }

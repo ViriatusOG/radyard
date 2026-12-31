@@ -46,6 +46,11 @@ pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
             fail radyard.auth.api.v1.AuthError.InvalidInput
         }
         let at_ns = now_ns()
+        // Anyone can reach this before setup, so check the token before the costly password hash.
+        let known = std.sync.Shared.with_mutex<State, bool>(state, |mut st: State| -> bool {
+            st.users.len() != 0u64 || setup_token_valid(st, request.setup_token, at_ns)
+        })
+        if !known { fail radyard.auth.api.v1.AuthError.InvalidSession }
         let salt = random_text(16u64)?
         let password_hash = radyard.auth.api.v1.PasswordService.hash(request.password, salt)?
         std.sync.Shared.with_mutex<State, radyard.auth.api.v1.LoginResult>(
@@ -90,6 +95,17 @@ pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
         std.sync.Shared.with_mutex<State, radyard.auth.api.v1.LoginResult>(
             state,
             |mut st: State| -> radyard.auth.api.v1.LoginResult {
+                // A password reset made on the server waits in its own file, because this process
+                // is the only one that may write the accounts.
+                if AccountStore.take_reset() is .Some(reset) && find_user_by_id(st, reset.user_id) is .Some(target) {
+                    let candidate = st.clone()
+                    candidate.users[target].password_hash = reset.password_hash.clone()
+                    revoke_sessions_for_user(mut candidate, reset.user_id, at_ns)
+                    clear_login_failures(mut candidate, candidate.users[target].username.clone(), at_ns)
+                    record_audit_locked(mut candidate, Option.None, "password.reset", std.text.show(reset.user_id), at_ns)
+                    AccountStore.save(candidate)?
+                    st = candidate
+                }
                 if is_rate_limited(st, username, at_ns) { fail radyard.auth.api.v1.AuthError.RateLimited }
                 let .Some(user_index) = find_user_by_name(st, username) else {
                     note_login_failure(mut st, username, at_ns)
@@ -194,6 +210,70 @@ pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
             if find_user_by_id(st, user_id).is_none() { fail radyard.auth.api.v1.AuthError.NotFound }
             revoke_sessions_for_user(mut st, user_id, at_ns)
             record_audit_locked(mut st, Option.Some(actor.user_id), "session.end_all", std.text.show(user_id), at_ns)
+        })
+    }
+
+    fn reset_password(actor_token: str, user_id: u64, password: str) fails { radyard.auth.api.v1.AuthError } {
+        if password.len() < MIN_PASSWORD_BYTES { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        let at_ns = now_ns()
+        let salt = random_text(16u64)?
+        let password_hash = radyard.auth.api.v1.PasswordService.hash(password, salt)?
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let actor = require_actor(st, actor_token, at_ns)?
+            // Changing your own password asks for the current one, so it has its own method.
+            if !(actor.role is .Admin) || actor.user_id == user_id { fail radyard.auth.api.v1.AuthError.Forbidden }
+            let .Some(target) = find_user_by_id(st, user_id) else { fail radyard.auth.api.v1.AuthError.NotFound }
+            let candidate = st.clone()
+            candidate.users[target].password_hash = password_hash
+            revoke_sessions_for_user(mut candidate, user_id, at_ns)
+            clear_login_failures(mut candidate, candidate.users[target].username.clone(), at_ns)
+            record_audit_locked(mut candidate, Option.Some(actor.user_id), "password.reset", std.text.show(user_id), at_ns)
+            AccountStore.save(candidate)?
+            st = candidate
+        })
+    }
+
+    fn change_password(actor_token: str, current: str, password: str) fails { radyard.auth.api.v1.AuthError } {
+        if password.len() < MIN_PASSWORD_BYTES { fail radyard.auth.api.v1.AuthError.InvalidInput }
+        let at_ns = now_ns()
+        let salt = random_text(16u64)?
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let actor = require_actor(st, actor_token, at_ns)?
+            check_own_password(mut st, actor, current, at_ns)?
+            let candidate = st.clone()
+            candidate.users[actor.user_index].password_hash = radyard.auth.api.v1.PasswordService.hash(password, salt)?
+            revoke_sessions_for_user(mut candidate, actor.user_id, at_ns)
+            let .Some(kept) = find_session_by_hash(candidate, token_hash(actor_token)) else {
+                fail radyard.auth.api.v1.AuthError.InvalidSession
+            }
+            candidate.sessions[kept].revoked_at_ns = .None
+            record_audit_locked(mut candidate, Option.Some(actor.user_id), "password.change", "", at_ns)
+            AccountStore.save(candidate)?
+            st = candidate
+        })
+    }
+
+    fn confirm_password(actor_token: str, password: str) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let actor = require_actor(st, actor_token, at_ns)?
+            check_own_password(mut st, actor, password, at_ns)?
+        })
+    }
+
+    fn delete_user(actor_token: str, user_id: u64) fails { radyard.auth.api.v1.AuthError } {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let actor = require_actor(st, actor_token, at_ns)?
+            if !(actor.role is .Admin) || actor.user_id == user_id { fail radyard.auth.api.v1.AuthError.Forbidden }
+            let .Some(target) = find_user_by_id(st, user_id) else { fail radyard.auth.api.v1.AuthError.NotFound }
+            if active_admin_count(st, user_id) == 0u64 { fail radyard.auth.api.v1.AuthError.Forbidden }
+            let candidate = st.clone()
+            let name = candidate.users[target].username.clone()
+            remove_user(mut candidate, user_id)
+            record_audit_locked(mut candidate, Option.Some(actor.user_id), "user.delete", name, at_ns)
+            AccountStore.save(candidate)?
+            st = candidate
         })
     }
 
@@ -523,6 +603,18 @@ pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
                 } else { denied(.PermissionDenied) }
             },
         )
+    }
+
+    fn authorize_any(session_token: str, permission: radyard.auth.api.v1.Permission) -> bool {
+        let at_ns = now_ns()
+        std.sync.Shared.with_mutex<State, bool>(state, |mut st: State| -> bool {
+            let actor = require_actor(st, session_token, at_ns) catch { _ => return false }
+            if permission_allowed(st, actor, permission, Option.None) { return true }
+            for grant in st.grants {
+                if grant.user_id == actor.user_id && grant.permission == permission { return true }
+            }
+            false
+        })
     }
 
     fn effective(

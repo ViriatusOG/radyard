@@ -31,11 +31,13 @@ pub const WORKSPACE_SCRIPT: str = r#"
     url.searchParams.set('return', location.pathname + location.search)
     themeSwitch.href = url
   }
-  for (const button of document.querySelectorAll('[data-confirm]')) {
-    button.onclick = event => {
-      if (!confirm(button.dataset.confirm)) event.preventDefault()
-    }
-  }
+  // Parts of a page are replaced as it refreshes, so listen on the document.
+  document.addEventListener('click', event => {
+    const button = event.target.closest('[data-confirm]')
+    if (!button || confirm(button.dataset.confirm)) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }, true)
   const chat = get('chat-form')
   if (chat) {
     const transcript = get('chat-transcript')

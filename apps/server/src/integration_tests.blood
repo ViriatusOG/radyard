@@ -453,7 +453,7 @@ test "fake Phase 6 composition crosses gateway plugin and update facades" {
         assert !connected.issued.raw_key.is_empty()
         assert radyard.app.api.v1.AppApi.gateway_persistence() is .Volatile
 
-        let setup = radyard.app.api.v1.AppApi.begin_setup()?
+        let setup = radyard.auth.api.v1.AuthService.begin_setup()?
         let login = radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
             setup_token: setup.setup_token
             username: "admin".clone()
@@ -614,7 +614,7 @@ test "fake Phase 8 playground enforces model and key permissions" {
         NoHost, OneAtATime, EmptyLogs,
         CompositionRoot,
     } {
-        let setup = radyard.app.api.v1.AppApi.begin_setup()?
+        let setup = radyard.auth.api.v1.AuthService.begin_setup()?
         let admin = radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
             setup_token: setup.setup_token
             username: "admin".clone()

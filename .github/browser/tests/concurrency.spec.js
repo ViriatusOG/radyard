@@ -6,6 +6,7 @@ const { mkdtemp, rm, writeFile } = require('node:fs/promises')
 const { createServer } = require('node:http')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
+const { watchConsole } = require('./support')
 
 // The engine here never answers until the test says so. Before requests ran at the same
 // time, every other page waited for it.
@@ -40,7 +41,7 @@ test('pages keep loading during chat, benchmarks and activation', async ({ page,
   await writeFile(config, '# radyard-managed-fleet\nmemory:\n  gpu-headroom-mib: 256\nmodels: {}\n')
   await writeFile(validator, '#!/bin/sh\nexit 0\n', { mode: 0o700 })
   const child = spawn(binary, [], {
-    stdio: 'inherit',
+    stdio: ['ignore', 'inherit', 'pipe'],
     env: {
       PATH: process.env.PATH,
       LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH,
@@ -55,10 +56,12 @@ test('pages keep loading during chat, benchmarks and activation', async ({ page,
       RADIANCE_URL: 'http://' + host + ':' + engine.address().port
     }
   })
+  const setupCode = watchConsole(child)
   try {
     await expect.poll(() => fetch('http://' + host + ':' + port + '/health').then(r => r.ok, () => false)).toBe(true)
     await page.goto('/')
     const password = randomUUID()
+    await page.getByLabel('Setup code').fill(setupCode())
     await page.locator('[name=username]').fill('local-admin')
     await page.locator('[name=password]').fill(password)
     await page.locator('[name=password_confirm]').fill(password)

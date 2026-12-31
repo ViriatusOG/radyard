@@ -257,11 +257,9 @@ layer ContractProbe: AppApi {
     fn harness_adapters() -> Vec<HarnessAdapterManifest> { [] }
     fn members(token: str) -> Vec<Member> fails { AuthError } { [] }
     fn change_access(token: str, change: AccessChange) fails { AuthError } { fail .Forbidden }
+    fn change_password(token: str, current: str, password: str) fails { AuthError } {}
     fn workspace_root(token: str, id: u64) -> str fails { AuthError } { "".clone() }
     fn setup_status() -> SetupState { .Required }
-    fn begin_setup() -> SetupResult fails { AuthError } {
-        SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
-    }
     fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError } { probe_login() }
     fn login(username: str, password: str) -> LoginResult fails { AuthError } { probe_login() }
     fn logout(session_token: str) fails { AuthError } {}
@@ -278,6 +276,7 @@ layer ContractProbe: AppApi {
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization {
         Authorization { allowed: true, reason: .Allowed }
     }
+    fn authorize_any(session_token: str, permission: Permission) -> bool { true }
     fn control_model(session_token: str, model: str, command: ModelCommand) -> str fails { ControlError } { "Simulated" }
     fn dashboard_view() -> ViewModel { probe_view("dashboard") }
     fn models_view() -> ViewModel { probe_view("models") }

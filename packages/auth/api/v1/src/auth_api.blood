@@ -209,6 +209,15 @@ pub shareable service AuthService {
     fn create_user(actor_token: str, request: CreateUserRequest) -> User fails { AuthError }
     fn active_sessions(actor_token: str, user_id: u64) -> u64 fails { AuthError }
     fn end_sessions(actor_token: str, user_id: u64) fails { AuthError }
+    /// Sets another account's password and signs it out everywhere. Administrators only.
+    fn reset_password(actor_token: str, user_id: u64, password: str) fails { AuthError }
+    /// Changes the caller's own password and ends their other sessions.
+    fn change_password(actor_token: str, current: str, password: str) fails { AuthError }
+    /// Checks the caller's own password before a sensitive action. Failures count towards the login limit.
+    fn confirm_password(actor_token: str, password: str) fails { AuthError }
+    /// Removes an account with its grants, workspace and sessions. Administrators only, never their
+    /// own account or the last active administrator. User IDs are not used again.
+    fn delete_user(actor_token: str, user_id: u64) fails { AuthError }
     fn workspace_root(actor_token: str, user_id: u64) -> str fails { AuthError }
     fn assign_root(actor_token: str, user_id: u64, path: str) fails { AuthError }
     fn list_users(actor_token: str) -> Vec<User> fails { AuthError }
@@ -242,5 +251,8 @@ pub shareable service PermissionService {
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
     /// The same check for an account that is not signed in, such as the owner of an API key.
     fn authorize_user(user_id: u64, permission: Permission, model: Option<str>) -> Authorization
+    /// Whether the caller holds a permission for at least one model. Use it to decide if a page is
+    /// worth showing, then check each model with `authorize`.
+    fn authorize_any(session_token: str, permission: Permission) -> bool
     fn effective(session_token: str, model: Option<str>) -> Vec<Permission> fails { AuthError }
 }

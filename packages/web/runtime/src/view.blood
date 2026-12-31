@@ -237,7 +237,7 @@ button[hidden],a[hidden] {display:none!important}
 
 "#
 
-priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-o5MRu9uQWG4gzesbeV+3xLb4MRNSDPp1cBBWVEebK9g='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+priv const SECURITY_POLICY: str = "default-src 'self'; script-src 'sha256-Dm/4Iyhbb7sH+1iv1mNiFRr7cMdRoAzVQ0fQ2O1Pnno='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 pub fn secure_response(move response: http.Response) -> http.Response {
     response
@@ -377,7 +377,7 @@ pub fn render_page(status: u16, context: PageContext, active: str, title: str, m
         let _ = b.attr("href", switch_href)
         b.raw_trusted(">")
         b.text(switch_label)
-        b.raw_trusted("</a><form method='post' action='/logout'>")
+        b.raw_trusted("</a><a href='/settings/password'>Change password</a><form method='post' action='/logout'>")
         push_hidden_csrf(mut b, context.csrf_token)
         b.raw_trusted("<button type='submit'>Log out</button></form></div></details>")
     } else {
@@ -423,16 +423,14 @@ priv fn render_form_page(status: u16, context: PageContext, action: str, csrf_to
 
 pub fn render_login(status: u16, context: PageContext, csrf_token: str, error: str) -> http.Response {
     let fields = html.Buffer.with_capacity(512)
-    fields.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Username<input name=\"username\" autocomplete=\"username\" required></label><label class=\"field\">Password<input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label></div>")
+    fields.raw_trusted("<div class=\"field-grid\"><label class=\"field\">Username<input name=\"username\" autocomplete=\"username\" required></label><label class=\"field\">Password<input type=\"password\" name=\"password\" autocomplete=\"current-password\" required></label></div><p class=\"muted\">Forgot your password? Ask an administrator to set a new one. If nobody can log in, reset it on the server as the install guide describes.</p>")
     render_form_page(status, context, "/login", csrf_token, FormCopy { title: "Log in to Radyard", description: "Use your local account. There is no default password." }, fields.finish(), error)
 }
 
-pub fn render_setup(status: u16, context: PageContext, setup_token: str, csrf_token: str, error: str) -> http.Response {
+pub fn render_setup(status: u16, context: PageContext, csrf_token: str, error: str) -> http.Response {
     let fields = html.Buffer.with_capacity(640)
-    fields.raw_trusted("<label class=\"field wide\">One-time setup token<input name=\"setup_token\" readonly required")
-    let _ = fields.attr("value", setup_token)
-    fields.raw_trusted("></label><div class=\"field-grid\"><label class=\"field\">Admin username<input name=\"username\" autocomplete=\"username\" required></label><label class=\"field\">Password<input type=\"password\" name=\"password\" autocomplete=\"new-password\" required></label><label class=\"field wide\">Confirm password<input type=\"password\" name=\"password_confirm\" autocomplete=\"new-password\" required></label></div><p class=\"muted\">The first account becomes the administrator. The setup token is single-use.</p>")
-    render_form_page(status, context, "/setup", csrf_token, FormCopy { title: "Create the first administrator", description: "First-run setup uses a one-time token and never creates a default password." }, fields.finish(), error)
+    fields.raw_trusted(r#"<label class="field wide">Setup code<input name="setup_token" autocomplete="off" autocapitalize="off" spellcheck="false" required></label><div class="field-grid"><label class="field">Admin username<input name="username" autocomplete="username" required></label><label class="field">Password<input type="password" name="password" autocomplete="new-password" minlength="12" required></label><label class="field wide">Confirm password<input type="password" name="password_confirm" autocomplete="new-password" minlength="12" required></label></div>"#)
+    render_form_page(status, context, "/setup", csrf_token, FormCopy { title: "Create the first administrator", description: "Radyard printed a setup code in the terminal or service log where it was started. Enter it here to show that this is your server." }, fields.finish(), error)
 }
 
 priv fn push_snapshot_rows(mut b: html.Buffer, model: radyard.app.api.v1.ViewModel) {

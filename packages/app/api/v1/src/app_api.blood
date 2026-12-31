@@ -101,12 +101,6 @@ pub struct User {
 }
 
 @derive(Eq, Show)
-pub struct SetupResult {
-    pub setup_token: str
-    pub expires_at_ns: i64
-}
-
-@derive(Eq, Show)
 pub struct SetupCompletion {
     pub setup_token: str
     pub username: str
@@ -312,11 +306,13 @@ pub struct LogPage {
     pub problem: str = ""
 }
 
-pub struct AccessGrant { pub id: u64, pub label: str }
+/// `model == None` covers every model.
+pub struct AccessGrant { pub id: u64, pub permission: Permission, pub model: Option<str> }
 pub struct Member {
     pub user: User
     pub sessions: u64
-    pub inherited: Vec<str>
+    /// What the role already allows.
+    pub inherited: Vec<Permission>
     pub grants: Vec<AccessGrant>
     pub root: str
 }
@@ -329,6 +325,8 @@ pub enum AccessChange {
     Revoke(u64)
     Root(u64, str)
     EndSessions(u64)
+    ResetPassword(u64, str)
+    Delete(u64)
 }
 
 pub shareable service AppApi {
@@ -575,15 +573,17 @@ pub shareable service AppApi {
     fn harness_adapters() -> Vec<HarnessAdapterManifest>
     fn members(token: str) -> Vec<Member> fails { AuthError }
     fn change_access(token: str, change: AccessChange) fails { AuthError }
+    fn change_password(token: str, current: str, password: str) fails { AuthError }
     fn workspace_root(token: str, id: u64) -> str fails { AuthError }
     fn setup_status() -> SetupState
-    fn begin_setup() -> SetupResult fails { AuthError }
     fn complete_setup(request: SetupCompletion) -> LoginResult fails { AuthError }
     fn login(username: str, password: str) -> LoginResult fails { AuthError }
     fn logout(session_token: str) fails { AuthError }
     fn resolve_session(session_token: str) -> SessionInfo fails { AuthError }
     fn verify_csrf(session_token: str, csrf_token: str) -> bool
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
+    /// Whether the permission is held for at least one model.
+    fn authorize_any(session_token: str, permission: Permission) -> bool
 
     // Presentation use cases. The dashboard combines engine and monitor services;
     // Phase 6 views expose the composed gateway, plugin, and update statuses.

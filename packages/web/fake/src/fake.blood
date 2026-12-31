@@ -368,6 +368,34 @@ priv fn fake_simulated_view(title: str) -> radyard.app.api.v1.ViewModel {
     }
 }
 
+priv fn fake_authorize(session_token: str, permission: radyard.app.api.v1.Permission, model: Option<str>) -> radyard.app.api.v1.Authorization {
+    if session_token != "session-probe" && session_token != "viewer-session" {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .NoSession }
+    } else if session_token == "viewer-session" && permission is .ManageUsers {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageRestores {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageModels {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManagePresets {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && (permission is .ManagePlugins || permission is .ViewEngineLogs) {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageUpdates {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageHarnesses {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .ManageBenchmarks {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .UseHarnesses {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else if session_token == "viewer-session" && permission is .UseModels {
+        radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
+    } else {
+        radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
+    }
+}
+
 /// Configurable app fake for route tests. `setup_required` selects the first-run
 /// flow; the viewer session is denied ManageUsers to exercise server authorization.
 pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
@@ -524,17 +552,16 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn harness_adapters() -> Vec<radyard.app.api.v1.HarnessAdapterManifest> { [] }
     fn members(token: str) -> Vec<radyard.app.api.v1.Member> fails { radyard.app.api.v1.AuthError } { [] }
     fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn change_password(token: str, current: str, password: str) fails { radyard.app.api.v1.AuthError } {
+        if current != "password" { fail radyard.app.api.v1.AuthError.InvalidCredentials }
+    }
     fn workspace_root(token: str, id: u64) -> str fails { radyard.app.api.v1.AuthError } { "".clone() }
     fn setup_status() -> radyard.app.api.v1.SetupState {
         if setup_required { .Required } else { .Complete }
     }
-    fn begin_setup() -> radyard.app.api.v1.SetupResult fails { radyard.app.api.v1.AuthError } {
-        if !setup_required { fail radyard.app.api.v1.AuthError.SetupComplete }
-        radyard.app.api.v1.SetupResult { setup_token: "setup-probe", expires_at_ns: 1i64 }
-    }
     fn complete_setup(request: radyard.app.api.v1.SetupCompletion) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
         if !setup_required { fail radyard.app.api.v1.AuthError.SetupComplete }
-        if request.setup_token != "setup-probe" { fail radyard.app.api.v1.AuthError.InvalidInput }
+        if request.setup_token != "setup-probe" { fail radyard.app.api.v1.AuthError.InvalidSession }
         fake_login()
     }
     fn login(username: str, password: str) -> radyard.app.api.v1.LoginResult fails { radyard.app.api.v1.AuthError } {
@@ -556,32 +583,11 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn verify_csrf(session_token: str, csrf_token: str) -> bool {
         if session_token == "session-probe" { csrf_token == "csrf-probe" } else if session_token == "viewer-session" { csrf_token == "viewer-csrf" } else { false }
     }
+    fn authorize_any(session_token: str, permission: radyard.app.api.v1.Permission) -> bool {
+        fake_authorize(session_token, permission, .Some("model-a")).allowed
+    }
     fn authorize(session_token: str, permission: radyard.app.api.v1.Permission, model: Option<str>) -> radyard.app.api.v1.Authorization {
-        if session_token != "session-probe" && session_token != "viewer-session" {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .NoSession }
-        } else if session_token == "viewer-session" && permission is .ManageUsers {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageRestores {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageModels {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManagePresets {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && (permission is .ManagePlugins || permission is .ViewEngineLogs) {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageUpdates {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageHarnesses {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .ManageBenchmarks {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .UseHarnesses {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else if session_token == "viewer-session" && permission is .UseModels {
-            radyard.app.api.v1.Authorization { allowed: false, reason: .PermissionDenied }
-        } else {
-            radyard.app.api.v1.Authorization { allowed: true, reason: .Allowed }
-        }
+        fake_authorize(session_token, permission, model)
     }
     fn control_model(session_token: str, model: str, command: radyard.app.api.v1.ModelCommand) -> str fails { radyard.app.api.v1.ControlError } {
         if model.is_empty() { fail radyard.app.api.v1.ControlError.InvalidModel }

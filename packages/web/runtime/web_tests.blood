@@ -17,7 +17,7 @@ test "web runtime exposes the complete route contract" {
     provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
         let routes = radyard.web.api.v1.WebRoutes.route_table()
         assert radyard.web.api.v1.WebRoutes.status() is .Ready
-        assert routes.len() == 91u64
+        assert routes.len() == 93u64
         assert routes[73].permission == .Some(.ManageUsers)
         assert routes[0].path == "/" && routes[0].permission == .Some(.ReadDashboard)
         assert routes[22].path == "/health" && routes[22].permission is .None
@@ -56,8 +56,29 @@ test "first run setup is gated and uses a one-time token" {
         assert setup.headers.contains("Set-Cookie: radyard_login_csrf=")
         assert setup.headers.contains("Secure") && setup.headers.contains("HttpOnly") && setup.headers.contains("SameSite=Lax")
         let body = body_text(setup)
-        assert body.contains("One-time setup token") && body.contains("setup-probe")
+        assert body.contains("Setup code") && !body.contains("setup-probe")
         assert !body.contains("https://unpkg.com")
+        let csrf: str = new_token()?
+        let cookie = "Cookie: radyard_login_csrf=${csrf}\r\n"
+        let form = "csrf_token=${csrf}&username=admin&password=long-enough-one&password_confirm=long-enough-one"
+        for wrong in ["", "&setup_token=guess"] {
+            let refused = http.call(.Post, "/setup", cookie, "${form}${wrong}")
+            assert refused.status == 403u16 && !body_text(refused).contains("setup-probe")
+        }
+        let short = http.call(.Post, "/setup", cookie, "csrf_token=${csrf}&username=admin&password=short&password_confirm=short&setup_token=setup-probe")
+        assert short.status == 400u16
+        assert http.call(.Post, "/setup", cookie, "${form}&setup_token=setup-probe").status == 303u16
+    }
+}
+
+test "members change their own password with the current one" {
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        assert http.call(.Get, "/settings/password", viewer_headers()).status == 200u16
+        let form = "csrf_token=viewer-csrf&password=long-enough-two&password_confirm=long-enough-two"
+        assert http.call(.Post, "/settings/password", viewer_headers(), "password=long-enough-two").status == 403u16
+        assert body_text(http.call(.Post, "/settings/password", viewer_headers(), "${form}&current=wrong")).contains("isn’t your current password")
+        assert body_text(http.call(.Post, "/settings/password", viewer_headers(), "${form}x&current=password")).contains("don’t match")
+        assert body_text(http.call(.Post, "/settings/password", viewer_headers(), "${form}&current=password")).contains("Password changed")
     }
 }
 

@@ -1,5 +1,7 @@
 namespace radyard.web.runtime
 
+priv const MIN_PASSWORD: u64 = 12u64
+
 priv fn redirect(location: str) -> http.Response {
     secure_response(http.Response.empty(303).with_header("Location", location))
 }
@@ -45,12 +47,11 @@ priv fn login_page(status: u16, req: http.Request, error: str) -> http.Response
 }
 
 priv fn setup_page(status: u16, req: http.Request, error: str) -> http.Response
-    needs { radyard.app.api.v1.AppApi, std.sys.Random }
-    fails { radyard.app.api.v1.AuthError, std.os.Errno }
+    needs { std.sys.Random }
+    fails { std.os.Errno }
 {
-    let setup: radyard.app.api.v1.SetupResult = radyard.app.api.v1.AppApi.begin_setup()?
     let csrf: str = new_token()?
-    let response = render_setup(status, anonymous_context(theme(req)), setup.setup_token, csrf, error)
+    let response = render_setup(status, anonymous_context(theme(req)), csrf, error)
     add_cookie(response, "radyard_login_csrf", csrf, .None)
 }
 
@@ -109,6 +110,7 @@ priv fn handle_setup_get(req: http.Request) -> http.Response
     fails { radyard.app.api.v1.AuthError, std.os.Errno }
 {
     if radyard.app.api.v1.AppApi.setup_status() is .Complete { return redirect("/") }
+    // Showing the code here would let whoever opens this page first take the server.
     setup_page(200, req, "")?
 }
 
@@ -117,14 +119,15 @@ priv fn handle_setup_post(req: http.Request) -> http.Response
     fails { radyard.app.api.v1.AuthError, std.os.Errno }
 {
     let pairs = form_pairs(req)
-    let setup_token: str = form_value(pairs, "setup_token")
+    let setup_token = form_value(pairs, "setup_token").trim().clone()
     let username: str = form_value(pairs, "username")
     let password: str = form_value(pairs, "password")
     let confirmation: str = form_value(pairs, "password_confirm")
     if !login_csrf_ok(req, pairs) { return setup_page(403, req, "The setup CSRF token is invalid or expired.") ? }
-    if username.is_empty() || password.is_empty() || password != confirmation {
-        return setup_page(400, req, "Enter a username and matching passwords.") ?
+    if username.is_empty() || password != confirmation {
+        return setup_page(400, req, "Enter a username and the same password twice.") ?
     }
+    if password.len() < MIN_PASSWORD { return setup_page(400, req, "Use at least ${MIN_PASSWORD} characters for the password.") ? }
     let result: radyard.app.api.v1.LoginResult = try {
         radyard.app.api.v1.AppApi.complete_setup(radyard.app.api.v1.SetupCompletion {
             setup_token,
@@ -133,7 +136,9 @@ priv fn handle_setup_post(req: http.Request) -> http.Response
         })?
     } catch {
         radyard.app.api.v1.AuthError.StorageFailed => return setup_page(503, req, "Could not save the administrator. Check the data directory permissions and free space.")?,
-        err => return setup_page(400, req, std.text.show(err))?,
+        radyard.app.api.v1.AuthError.InvalidSession => return setup_page(403, req, "That setup code isn’t right, or it is no longer valid. Use the newest one that Radyard printed, or restart Radyard to get another.")?,
+        radyard.app.api.v1.AuthError.SetupComplete => return redirect("/login"),
+        _ => return setup_page(500, req, "Could not create the administrator. Try again.")?,
     }
     login_response(result, "/")
 }
@@ -157,9 +162,44 @@ priv fn handle_login_post(req: http.Request) -> http.Response
     let result: radyard.app.api.v1.LoginResult = try {
         radyard.app.api.v1.AppApi.login(username, password)?
     } catch {
+        radyard.app.api.v1.AuthError.RateLimited => return login_page(429, req, "Too many wrong passwords. Wait 15 minutes, then try again.") ?,
         _ => return login_page(401, req, "Invalid username or password.") ?,
     }
     login_response(result, "/")
+}
+
+priv fn password_page(status: u16, context: PageContext, notice: str, done: bool) -> http.Response {
+    let b = html.Buffer.with_capacity(1024)
+    b.raw_trusted("<section class='panel'><h1>Change password</h1>")
+    if !notice.is_empty() {
+        b.raw_trusted(if done { "<p class='notice' role='status'>" } else { "<p class='notice' role='alert'>" })
+        b.text(notice)
+        b.raw_trusted("</p>")
+    }
+    if !done {
+        b.raw_trusted("<form method='post' action='/settings/password'>")
+        push_hidden_csrf(mut b, context.csrf_token)
+        b.raw_trusted(r#"<label class="field">Current password<input type="password" name="current" autocomplete="current-password" required></label><label class="field">New password<input type="password" name="password" autocomplete="new-password" minlength="12" required></label><label class="field">New password again<input type="password" name="password_confirm" autocomplete="new-password" minlength="12" required></label><div class="actions"><button type="submit" class="primary">Change password</button></div></form>"#)
+    }
+    b.raw_trusted("</section>")
+    render_page(status, context, "/settings/password", "Change password", b.finish())
+}
+
+priv fn change_password(req: http.Request, post: bool) -> http.Response needs { radyard.app.api.v1.AppApi } {
+    let context = match authorize_request(req, .ReadDashboard) {
+        .Ok(value) => value,
+        .Err(response) => return response,
+    }
+    if !post { return password_page(200, context, "", false) }
+    let pairs = form_pairs(req)
+    if !session_csrf_ok(req, context, pairs) { return password_page(403, context, "This page was out of date. Try again.", false) }
+    let password = form_value(pairs, "password")
+    if password != form_value(pairs, "password_confirm") { return password_page(400, context, "The new passwords don’t match.", false) }
+    radyard.app.api.v1.AppApi.change_password(context.session_token, form_value(pairs, "current"), password) catch {
+        radyard.app.api.v1.AuthError.InvalidCredentials => return password_page(403, context, "That isn’t your current password.", false),
+        e => return password_page(400, context, access_problem(e), false),
+    }
+    password_page(200, context, "Password changed. Your other sessions were signed out.", true)
 }
 
 priv fn handle_logout(req: http.Request) -> http.Response
@@ -991,9 +1031,9 @@ priv fn handle_update_mutation(req: http.Request, operation: str) -> http.Respon
     }
     if operation == "check" && form_bool(pairs, "default_radiance") {
         let report = radyard.app.api.v1.AppApi.check_radiance_release(context.session_token) catch {
-            _ => return settings_result(503, context, "Radiance update check", "Could not reach the release repository. Try again later.", "/updates"),
+            _ => return settings_result(503, context, "Radiance update check", "Could not reach the release repository. Try again later.", "/updates", "Back to updates"),
         }
-        return settings_result(200, context, "Radiance update check", report, "/updates")
+        return settings_result(200, context, "Radiance update check", report, "/updates", "Back to updates")
     }
     if operation == "configure" {
         let kind: radyard.app.api.v1.UpdateChannelKind = if form_value(pairs, "kind") == "app" {
@@ -2005,6 +2045,8 @@ priv fn dispatch(req: http.Request) -> http.Response
         83u32 => inventory_page(req, false),
         84u32 => inventory_page(req, true),
         APP_MODELS_ROUTE => app_models(req),
+        91u32 => change_password(req, false),
+        92u32 => change_password(req, true),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -2116,6 +2158,8 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         public_route("POST", "/v1/messages"),
         public_route("POST", "/v1/embeddings"),
         public_route("POST", "/v1/rerank"),
+        protected_route("GET", "/settings/password", .ReadDashboard),
+        protected_route("POST", "/settings/password", .ReadDashboard),
     ]
 }
 

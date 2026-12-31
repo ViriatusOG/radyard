@@ -6,6 +6,7 @@ const { mkdtemp, rm } = require('node:fs/promises')
 const { createServer, request } = require('node:http')
 const { tmpdir } = require('node:os')
 const path = require('node:path')
+const { watchConsole } = require('./support')
 
 // An outside app talks to Radyard with a key and no browser session.
 test('another app can list models, chat and stream with an API key', async ({ page }) => {
@@ -42,7 +43,7 @@ test('another app can list models, chat and stream with an API key', async ({ pa
   await once(engine, 'listening')
   const dir = await mkdtemp(path.join(tmpdir(), 'radyard-apps-'))
   const child = spawn(binary, [], {
-    stdio: 'inherit',
+    stdio: ['ignore', 'inherit', 'pipe'],
     env: {
       PATH: process.env.PATH, LD_LIBRARY_PATH: process.env.LD_LIBRARY_PATH, RADYARD_PORT: String(port), HF_HUB_OFFLINE: '1',
       RADYARD_GPU_PCI: '0000:01:00.0', RADYARD_DATA_DIR: dir,
@@ -50,6 +51,7 @@ test('another app can list models, chat and stream with an API key', async ({ pa
       RADIANCE_URL: 'http://' + host + ':' + engine.address().port
     }
   })
+  const setupCode = watchConsole(child)
   const chat = (key, body, signal, url = '/v1/chat/completions') => fetch(base + url, {
     method: 'POST', signal, redirect: 'manual',
     headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
@@ -61,6 +63,7 @@ test('another app can list models, chat and stream with an API key', async ({ pa
     expect((await fetch(base + '/v1/models', { redirect: 'manual' })).status).toBe(401)
     await page.goto('/')
     const password = randomUUID()
+    await page.getByLabel('Setup code').fill(setupCode())
     await page.locator('[name=username]').fill('local-admin')
     await page.locator('[name=password]').fill(password)
     await page.locator('[name=password_confirm]').fill(password)
