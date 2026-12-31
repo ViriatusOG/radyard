@@ -11,6 +11,7 @@ live network adapter.
   policy, never plaintext or a stored hash.
 - `GatewayService`: `status`, `persistence`, `migrate`, `proxy`, `next`, `finish`, and `cancel`.
   A response with `done == false` leaves an active request; `next` pulls chunks and `cancel` closes it.
+  `begin` admits a request whose reply the caller carries itself; `settle` records its usage and frees its place.
 - `UsageService`: content-storage toggle, per-key/per-user lists and summaries, and per-user quotas.
 - `ApiKeyHashService` and `GatewayTransport` are narrow injected effects. The runtime also injects
   `std.sys.Clock` and `std.sys.Random`.
@@ -24,7 +25,7 @@ and content-length headers are not forwarded upstream. Model scopes are deny-by-
 
 Usage records contain route, model, byte counts, estimated tokens, and cancellation metadata. Prompt
 and response fields are `None` unless content storage is explicitly enabled. Token counts are deterministic
-byte estimates (`ceil(bytes / 4)`), not model-reported usage. Daily quota admission uses the request
+byte estimates (`ceil(bytes / 4)`), not model-reported usage, except for requests that end with `settle`. Daily quota admission uses the request
 estimate; response usage is recorded after transport completion.
 
 The composition root must authorize key administration and supply the authenticated `user_id`; these

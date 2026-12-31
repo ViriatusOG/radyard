@@ -843,6 +843,13 @@ priv fn handle_theme(req: http.Request, dark: bool) -> http.Response {
     add_cookie(response, "radyard_theme", if dark { "dark" } else { "light" }, .None)
 }
 
+/// Where this browser reached Radyard. Sign-in cookies need HTTPS everywhere except this machine.
+priv fn own_address(req: http.Request) -> str {
+    let host = req.header("Host") ?? "127.0.0.1:8080"
+    let local = host.starts_with("127.0.0.1") || host.starts_with("localhost") || host.starts_with("[::1]")
+    if local { "http://${host}" } else { "https://${host}" }
+}
+
 priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Response
     needs { radyard.app.api.v1.AppApi }
 {
@@ -874,7 +881,7 @@ priv fn handle_gateway_mutation(req: http.Request, operation: str) -> http.Respo
         let outcome: Result<radyard.app.api.v1.GatewayConnectAppResult, radyard.app.api.v1.GatewayError> =
             try radyard.app.api.v1.AppApi.connect_gateway_app(request)
         return match outcome {
-            .Ok(result) => render_key(context, result.issued),
+            .Ok(result) => render_key(context, own_address(req), result.issued),
             .Err(error) => render_message(gateway_error_status(error), context, "Gateway connection failed", std.text.show(error)),
         }
     }
@@ -1997,6 +2004,7 @@ priv fn dispatch(req: http.Request) -> http.Response
         82u32 => model_monitor(req),
         83u32 => inventory_page(req, false),
         84u32 => inventory_page(req, true),
+        APP_MODELS_ROUTE => app_models(req),
         _ => render_message(404, anonymous_context(theme(req)), "Not found", "The requested route does not exist."),
     }
 }
@@ -2101,6 +2109,13 @@ priv fn route_definitions() -> Vec<radyard.web.api.v1.Route> {
         protected_route("GET", "/monitor", .ReadMetrics),
         protected_route("GET", "/settings/system", .ReadMetrics),
         protected_route("POST", "/settings/system", .ManageUpdates),
+        // Other apps. An API key replaces the session; see apps.blood.
+        public_route("GET", "/v1/models"),
+        public_route("POST", "/v1/chat/completions"),
+        public_route("POST", "/v1/completions"),
+        public_route("POST", "/v1/messages"),
+        public_route("POST", "/v1/embeddings"),
+        public_route("POST", "/v1/rerank"),
     ]
 }
 
@@ -2159,7 +2174,7 @@ priv const MAX_REQUESTS: u64 = 256u64
 priv fn slow_route(route: u32) -> bool {
     let definitions = route_definitions()
     let index = route.to_u64()
-    index < definitions.len() && definitions[index].method == "POST" && !(route is 2u32 | 4u32 | 5u32)
+    index < definitions.len() && definitions[index].method == "POST" && !(route is 2u32 | 4u32 | 5u32) && !app_route(route)
 }
 
 priv shareable service SlowLane {
@@ -2191,20 +2206,51 @@ priv fn respond_limited(req: http.Request) -> http.Response
 }
 
 /// Every known route runs on a worker, so one slow request cannot hold up another.
-priv layer RequestWorker: http.WorkerHandler needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples, SlowLane } {
-    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+priv layer RequestWorker: http.WorkerHandler needs { radyard.app.api.v1.AppApi, std.sys.Random, Samples, SlowLane, Replies } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if app_route(meta.route_id) && meta.route_id != APP_MODELS_ROUTE { return app_request(meta, req) }
         .Reply(respond_limited(req))
     }
 }
 
 /// Runs on the network thread, so it must never wait: only health and unknown paths end here.
-priv layer Front: http.Exchange {
+/// Replies to other apps also pass through, with nothing slower than a short lock.
+priv layer Front: http.Exchange needs { radyard.app.api.v1.AppApi, Replies } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         let definitions = route_definitions()
         for i in 0..definitions.len() {
             let definition: radyard.web.api.v1.Route = definitions[i].clone()
+            if app_route(i.to_u32()) && definition.method == "POST" {
+                b.add(.Post, definition.path, i.to_u32(), http.RoutePolicy {
+                    max_body: .Some(APP_MAX_BODY), body_plan: .Worker { max_bytes: .Some(APP_MAX_BODY) },
+                })?
+                continue
+            }
             let plan: http.BodyPlan = if definition.path == "/health" { .Discard } else { .Worker {} }
             b.add_with_plan(method_from_name(definition.method), definition.path, i.to_u32(), plan)?
+        }
+    }
+    /// Refuses a missing or wrong key before reading the body, so strangers can't send large ones.
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if !app_route(meta.route_id) { return .Proceed }
+        let _ = radyard.app.api.v1.AppApi.resolve_gateway_key(app_key(req)) catch { error => return .Reply(app_error(error)) }
+        if meta.route_id != APP_MODELS_ROUTE { Replies.expect(meta.request_id) }
+        .Proceed
+    }
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if !app_route(meta.route_id) { return }
+        clean_app_head(mut head)
+        if head.status >= 400u16 { Replies.refuse(meta.request_id) }
+    }
+    fn pipe_chunk(meta: http.RequestMeta, _flight: http.FlightId, chunk: [u8], done: bool, mut out: std.bytes.Bytes) -> http.PullStep {
+        Replies.note(meta.request_id, chunk)
+        out.push_bytes(chunk)
+        if done { .Done } else { .More }
+    }
+    fn on_close(meta: http.RequestMeta, reason: http.StreamCloseReason) {
+        if !app_route(meta.route_id) { return }
+        if Replies.end(meta.request_id, !(reason is .Closed)) is .Some((ticket, usage)) {
+            radyard.app.api.v1.AppApi.close_gateway_request(ticket, usage)
         }
     }
     fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
@@ -2216,7 +2262,7 @@ priv layer Front: http.Exchange {
 /// Serves the composed web application on the supplied port. The caller wires
 /// AppApi and the host network/poll/clock/random services at the composition root.
 pub fn serve(port: u16) -> u8
-    needs { radyard.app.api.v1.AppApi, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.tasks.Tasks }
+    needs { radyard.app.api.v1.AppApi, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.tasks.Tasks, http.HostLookup }
 {
     let config = http.WorkerConfig {
         workers: std.num.min(WORKERS, http.WorkerPool.max_workers()),
@@ -2226,13 +2272,13 @@ pub fn serve(port: u16) -> u8
     defer pool.release()
     let jobs: std.sync.Channel<SampleJob> = std.sync.Channel.new(SLOW_WORKERS)
     defer std.sync.Channel.close_drain(move jobs, { (move job: SampleJob) -> () => drop_sample(move job) })
-    provide { LimitedSlowLane(SLOW_WORKERS), QueuedSamples(jobs), RequestWorker, http.SseHub.None } {
+    provide { LimitedSlowLane(SLOW_WORKERS), QueuedSamples(jobs), OpenReplies, RequestWorker, http.SseHub.None } {
         scope {
             let workers = fork { pool.run() }
             let samplers = fork { std.tasks.for_n_unordered(SLOW_WORKERS, SLOW_WORKERS, |_: u64| { sample_loop(jobs) }) }
             defer std.sync.Channel.close(jobs)
             defer pool.close()
-            let code: u8 = provide { Front, http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+            let code: u8 = provide { Front, http.Ticker.None, http.PipeLane.Live(reply_lane()), http.WorkerLane.FromPool(pool) } {
                 try {
                     http.serve_exchange(port)?
                     0u8

@@ -16,7 +16,7 @@ priv fn settings_page(req: http.Request) -> http.Response needs { radyard.app.ap
     if context.role == "Admin" || manage_users {
         b.raw_trusted("<div class='panel'><h2>Access</h2>")
         if context.role == "Admin" { settings_link(mut b, "/settings/users", "Users and workspaces", "Accounts, roles, model permissions and project folders") }
-        if manage_users { settings_link(mut b, "/connect", "API keys", "For Playground and Benchmarks in Radyard. Other apps can’t connect yet.") }
+        if manage_users { settings_link(mut b, "/connect", "API keys", "Let other apps use your models, and choose which ones") }
         b.raw_trusted("</div>")
     }
     b.raw_trusted("<div class='panel'><h2>Server</h2>")

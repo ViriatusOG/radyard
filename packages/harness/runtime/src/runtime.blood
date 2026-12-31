@@ -919,6 +919,10 @@ pub layer UnsupportedGateway: radyard.gateway.api.v1.ApiKeyService, radyard.gate
     fn proxy_session(request: radyard.gateway.api.v1.ProxyRequest, user_id: u64) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
         fail radyard.gateway.api.v1.GatewayError.Unsupported
     }
+    fn begin(_request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.UpstreamRequest fails { radyard.gateway.api.v1.GatewayError } {
+        fail radyard.gateway.api.v1.GatewayError.Unsupported
+    }
+    fn settle(_request_id: str, _reply: radyard.gateway.api.v1.ReplyUsage) {}
     fn proxy(_request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.ProxyResponse fails { radyard.gateway.api.v1.GatewayError } {
         fail radyard.gateway.api.v1.GatewayError.Unsupported
     }

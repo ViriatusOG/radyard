@@ -173,6 +173,18 @@ pub struct UsageSummary {
     pub response_bytes: u64,
 }
 
+/// What a finished reply used, as counted by whoever carried it.
+@derive(Copy, Eq, Show)
+pub struct ReplyUsage {
+    pub response_bytes: u64,
+    pub tokens: u64,
+    pub cancelled: bool,
+}
+
+pub fn policy_allows(policy: ApiKeyPolicy, model: str) -> bool {
+    policy.allow_all_models || policy.allowed_models.contains(model)
+}
+
 /// Narrow injected effects keep the domain independent of a particular HTTP or crypto adapter.
 pub shareable service ApiKeyHashService {
     fn hash(api_key: str) -> str fails { GatewayError }
@@ -191,6 +203,11 @@ pub shareable service GatewayService {
     fn migrate() fails { GatewayError }
     fn proxy_session(request: ProxyRequest, user_id: u64) -> ProxyResponse fails { GatewayError }
     fn proxy(request: ProxyRequest) -> ProxyResponse fails { GatewayError }
+    /// Admits a request whose reply the caller carries itself, such as a stream to an outside app.
+    /// End each admitted request with `settle`, or it keeps counting against the key's limit.
+    fn begin(request: ProxyRequest) -> UpstreamRequest fails { GatewayError }
+    /// Records the reply's usage and frees the request's place. Unknown requests are ignored.
+    fn settle(request_id: str, reply: ReplyUsage)
     fn next(request_id: str) -> Option<ProxyChunk> fails { GatewayError }
     fn finish(request_id: str) fails { GatewayError }
     fn cancel(request_id: str) fails { GatewayError }

@@ -18,7 +18,7 @@ Engine logs use an optional stdin collector with segmented storage. The UI suppo
 
 The optional [Linux host integration](HOST.md) adds digest-verified public single-file downloads, a managed fleet diff and rollback, sequential preset benchmarks, engine process CPU and RSS, and isolated one-shot tasks. The isolated bridge uses a static Go helper. Native checks used Radiance v2.14.0 commit 9de96b5faed138c869a36611e8f269d229454c4c, HIP 7.15.0-0000000, a Radeon RX 9070 XT and two Radeon AI PRO R9700 boards. All three ran a checked HIP kernel. The worker verified MiniCPM5 2B IQ8R. The browser compared TP1 to TP2 on the R9700s with 96 MiB reserve. Eight simultaneous requests reached decode slots 0 through 7 and all completed. Both harnesses answered through the UI. These are functional checks, not a performance baseline.
 
-Known limits include exact CPU attribution within a shared engine, plugin compatibility across architectures, gated and sharded downloads, streaming external gateway keys, persistent harness sessions and production isolation hardening. Only the specific loaded model and its required kernel and architecture plugins were validated.
+Known limits include exact CPU attribution within a shared engine, plugin compatibility across architectures, gated and sharded downloads, persistent harness sessions and production isolation hardening. Only the specific loaded model and its required kernel and architecture plugins were validated.
 
 ## Repository rules
 

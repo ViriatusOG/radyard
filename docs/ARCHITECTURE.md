@@ -106,6 +106,14 @@ Auth owns the argon2id boundary. The small `auth/argon2` FFI package isolates `l
 
 Services that a worker reaches are `shareable`, which the compiler enforces: their state sits in a `Mutex` or `Atomic`. Never hold one of those locks while calling the engine or a host tool. Work that must not overlap takes a `Turns` place in `apps/server`: one preset activation at a time, during which reviews and model load and unload are refused, and one harness task, install or removal at a time. Settings from the environment are read once at startup.
 
+### Other apps
+
+`packages/web/runtime/src/apps.blood` serves the `/v1` routes. The network thread checks the key before it reads the body. A worker then checks the owner's permission, the single top-level `model` and the key's limits through `open_gateway_request`, and hands the network thread an upstream request. The network thread carries the reply through `http.PipeLane`, so an open stream holds no worker and none of the 40 slow places. It takes at most 64 replies.
+
+Paths come from the route table and client headers are not forwarded, so a key cannot reach Radiance's admin routes. Only `Content-Type` and `Retry-After` come back from the engine's headers.
+
+Every admitted request must be settled once, or it keeps counting against its key. A connection can end before, during or after the worker's check, so both sides go through `Replies`. When an app hangs up, the engine is stopped at its next output. Until then, during a model load or a reply that is not streamed, the engine carries on and the place stays taken.
+
 ### `engine`
 
 Engine encapsulates the source-derived Radiance routes and their authorization behavior: `/admin/fleet`, `/admin/reload`, `/admin/reload/check`, `/health`, `/metrics`, and `/stats`, plus model load/park/unload/pin operations. It handles API-key and keyless `local_operator` access rules rather than exposing those details to other modules. `/health` and `/metrics` are not treated as interchangeable: health gates use `/health`, while metrics remain protected when an API key is configured.

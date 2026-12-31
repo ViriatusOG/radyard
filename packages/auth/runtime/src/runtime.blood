@@ -507,6 +507,24 @@ pub layer AccountRuntime: radyard.auth.api.v1.AuthService,
         )
     }
 
+    fn authorize_user(
+        user_id: u64,
+        permission: radyard.auth.api.v1.Permission,
+        model: Option<str>,
+    ) -> radyard.auth.api.v1.Authorization {
+        std.sync.Shared.with_mutex<State, radyard.auth.api.v1.Authorization>(
+            state,
+            |mut st: State| -> radyard.auth.api.v1.Authorization {
+                let .Some(user_index) = find_user_by_id(st, user_id) else { return denied(.NoSession) }
+                if !st.users[user_index].active { return denied(.InactiveUser) }
+                let actor = Actor { user_id, user_index, role: st.users[user_index].role }
+                if permission_allowed(st, actor, permission, model) {
+                    radyard.auth.api.v1.Authorization { allowed: true, reason: .Allowed }
+                } else { denied(.PermissionDenied) }
+            },
+        )
+    }
+
     fn effective(
         session_token: str,
         model: Option<str>,

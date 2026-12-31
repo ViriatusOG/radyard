@@ -31,9 +31,10 @@ priv fn commit_keys(mut state: State, keys: Vec<ApiKeyRecord>) needs { KeyStore 
     state.keys = keys.clone()
 }
 
-// Only the composition root can supply an authenticated session actor.
-priv fn proxy_for_actor(state: std.sync.Shared<std.sync.Mutex<State>>, request: radyard.gateway.api.v1.ProxyRequest, actor: Option<u64>) -> radyard.gateway.api.v1.ProxyResponse
-    needs { radyard.gateway.api.v1.ApiKeyHashService, radyard.gateway.api.v1.GatewayTransport, std.sys.Clock }
+/// Checks the key, its model scope and its limits, then records the request as running. The
+/// caller must end it. `request_tokens` is what the request counts until its real usage is known.
+priv fn admit(state: std.sync.Shared<std.sync.Mutex<State>>, request: radyard.gateway.api.v1.ProxyRequest, actor: Option<u64>, request_tokens: u64)
+    needs { radyard.gateway.api.v1.ApiKeyHashService, std.sys.Clock }
     fails { radyard.gateway.api.v1.GatewayError }
 {
     if request.request_id.is_empty() || request.path.is_empty() { fail radyard.gateway.api.v1.GatewayError.InvalidInput }
@@ -60,7 +61,7 @@ priv fn proxy_for_actor(state: std.sync.Shared<std.sync.Mutex<State>>, request: 
             fail radyard.gateway.api.v1.GatewayError.InvalidInput
         }
         if !model_allowed(key.clone(), request.model.clone()) { fail radyard.gateway.api.v1.GatewayError.Forbidden }
-        let request_tokens = estimate_tokens(request.body)
+        prune_usage(mut st, at_ns)
         let key_requests = key_day_requests(st, key.id, at_ns) + 1u64
         let key_tokens = key_day_tokens(st, key.id, at_ns) + request_tokens
         if !quota_allows(key.policy.quota, key_requests, key_tokens) { fail radyard.gateway.api.v1.GatewayError.QuotaExceeded }
@@ -100,6 +101,14 @@ priv fn proxy_for_actor(state: std.sync.Shared<std.sync.Mutex<State>>, request: 
             usage_id,
         })
     })
+}
+
+// Only the composition root can supply an authenticated session actor.
+priv fn proxy_for_actor(state: std.sync.Shared<std.sync.Mutex<State>>, request: radyard.gateway.api.v1.ProxyRequest, actor: Option<u64>) -> radyard.gateway.api.v1.ProxyResponse
+    needs { radyard.gateway.api.v1.ApiKeyHashService, radyard.gateway.api.v1.GatewayTransport, std.sys.Clock }
+    fails { radyard.gateway.api.v1.GatewayError }
+{
+    admit(state, request, actor, estimate_tokens(request.body))?
     let response = try {
         radyard.gateway.api.v1.GatewayTransport.send(make_upstream(request.clone()))?
     } catch {
@@ -334,16 +343,12 @@ pub layer StoredRuntime: radyard.gateway.api.v1.GatewayService,
         std.sync.Shared.with_mutex<State, radyard.gateway.api.v1.UsageSummary>(
             state,
             |mut st: State| -> radyard.gateway.api.v1.UsageSummary {
-                let summary = radyard.gateway.api.v1.UsageSummary {
-                    requests: 0u64, tokens: 0u64, request_bytes: 0u64, response_bytes: 0u64,
+                let summary = empty_summary()
+                for total in st.older {
+                    if total.user_id == user_id { add_summary(mut summary, total.summary) }
                 }
                 for record in st.usage {
-                    if record.user_id == user_id {
-                        summary.requests += 1u64
-                        summary.tokens += record.tokens
-                        summary.request_bytes += record.request_bytes
-                        summary.response_bytes += record.response_bytes
-                    }
+                    if record.user_id == user_id { add_summary(mut summary, record_summary(record)) }
                 }
                 summary
             },
@@ -354,16 +359,12 @@ pub layer StoredRuntime: radyard.gateway.api.v1.GatewayService,
         std.sync.Shared.with_mutex<State, radyard.gateway.api.v1.UsageSummary>(
             state,
             |mut st: State| -> radyard.gateway.api.v1.UsageSummary {
-                let summary = radyard.gateway.api.v1.UsageSummary {
-                    requests: 0u64, tokens: 0u64, request_bytes: 0u64, response_bytes: 0u64,
+                let summary = empty_summary()
+                for total in st.older {
+                    if total.key_id == key_id { add_summary(mut summary, total.summary) }
                 }
                 for record in st.usage {
-                    if record.key_id == key_id {
-                        summary.requests += 1u64
-                        summary.tokens += record.tokens
-                        summary.request_bytes += record.request_bytes
-                        summary.response_bytes += record.response_bytes
-                    }
+                    if record.key_id == key_id { add_summary(mut summary, record_summary(record)) }
                 }
                 summary
             },
@@ -449,6 +450,25 @@ pub layer StoredRuntime: radyard.gateway.api.v1.GatewayService,
                 .None
             }
         }
+    }
+
+    fn begin(request: radyard.gateway.api.v1.ProxyRequest) -> radyard.gateway.api.v1.UpstreamRequest fails { radyard.gateway.api.v1.GatewayError } {
+        // Count one token until the reply reports its usage: an attached image would make an
+        // estimate from the request's size far too high.
+        admit(state, request, .None, 1u64)?
+        make_upstream(request)
+    }
+
+    fn settle(request_id: str, reply: radyard.gateway.api.v1.ReplyUsage) {
+        std.sync.Shared.with_mutex<State, ()>(state, |mut st: State| -> () {
+            let .Some(index) = find_active(st, request_id) else { return }
+            let usage_id = st.active[index].usage_id
+            remove_active(mut st, request_id)
+            let .Some(usage_index) = find_usage(st, usage_id) else { return }
+            st.usage[usage_index].response_bytes = reply.response_bytes
+            st.usage[usage_index].tokens = reply.tokens
+            st.usage[usage_index].cancelled = reply.cancelled
+        })
     }
 
     fn finish(request_id: str) fails { radyard.gateway.api.v1.GatewayError } {

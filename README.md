@@ -74,6 +74,12 @@ Use a private, persistent directory for `RADYARD_DATA_DIR`. Accounts, role grant
 - **Settings → Users, roles & workspaces** lets administrators create and disable accounts, assign roles, manage grants, end sessions and review recent events. Grants add to role permissions. For access to one model, start with Viewer and grant UseModels for the exact model.
 - **Settings → Harnesses** runs isolated microPi and DeepSeek tasks on a configured Linux host. Assign an existing directory under the private workspace parent in **Settings → Users**. See [Linux host integration](docs/HOST.md) for setup, dependencies and isolation limits.
 
+## Connect another app
+
+Create a key in **Settings → API keys**, limit it to the models the app needs, and give the app the key and Radyard's address followed by `/v1`. Radyard serves `GET /v1/models` and `POST /v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/embeddings` and `/v1/rerank`, with streamed replies. A key can never do more than the account that created it: disabling that account or removing its model access stops the key as well.
+
+Radyard listens only on its own machine. See [Other apps](docs/INSTALL.md#other-apps) to reach it from another one.
+
 Use `RADYARD_PORT` to override 8080. Use separate data directories for separate web servers. For a remote engine or reordered GPU visibility, specify lowercase PCI addresses in Radiance card order, for example `RADYARD_GPU_PCI=0000:01:00.0,0000:03:00.0`. Otherwise Radyard uses local DRM numbers. Review the mapping on Overview. Preset preview resolves numeric IDs only when every selected GPU is available. Saved YAML retains PCI addresses and requires engine-side translation and validation.
 
 Admins can choose **Check with Radiance** for a dry run. With a managed host the engine sees the existing server settings plus the proposed models. **Review and activate** replaces the entire marked fleet block on a dedicated instance. See [Linux host integration](docs/HOST.md) before enabling this option.
@@ -98,4 +104,4 @@ The collector stores JSON lines in `engine-logs/`. Rotation occurs at 256 KiB or
 
 On macOS arm64, Blood 0.0.26 passed `make verify` with 191 tests, including account recovery and model controls. The installer builds all three binaries. A headless Chrome test covers setup, login after restart, navigation, model commands, key scope and revocation, chat, search failure and logout with a loopback Radiance test server. The installed preflight permits the frontend on Apple Silicon with an explicit warning. Local AMD inference requires Linux. See [installation and test instructions](docs/INSTALL.md).
 
-Release work includes broader hardware testing, Linux packaging, gated and multi-file downloads, persistent domain storage, external gateway routes and streaming, plugin installation, updates, automated benchmark scheduling, isolated harness execution and complete restore workflows. SQLite restore remains opt-in. See [project state](docs/STATE.md) before deployment.
+Release work includes broader hardware testing, Linux packaging, gated and multi-file downloads, persistent domain storage, plugin installation, updates, automated benchmark scheduling, isolated harness execution and complete restore workflows. SQLite restore remains opt-in. See [project state](docs/STATE.md) before deployment.

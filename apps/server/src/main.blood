@@ -857,6 +857,7 @@ priv fn playground_permitted(session_token: str, model: Option<str>) -> bool
 /// host adapters and simulated statuses are never silently reported as live readiness.
 pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
     HostBridge,
+    Settings,
     Turns,
     LogStore,
     radyard.auth.api.v1.AuthService,
@@ -1512,6 +1513,35 @@ pub layer CompositionRoot: radyard.app.api.v1.AppApi needs {
             err => fail map_gateway_error(err),
         }
         app_gateway_connect_result(result)
+    }
+    fn gateway_models(raw_key: str) -> Vec<str> fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.resolve(raw_key) catch { err => fail map_gateway_error(err) }
+        let snapshot = radyard.engine.api.v1.EngineService.fleet(radyard.engine.api.v1.local_caller()) catch {
+            _ => fail radyard.app.api.v1.GatewayError.Transport
+        }
+        let out: Vec<str> = []
+        for model in snapshot.models {
+            if radyard.gateway.api.v1.policy_allows(key.policy, model.name)
+                && radyard.auth.api.v1.PermissionService.authorize_user(key.user_id, .UseModels, .Some(model.name.clone())).allowed {
+                out.push(model.name.clone())
+            }
+        }
+        out
+    }
+    fn open_gateway_request(request: radyard.app.api.v1.GatewayProxyRequest) -> str fails { radyard.app.api.v1.GatewayError } {
+        let key = radyard.gateway.api.v1.ApiKeyService.resolve(request.api_key.clone()) catch { err => fail map_gateway_error(err) }
+        if !radyard.auth.api.v1.PermissionService.authorize_user(key.user_id, .UseModels, request.model.clone()).allowed {
+            fail radyard.app.api.v1.GatewayError.Forbidden
+        }
+        let upstream = radyard.gateway.api.v1.GatewayService.begin(domain_gateway_proxy_request(request)) catch {
+            err => fail map_gateway_error(err),
+        }
+        radiance_url(upstream.path, "")
+    }
+    fn close_gateway_request(request_id: str, reply: radyard.app.api.v1.GatewayReplyUsage) {
+        radyard.gateway.api.v1.GatewayService.settle(request_id, radyard.gateway.api.v1.ReplyUsage {
+            response_bytes: reply.response_bytes, tokens: reply.tokens, cancelled: reply.cancelled,
+        })
     }
     fn proxy_gateway(
         request: radyard.app.api.v1.GatewayProxyRequest,

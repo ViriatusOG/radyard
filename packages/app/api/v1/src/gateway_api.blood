@@ -154,3 +154,11 @@ pub struct GatewayUsageSummary {
     pub request_bytes: u64
     pub response_bytes: u64
 }
+
+/// What an outside app's finished reply used.
+@derive(Copy, Eq, Show)
+pub struct GatewayReplyUsage {
+    pub response_bytes: u64
+    pub tokens: u64
+    pub cancelled: bool
+}

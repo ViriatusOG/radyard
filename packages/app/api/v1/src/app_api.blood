@@ -416,6 +416,13 @@ pub shareable service AppApi {
         policy: GatewayApiKeyPolicy,
     ) -> GatewayApiKey fails { GatewayError }
     fn connect_gateway_app(request: GatewayConnectAppRequest) -> GatewayConnectAppResult fails { GatewayError }
+    /// Models an outside app may use: those the key covers and its owner still has access to.
+    fn gateway_models(raw_key: str) -> Vec<str> fails { GatewayError }
+    /// Checks an outside app's request and returns the engine address to send it to. The web module
+    /// carries the reply so that it can stream, then calls `close_gateway_request` exactly once.
+    fn open_gateway_request(request: GatewayProxyRequest) -> str fails { GatewayError }
+    /// Only takes a short lock, so the network thread may call it.
+    fn close_gateway_request(request_id: str, reply: GatewayReplyUsage)
     fn proxy_gateway(request: GatewayProxyRequest) -> GatewayProxyResponse fails { GatewayError }
     fn next_gateway_chunk(request_id: str) -> Option<GatewayProxyChunk> fails { GatewayError }
     fn finish_gateway(request_id: str) fails { GatewayError }

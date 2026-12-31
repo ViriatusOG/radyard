@@ -240,5 +240,7 @@ pub shareable service AuditService {
 /// Deny-by-default authorization for every server route.
 pub shareable service PermissionService {
     fn authorize(session_token: str, permission: Permission, model: Option<str>) -> Authorization
+    /// The same check for an account that is not signed in, such as the owner of an API key.
+    fn authorize_user(user_id: u64, permission: Permission, model: Option<str>) -> Authorization
     fn effective(session_token: str, model: Option<str>) -> Vec<Permission> fails { AuthError }
 }

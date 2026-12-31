@@ -22,6 +22,9 @@ and the CSRF-checked `POST /backups/export`, `/backups/inspect`, and `/backups/i
 `ManageRestores`. Export returns the portable archive as a download; inspect and import accept size-capped
 standard Base64. Import verifies metadata/checksums and registers a snapshot, while restore remains separate.
 
+Routes 85–90 under `/v1` serve other apps with an API key instead of a session. They answer errors as JSON and never
+redirect. See `src/apps.blood`.
+
 Sessions and CSRF tokens use `Secure; HttpOnly; SameSite=Lax; Path=/` cookies. Every protected handler
 checks the app-façade permission; mutations also check the session CSRF token and its cookie. Domain
 mutations use app-façade DTOs and typed errors. Unsupported live adapters produce explicit failures;

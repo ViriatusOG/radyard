@@ -307,6 +307,9 @@ layer ContractProbe: AppApi {
     fn connect_gateway_app(request: GatewayConnectAppRequest) -> GatewayConnectAppResult fails { GatewayError } {
         fail GatewayError.Unsupported
     }
+    fn gateway_models(raw_key: str) -> Vec<str> fails { GatewayError } { fail GatewayError.Unsupported }
+    fn open_gateway_request(request: GatewayProxyRequest) -> str fails { GatewayError } { fail GatewayError.Unsupported }
+    fn close_gateway_request(request_id: str, reply: GatewayReplyUsage) {}
     fn proxy_gateway(request: GatewayProxyRequest) -> GatewayProxyResponse fails { GatewayError } { fail GatewayError.Unsupported }
     fn next_gateway_chunk(request_id: str) -> Option<GatewayProxyChunk> fails { GatewayError } { fail GatewayError.Unsupported }
     fn finish_gateway(request_id: str) fails { GatewayError } { fail GatewayError.Unsupported }

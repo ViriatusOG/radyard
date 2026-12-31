@@ -610,6 +610,12 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn connect_gateway_app(request: radyard.app.api.v1.GatewayConnectAppRequest) -> radyard.app.api.v1.GatewayConnectAppResult fails { radyard.app.api.v1.GatewayError } {
         fake_gateway_connect_result()
     }
+    fn gateway_models(raw_key: str) -> Vec<str> fails { radyard.app.api.v1.GatewayError } { ["demo"] }
+    fn open_gateway_request(request: radyard.app.api.v1.GatewayProxyRequest) -> str fails { radyard.app.api.v1.GatewayError } {
+        if request.model != .Some("demo") { fail radyard.app.api.v1.GatewayError.Forbidden }
+        "http://127.0.0.1:1${request.path}"
+    }
+    fn close_gateway_request(request_id: str, reply: radyard.app.api.v1.GatewayReplyUsage) {}
     fn proxy_gateway(request: radyard.app.api.v1.GatewayProxyRequest) -> radyard.app.api.v1.GatewayProxyResponse fails { radyard.app.api.v1.GatewayError } {
         radyard.app.api.v1.GatewayProxyResponse {
             status: 200u16

@@ -556,7 +556,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
             b.raw_trusted("<div class=\"field-grid\"><label class=\"field wide\">Base64 archive<textarea name=\"archive_base64\" required></textarea></label><label class=\"field\">Expected BLAKE3 checksum (optional)<input name=\"expected_checksum\"></label><label class=\"field\">Destination database path<input name=\"database_path\" placeholder=\"/var/lib/radyard/radyard.db\" required></label></div><div class=\"actions\"><button type=\"submit\">Import backup</button></div></form></div>")
         },
         .Connect => {
-            b.raw_trusted(r#"<div class="panel"><h2>Your API keys</h2><p>Use these keys with Playground and Benchmarks.</p>"#)
+            b.raw_trusted(r#"<div class="panel"><h2>Your API keys</h2><p>A key lets another app use your models through Radyard. Keys also work in Playground and Benchmarks. An app gets at most the access that your own account has.</p><details><summary>Connect an app</summary><p>Most apps that support OpenAI ask for a base URL and an API key. The base URL is the address where you open Radyard, followed by <code>/v1</code>. Apps built for Anthropic usually want the address without <code>/v1</code>.</p><p>Radyard only accepts connections from its own machine. To reach it from another machine, put an HTTPS proxy in front or use an SSH tunnel, as the install guide describes.</p></details>"#)
             let keys = radyard.app.api.v1.AppApi.list_gateway_keys(context.user_id) catch {
                 _ => {
                     b.raw_trusted("<p role='alert'>Key storage is unavailable.</p></div>")
@@ -585,7 +585,7 @@ priv fn push_workspace_forms(mut b: html.Buffer, page: WorkspacePage, context: P
                 b.text("${usage.requests} requests · ${usage.tokens} tokens")
                 b.raw_trusted("</p>")
             }
-            b.raw_trusted(r#"</div><div class="panel"><h2>New playground key</h2><p>Copy the key after creating it. Radyard stores its hash.</p><form method="post" action="/connect/keys">"#)
+            b.raw_trusted(r#"</div><div class="panel"><h2>New API key</h2><p>Copy the key after creating it. Radyard stores its hash.</p><form method="post" action="/connect/keys">"#)
             push_hidden_csrf(mut b, context.csrf_token)
             b.raw_trusted(r#"<div class="field-grid"><label class="field wide">Application name<input name="app_name" required></label><label class="field wide">Allowed models (comma separated, blank allows all)<input name="models"></label></div><div class="actions"><button type="submit" class="primary">Create key</button></div></form></div>"#)
         },
@@ -837,14 +837,18 @@ priv fn message_links(status: u16, context: PageContext, title: str, message: st
     render_page(status, context, "", title, b.finish())
 }
 
-pub fn render_key(context: PageContext, issued: radyard.app.api.v1.GatewayIssuedApiKey) -> http.Response {
+pub fn render_key(context: PageContext, address: str, issued: radyard.app.api.v1.GatewayIssuedApiKey) -> http.Response {
     let b = html.Buffer.with_capacity(512)
-    b.raw_trusted("<section class=\"panel\"><h1>Application connected</h1><p>Copy this key now. To revoke it, use key ID ")
+    b.raw_trusted("<section class=\"panel\"><h1>API key created</h1><p>Copy this key now. To revoke it, use key ID ")
     b.text(std.text.show(issued.key.id))
     b.raw_trusted(".</p><label class=\"copy-field\">Your API key<input readonly autocomplete=\"off\"")
     let _ = b.attr("value", issued.raw_key)
-    b.raw_trusted("></label><a class=\"button\" href=\"/playground\">Open playground</a> <a class=\"button\" href=\"/connect\">Back to API keys</a></section>")
-    render_page(200, context, "/connect", "Application connected", b.finish())
+    b.raw_trusted("></label><label class=\"copy-field\">Base URL<input readonly")
+    let _ = b.attr("value", "${address}/v1")
+    b.raw_trusted("></label><p>Test it from a terminal:</p><pre>")
+    b.text("curl ${address}/v1/models -H \"Authorization: Bearer ${issued.raw_key}\"")
+    b.raw_trusted("</pre><a class=\"button\" href=\"/playground\">Open playground</a> <a class=\"button\" href=\"/connect\">Back to API keys</a></section>")
+    render_page(200, context, "/connect", "API key created", b.finish())
 }
 
 @derive(std.Json)
