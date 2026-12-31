@@ -11,7 +11,8 @@ priv struct DataBackup {
     keys: Option<str> = .None,
 }
 
-priv const BACKUP_KIND: str = "radyard-backup"
+// Snapshot archives from the restore module already use the kind "radyard-backup".
+priv const BACKUP_KIND: str = "radyard-data"
 
 /// Reads the saved data for a backup. Each file is replaced whole when it changes, so a read never
 /// sees half a change.
@@ -37,9 +38,10 @@ priv fn pack_backup(dir: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock }
     let .Ok(.Some(accounts)) = saved_file(std.path.join(dir, "accounts.json")) else { return .None }
     let .Ok(presets) = saved_file(std.path.join(dir, "presets.json")) else { return .None }
     let .Ok(keys) = saved_file(std.path.join(dir, "gateway-keys.json")) else { return .None }
+    let now = std.sys.Clock.wall().ns
     let backup = DataBackup {
         kind: BACKUP_KIND.clone(), version: 1u64,
-        created: std.time.format_datetime_utc(std.time.utc(std.sys.Clock.wall())),
+        created: std.time.format_datetime_utc(std.time.utc(std.time.Timestamp { ns: now - now % 1_000_000_000i64 })),
         accounts, presets, keys,
     }
     // Never hand out a backup that could not be put back.

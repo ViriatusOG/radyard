@@ -223,6 +223,7 @@ button[hidden],a[hidden],form[hidden] {display:none!important}
 .vram-bar span {background:var(--segment);border-inline-end:1px solid var(--panel)}
 .gpu-choice {display:flex;gap:12px;align-items:center;cursor:pointer} .gpu-choice input {flex:none} #gpu-table td {vertical-align:middle} #gpu-table .negative {font-weight:700}
 .list th:last-child,.list td:last-child {text-align:right} .list th,.list td {overflow-wrap:break-word} .settings-location {margin-top:16px} #log-text {margin-top:12px}
+.panel form + h2,.panel form + h3 {margin-top:24px} .field-grid + details {margin-top:18px}
 .preset-bar {display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-bottom:14px} .preset-bar label {display:flex;gap:8px;align-items:center;font-weight:600} .preset-bar select {width:auto}
 .field-grid.three {grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));align-items:start} #advanced-settings summary {font-size:14px}
 @media (max-width:650px) {.list {min-width:560px} #gpu-table {min-width:0} #gpu-table th,#gpu-table td {padding-inline:6px} .vram-bar {min-width:70px} .header-nav {flex-wrap:wrap}}

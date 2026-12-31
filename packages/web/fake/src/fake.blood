@@ -563,7 +563,9 @@ pub layer FakeApp(move setup_required: bool): radyard.app.api.v1.AppApi {
     fn access_log(token: str) -> Vec<radyard.app.api.v1.ViewRow> fails { radyard.app.api.v1.AuthError } { [] }
     fn harness_adapters() -> Vec<radyard.app.api.v1.HarnessAdapterManifest> { [] }
     fn members(token: str) -> Vec<radyard.app.api.v1.Member> fails { radyard.app.api.v1.AuthError } { [] }
-    fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } { fail .Forbidden }
+    fn change_access(token: str, change: radyard.app.api.v1.AccessChange) fails { radyard.app.api.v1.AuthError } {
+        if !(change is .Grant(_, _, _)) { fail .Forbidden }
+    }
     fn change_password(token: str, current: str, password: str) fails { radyard.app.api.v1.AuthError } {
         if current != "password" { fail radyard.app.api.v1.AuthError.InvalidCredentials }
     }

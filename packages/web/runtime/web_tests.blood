@@ -494,3 +494,13 @@ test "key limits are read exactly or refused" {
         assert refused.status == 400u16 && body_text(refused).contains("whole number")
     }
 }
+
+test "the permission form sends names that the server reads" {
+    assert permission_name(.ManagePresets) == "ManagePresets"
+    provide { radyard.web.fake.FakeApp(false), std.sys.Random.Fixed, Runtime } {
+        for choice in grant_choices() {
+            let granted = http.call(.Post, "/settings/users", admin_headers(), "csrf_token=csrf-probe&op=grant&id=2&permission=${permission_name(choice.0)}")
+            assert granted.status == 303u16
+        }
+    }
+}

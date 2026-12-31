@@ -12,6 +12,8 @@ Four primary destinations now cover Overview, Models, Playground and Settings. T
 
 Account records include optional workspace roots. Existing account files without roots remain readable. Preset snapshots include edit history and are written separately in the private data directory. Both stores write a temporary file and rename it. One server must own each data directory. Account sessions, access events and gateway usage counters remain process-local. Gateway key hashes, policies and revocations persist in the private data directory.
 
+The same directory holds two short-lived files. `accounts.json.reset` comes from `reset-password` and is applied at the next sign-in. `restore-pending.json` comes from `restore-backup` and is applied before anything loads at the next start, because a running server keeps this data in memory and would write over it.
+
 Public repository search was exercised against Hugging Face. Runtime counters come from Radiance 2.14 fleet and model statistics. Chrome exercises the local gateway, simulated engine responses, settings, harness selection, saved presets, benchmark timing and narrow layouts. The standard browser suite uses offline Hub mode.
 
 Engine logs use an optional stdin collector with segmented storage. The UI supports permissioned viewing, search, clipboard excerpts and admin retention. The preset editor can check standalone candidates with Radiance. The benchmark UI can sweep concurrency against the running model and export measurements.

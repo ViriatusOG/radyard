@@ -25,6 +25,10 @@ standard Base64. Import verifies metadata/checksums and registers a snapshot, wh
 Routes 85–90 under `/v1` serve other apps with an API key instead of a session. They answer errors as JSON and never
 redirect. See `src/apps.blood`.
 
+Routes 91–97 append `GET` and `POST /settings/password`, `POST /presets/clone`, `/presets/delete` and `/models/files`,
+and `GET` and `POST /settings/backup`. A backup needs the Admin role and the administrator's password. Preset changes
+are checked against the preset's own name, so an account can hold the permission for one preset only.
+
 Sessions and CSRF tokens use `Secure; HttpOnly; SameSite=Lax; Path=/` cookies. Every protected handler
 checks the app-façade permission; mutations also check the session CSRF token and its cookie. Domain
 mutations use app-façade DTOs and typed errors. Unsupported live adapters produce explicit failures;

@@ -61,22 +61,24 @@ All phase work, commits, and pushes belong on `next`. `main` is production-ready
 Use a private, persistent directory for `RADYARD_DATA_DIR`. Accounts, role grants, saved presets and gateway key hashes survive restarts. Web sessions and gateway usage counters stay in memory.
 
 1. Set `RADIANCE_URL` to your Radiance server. The default is `http://127.0.0.1:8000`. Start Radyard using the installer’s printed commands.
-2. Open the loopback workspace on port 8080 and complete first-run setup.
+2. Open the loopback workspace on port 8080. Setup asks for the code that Radyard printed in its terminal or service log, so only someone who runs the server can create the administrator.
 3. Choose a configured model in **Overview**, or use **Load a saved preset** to review and apply a managed configuration on a host with the optional integration.
 4. Open **Playground**, choose the model, and send a message. Your signed-in account can use its allowed models. An API key is optional for chat and required for **Benchmarks**. The Playground supports single-turn, non-streaming chat.
 
 ## Workspace
 
 - **Overview** updates automatically while visible and shows VRAM, utilization, temperature and model activity. Pause updates under **Diagnostics**. Use **Model monitor** and **Live sessions** for KV usage, context, expert tiers and request slots when Radiance reports them. A slot represents an engine request.
-- **Models** searches public Hugging Face repositories. The optional host worker queues pinned RAD and GGUF files, verifies size and SHA-256 and adds verified files to the library. Set `HF_HUB_OFFLINE=1` to disable Hub access.
-- **Models → Presets** saves versions to `presets.json` under `RADYARD_DATA_DIR`. Choose GPUs by PCI address, split one model or make independent TP1 copies. Reserve starts at 256 MiB per GPU and accepts 96 MiB. Memory estimates require measured inputs for the model. Extra flags accept `tp-wire`, `max-num-batched-tokens` and `prefix-cache-mib`, one key=value per line.
+- **Models** searches public Hugging Face repositories. The optional host worker queues pinned RAD and GGUF files, verifies size and SHA-256 and adds verified files to the library. Cancel a download or delete a file there. A file that a preset or Radiance uses is kept. Set `HF_HUB_OFFLINE=1` to disable Hub access.
+- **Models → Presets** saves versions to `presets.json` under `RADYARD_DATA_DIR`. Choose GPUs by PCI address, split one model or make independent TP1 copies. Duplicate or delete a preset next to the picker. Reserve starts at 256 MiB per GPU and accepts 96 MiB. Memory estimates require measured inputs for the model. Extra flags accept `tp-wire`, `max-num-batched-tokens` and `prefix-cache-mib`, one key=value per line.
 - **Models → Benchmarks** measures the served model through a scoped gateway key. Admins can select multiple saved presets on a dedicated managed fleet. The final activated configuration stays active. Label the active configuration, choose warm-up, batch count and parallel requests, then confirm. Radyard sends the parallel requests itself, up to 16 at once. Results compare end-to-end latency measured on the Radyard server and aggregate output tokens per second when usage is reported. Enable the concurrency comparison to run powers of two up to the chosen maximum, including the exact maximum. Save results as JSON before leaving the page. The export omits the prompt and key. Advanced BetterBench jobs need host adapters.
-- **Settings → Users, roles & workspaces** lets administrators create and disable accounts, assign roles, manage grants, end sessions and review recent events. Grants add to role permissions. For access to one model, start with Viewer and grant UseModels for the exact model.
+- **Settings → Users, roles & workspaces** lets administrators create, disable and delete accounts, set a new password, assign roles, manage grants, end sessions and review recent events. Everyone can change their own password in the account menu. If nobody can sign in, [reset a password on the server](docs/INSTALL.md#locked-out).
+- **Settings → Backup** downloads accounts, presets and API keys as one file. See [Backup](docs/INSTALL.md#6-backup) to put it back.
+- **Permissions**: Grants add to role permissions. For access to one model, start with Viewer and allow using that model. The permission to edit presets can also be limited to the preset of one model.
 - **Settings → Harnesses** runs isolated microPi and DeepSeek tasks on a configured Linux host. Assign an existing directory under the private workspace parent in **Settings → Users**. See [Linux host integration](docs/HOST.md) for setup, dependencies and isolation limits.
 
 ## Connect another app
 
-Create a key in **Settings → API keys**, limit it to the models the app needs, and give the app the key and Radyard's address followed by `/v1`. Radyard serves `GET /v1/models` and `POST /v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/embeddings` and `/v1/rerank`, with streamed replies. A key can never do more than the account that created it: disabling that account or removing its model access stops the key as well.
+Create a key in **Settings → API keys**, limit it to the models the app needs, choose a last day and usage limits if you want them, and give the app the key and Radyard's address followed by `/v1`. Radyard serves `GET /v1/models` and `POST /v1/chat/completions`, `/v1/completions`, `/v1/messages`, `/v1/embeddings` and `/v1/rerank`, with streamed replies. A key can never do more than the account that created it: disabling that account or removing its model access stops the key as well.
 
 Radyard listens only on its own machine. See [Other apps](docs/INSTALL.md#other-apps) to reach it from another one.
 

@@ -186,6 +186,12 @@ priv fn grant_choices() -> Vec<(radyard.app.api.v1.Permission, str, bool)> needs
     out
 }
 
+/// The bare name, without the enum in front of it, as `change_member` reads it.
+priv fn permission_name(permission: radyard.app.api.v1.Permission) -> str {
+    let parts = std.text.show(permission).split(".")
+    parts[parts.len() - 1u64].clone()
+}
+
 /// Global ManageModels and ManagePresets reach further than the same grant for one model.
 priv fn choice_label(permission: radyard.app.api.v1.Permission, label: str, scoped: bool, model: Option<str>) -> str {
     if !scoped { return label.clone() }
@@ -236,7 +242,7 @@ priv fn grants_section(mut b: html.Buffer, context: PageContext, member: radyard
     for grant in member.grants {
         member_form(mut b, context, grant.id)
         b.raw_trusted("<span>")
-        let label = "${std.text.show(grant.permission)}, which has no effect here"
+        let label = "${permission_name(grant.permission)}, which has no effect here"
         for choice in choices { if choice.0 == grant.permission { label = choice_label(choice.0, choice.1, choice.2, grant.model) } }
         b.text(label)
         if member.inherited.contains(grant.permission) { b.text(" (already part of the role)") }
@@ -254,7 +260,7 @@ priv fn grants_section(mut b: html.Buffer, context: PageContext, member: radyard
         for choice in open {
             if !choice.2 { continue }
             b.raw_trusted("<option")
-            let _ = b.attr("value", std.text.show(choice.0))
+            let _ = b.attr("value", permission_name(choice.0))
             b.raw_trusted(">")
             b.text(choice.1)
             b.raw_trusted("</option>")
@@ -272,7 +278,7 @@ priv fn grants_section(mut b: html.Buffer, context: PageContext, member: radyard
     for choice in open {
         if choice.2 { continue }
         b.raw_trusted("<option")
-        let _ = b.attr("value", std.text.show(choice.0))
+        let _ = b.attr("value", permission_name(choice.0))
         b.raw_trusted(">")
         b.text(choice.1)
         b.raw_trusted("</option>")

@@ -38,7 +38,7 @@ test "damaged and foreign files are refused without a change" {
         std.sys.Fs.make_dir_all("/data")?
         put("/data/accounts.json", TEST_ACCOUNTS)?
         put("/a.json", "{}")?
-        put("/b.json", r#"{"kind":"radyard-backup","version":1,"created":"","accounts":"{}"}"#)?
+        put("/b.json", r#"{"kind":"radyard-data","version":1,"created":"","accounts":"{}"}"#)?
         put("/c.json", (pack_backup("/data") ?? "").replace("\"version\":1,\"created\"", "\"version\":2,\"created\""))?
         for path in ["/a.json", "/b.json", "/c.json", "/none.json", "relative.json"] {
             assert restore_backup("/data", [path.clone()]) != 0u8
